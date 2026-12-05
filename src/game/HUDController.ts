@@ -1,0 +1,1368 @@
+import { Camera, Matrix, Ray, Scene, Vector3, Viewport } from '@babylonjs/core';
+import { AISystem } from './AISystem';
+import {
+  CLASSES,
+  ClassId,
+  CombatantStats,
+  GamePhase,
+  GameSettings,
+  HQ_SPAWNS,
+  MAP_HALF,
+  MAP_SIZE,
+  STARTING_TICKETS,
+  Team,
+  WEAPONS,
+} from './Config';
+import { ConquestMode, ObjectiveState } from './ConquestMode';
+import { PlayerController } from './PlayerController';
+import { TerrainSystem } from './TerrainSystem';
+import { VehicleSystem } from './VehicleSystem';
+
+export interface SpawnPointOption {
+  id: string;
+  label: string;
+  shortTag: string;
+  x: number;
+  z: number;
+  available: boolean;
+  owner: Team | null;
+}
+
+/**
+ * Complete Battlefield UI / Frontend UX Controller:
+ * Drives Loading, Live Main Menu, Interactive Tactical Deploy Map,
+ * Combat HUD, Rotating Minimap, 3D World-Space Markers (Flags + Red Doritos),
+ * Sniper Scope, Tank Gunner Optic, Helicopter Avionics, Scoreboard, Pause & End-of-Round.
+ */
+export class HUDController {
+  // Selected deployment state (purely in-memory; zero persistent storage!)
+  public selectedClass: ClassId = 'assault';
+  public selectedSpawnId = 'HQ_US';
+
+  // DOM References
+  private loadingScreen = document.getElementById('loading-screen')!;
+  private loadingBar = document.getElementById('loading-bar-fill')!;
+  private loadingStatus = document.getElementById('loading-status')!;
+  private loadingPct = document.getElementById('loading-pct')!;
+
+  private mainMenu = document.getElementById('main-menu')!;
+  private deployScreen = document.getElementById('deploy-screen')!;
+  private combatHud = document.getElementById('combat-hud')!;
+  private scoreboardEl = document.getElementById('scoreboard')!;
+  private pauseMenu = document.getElementById('pause-menu')!;
+  private gameoverScreen = document.getElementById('gameover-screen')!;
+
+  private worldMarkersEl = document.getElementById('world-markers')!;
+  private sniperScopeEl = document.getElementById('sniper-scope')!;
+  private tankOpticEl = document.getElementById('tank-optic')!;
+  private heliHudEl = document.getElementById('heli-hud')!;
+
+  private damageVig = document.getElementById('damage-vignette')!;
+  private suppressVig = document.getElementById('suppression-vignette')!;
+
+  private minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
+  private minimapCtx = this.minimapCanvas.getContext('2d')!;
+  private deployRadarCanvas = document.getElementById('deploy-radar-overlay') as HTMLCanvasElement;
+  private deployRadarCtx = this.deployRadarCanvas.getContext('2d')!;
+
+  private hitmarkerEl = document.getElementById('hitmarker')!;
+  private hitmarkerTimer = 0;
+  private bannerTimer = 0;
+  private bannerPriorityActive = false;
+  private compassTapeEl = document.getElementById('compass-tape')!;
+  private compassDegEl = document.getElementById('compass-deg')!;
+
+  // Pre-cached HUD DOM element map (ZERO per-frame document.getElementById / querySelector calls!)
+  private el = {
+    centerBanner: document.getElementById('center-banner')!,
+    cbKicker: document.getElementById('cb-kicker')!,
+    cbTitle: document.getElementById('cb-title')!,
+    dmgRing: document.getElementById('damage-indicator-ring')!,
+    hudTimer: document.getElementById('hud-timer')!,
+    hudFps: document.getElementById('hud-fps')!,
+    hudTicketsUs: document.getElementById('hud-tickets-us')!,
+    hudTicketsRu: document.getElementById('hud-tickets-ru')!,
+    hudBarUs: document.getElementById('hud-bar-us') as HTMLElement,
+    hudBarRu: document.getElementById('hud-bar-ru') as HTMLElement,
+    hudObjectives: document.getElementById('hud-objectives')!,
+    capBanner: document.getElementById('capture-banner')!,
+    capFlagId: document.getElementById('cap-flag-id')!,
+    capFlagName: document.getElementById('cap-flag-name')!,
+    capStatus: document.getElementById('cap-status-label')!,
+    capFill: document.getElementById('cap-progress-fill') as HTMLElement,
+    capUs: document.getElementById('cap-us-count')!,
+    capRu: document.getElementById('cap-ru-count')!,
+    hudSector: document.getElementById('hud-sector-name')!,
+    hudClass: document.getElementById('hud-class-badge')!,
+    quickControls: document.querySelector('.quick-controls-strip') as HTMLElement | null,
+    crosshair: document.getElementById('crosshair')!,
+    scopeRange: document.getElementById('scope-range')!,
+    scopeBreath: document.getElementById('scope-breath-status')!,
+    tankReloadFill: document.getElementById('tank-reload-fill') as HTMLElement,
+    tankShellReady: document.getElementById('tank-shell-ready')!,
+    tankTurretSvg: document.getElementById('tank-turret-svg')!,
+    tankOpticRange: document.getElementById('tank-optic-range')!,
+    tankOpticMode: document.getElementById('tank-optic-mode')!,
+    tank3pCompass: document.getElementById('tank-3p-compass')!,
+    tank3pTurretSvg: document.getElementById('tank-3p-turret-svg')!,
+    tank3pDeg: document.getElementById('tank-3p-deg')!,
+    heliAlt: document.getElementById('heli-alt')!,
+    heliSpd: document.getElementById('heli-spd')!,
+    heliRockets: document.getElementById('heli-rockets')!,
+    heliHover: document.getElementById('heli-hover-badge')!,
+    heliFlare: document.getElementById('heli-flare-badge')!,
+    heliHorizon: document.getElementById('heli-horizon-bar') as HTMLElement,
+    vehVitals: document.getElementById('vehicle-vitals-panel')!,
+    infVitals: document.getElementById('infantry-vitals-panel')!,
+    vehName: document.getElementById('veh-hud-name')!,
+    vehSeat: document.getElementById('veh-hud-seat')!,
+    vehArmorFill: document.getElementById('veh-armor-fill') as HTMLElement,
+    vehArmorVal: document.getElementById('veh-armor-val')!,
+    vehAmmoPri: document.getElementById('veh-ammo-primary')!,
+    vehCm: document.getElementById('veh-cm-status')!,
+    weaponName: document.getElementById('hud-weapon-name')!,
+    fireMode: document.getElementById('hud-fire-mode')!,
+    ammoMag: document.getElementById('hud-ammo-mag')!,
+    ammoReserve: document.getElementById('hud-ammo-reserve')!,
+    slotNames: [
+      document.getElementById('slot-0-name')!,
+      document.getElementById('slot-1-name')!,
+      document.getElementById('slot-2-name')!,
+      document.getElementById('slot-3-name')!,
+    ],
+    slotItems: Array.from(document.querySelectorAll('#hud-slots .slot-item')) as HTMLElement[],
+    healthVal: document.getElementById('hud-health-val')!,
+    healthFill: document.getElementById('hud-health-fill') as HTMLElement,
+    interactPrompt: document.getElementById('interact-prompt')!,
+    interactText: document.getElementById('interact-text')!,
+    deployTicketsUs: document.getElementById('deploy-tickets-us')!,
+    deployTicketsRu: document.getElementById('deploy-tickets-ru')!,
+    deploySelectedLabel: document.getElementById('deploy-selected-label')!,
+    deploySpawnNodes: document.getElementById('deploy-spawn-nodes')!,
+    vehBtnTank: document.getElementById('veh-btn-tank') as HTMLButtonElement,
+    vehBtnJeep: document.getElementById('veh-btn-jeep') as HTMLButtonElement,
+    vehBtnHeli: document.getElementById('veh-btn-heli') as HTMLButtonElement,
+    vehCntTank: document.getElementById('veh-cnt-tank')!,
+    vehCntJeep: document.getElementById('veh-cnt-jeep')!,
+    vehCntHeli: document.getElementById('veh-cnt-heli')!,
+    scoreFeed: document.getElementById('score-feed')!,
+    killFeed: document.getElementById('kill-feed')!,
+  };
+
+  // Dirty-checking caches for textContent & CSSOM style writes (ZERO redundant style mutations at 120-240 FPS!)
+  private setText(node: HTMLElement, text: string): void {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  private lastDmgVigOp = '';
+  private lastSupVigOp = '';
+  private lastCompassTx = '';
+  private lastBarUsW = '';
+  private lastBarRuW = '';
+  private lastSpreadPx = -1;
+  private lastCrosshairOp = '';
+  private lastVehArmorW = '';
+  private lastHealthW = '';
+  private lastTankReloadW = '';
+  private lastTankTurretTf = '';
+  private lastTank3pTurretTf = '';
+  private lastHeliHorizonTf = '';
+
+  // Pooled 3D world marker elements for zero DOM thrashing
+  private flagMarkers = new Map<string, HTMLDivElement>();
+  private dynamicMarkers: HTMLDivElement[] = [];
+  private markerPosCache = new WeakMap<HTMLElement, { x: number; y: number }>();
+  private topoCanvas: HTMLCanvasElement | null = null;
+  private rangefinderTimer = 0;
+  private minimapTimer = 0;
+  private deployTimer = 0;
+  private cachedScopeRange = '250m';
+  private cachedTankRange = '---M';
+
+  // Resize-cached CSS viewport size -> ZERO per-frame canvas.clientWidth forced synchronous DOM layout reflows!
+  private viewportW = window.innerWidth || 1280;
+  private viewportH = window.innerHeight || 720;
+  private readonly tmpRay = new Ray(Vector3.Zero(), Vector3.Forward(), 1);
+  private readonly tmpViewport = new Viewport(0, 0, 1280, 720);
+
+  private callbacks: {
+    onEnterDeploy: () => void;
+    onDeployNow: (classId: ClassId, spawnId: string) => void;
+    onResume: () => void;
+    onRedeploy: () => void;
+    onReturnMenu: () => void;
+    onPlayAgain: () => void;
+    onSettingsChanged: () => void;
+  };
+
+  constructor(
+    private scene: Scene,
+    private settings: GameSettings,
+    callbacks: HUDController['callbacks']
+  ) {
+    this.callbacks = callbacks;
+    const syncViewport = () => {
+      const c = this.scene.getEngine().getRenderingCanvas();
+      this.viewportW = c?.clientWidth || window.innerWidth || 1280;
+      this.viewportH = c?.clientHeight || window.innerHeight || 720;
+    };
+    syncViewport();
+    window.addEventListener('resize', syncViewport);
+    this.initCompassTape();
+    this.buildClassCards();
+    this.bindUIEvents();
+  }
+
+  private initCompassTape(): void {
+    const marks = [
+      'N', '15', '30', 'NE', '60', '75', 'E', '105', '120', 'SE', '150', '165',
+      'S', '195', '210', 'SW', '240', '255', 'W', '285', '300', 'NW', '330', '345',
+    ];
+    const cardinals = new Set(['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW']);
+    const seq = [...marks, ...marks, ...marks];
+    this.compassTapeEl.innerHTML = seq
+      .map((m) => `<span class="compass-tick ${cardinals.has(m) ? 'cardinal' : ''}">${m}</span>`)
+      .join('');
+  }
+
+  /** Pre-renders a crisp cached Caspian Valley topographic elevation + road + river tactical map! */
+  private ensureTopoCanvas(terrain: TerrainSystem): HTMLCanvasElement {
+    if (this.topoCanvas) return this.topoCanvas;
+    const S = 320;
+    const c = document.createElement('canvas');
+    c.width = S;
+    c.height = S;
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(S, S);
+
+    for (let py = 0; py < S; py++) {
+      const wz = (1 - py / (S - 1) - 0.5) * MAP_SIZE;
+      for (let px = 0; px < S; px++) {
+        const wx = (px / (S - 1) - 0.5) * MAP_SIZE;
+        const h = terrain.getGroundHeightOnly(wx, wz);
+        const road = terrain.getRoadMask(wx, wz);
+        const idx = (py * S + px) * 4;
+
+        let r: number;
+        let g: number;
+        let b: number;
+
+        if (h < 0.0) {
+          // Caspian River channel
+          r = 18; g = 68; b = 96;
+        } else {
+          // Subtle topographic elevation relief + 3m contour lines
+          const elev = Math.max(0, Math.min(1, h / 24));
+          r = 16 + elev * 28;
+          g = 32 + elev * 42;
+          b = 34 + elev * 26;
+          const contour = Math.abs((h % 3.5) - 1.75);
+          if (contour < 0.14) {
+            r += 16; g += 20; b += 18;
+          }
+          if (road > 0.35) {
+            r = r * 0.35 + 88 * 0.65;
+            g = g * 0.35 + 94 * 0.65;
+            b = b * 0.35 + 102 * 0.65;
+          }
+        }
+        img.data[idx] = Math.min(255, r);
+        img.data[idx + 1] = Math.min(255, g);
+        img.data[idx + 2] = Math.min(255, b);
+        img.data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    // Draw Armored Bridge & Airfield Runway crisp tactical icons onto cached topo map
+    const toPx = (wx: number, wz: number): [number, number] => [
+      ((wx + MAP_HALF) / MAP_SIZE) * S,
+      (1 - (wz + MAP_HALF) / MAP_SIZE) * S,
+    ];
+    const [bx, by] = toPx(4, -4);
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.rotate(0.22); // Matches 3D Armored Bridge rotY=+0.22 axis (West (-26,3) -> East (34,-11))!
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-20, -4, 40, 8);
+    ctx.restore();
+
+    const [dx, dy] = toPx(84, -80);
+    ctx.save();
+    ctx.translate(dx, dy);
+    ctx.rotate(0.28);
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(-6, -28, 12, 56);
+    ctx.restore();
+
+    this.topoCanvas = c;
+    return c;
+  }
+
+  private buildClassCards(): void {
+    const container = document.getElementById('deploy-class-cards')!;
+    container.innerHTML = '';
+
+    (Object.keys(CLASSES) as ClassId[]).forEach((cid) => {
+      const c = CLASSES[cid];
+      const w = WEAPONS[c.primaryWeaponId];
+      const btn = document.createElement('button');
+      btn.className = `class-card ${cid === this.selectedClass ? 'selected' : ''}`;
+      btn.dataset.classId = cid;
+      btn.innerHTML = `
+        <div class="cc-head">
+          <span class="cc-name">${c.name}</span>
+          <span class="cc-role">${c.role}</span>
+        </div>
+        <div class="cc-weapon">${w.name}</div>
+        <div class="cc-gadget">${c.gadget.name} • ${c.grenades}x FRAG</div>
+        <div class="cc-bars">
+          <div class="cc-bar-row"><span>DMG</span><div class="cc-bar-track"><div class="cc-bar-fill" style="width:${w.statBars.dmg}%"></div></div></div>
+          <div class="cc-bar-row"><span>RPM</span><div class="cc-bar-track"><div class="cc-bar-fill" style="width:${w.statBars.rpm}%"></div></div></div>
+          <div class="cc-bar-row"><span>RNG</span><div class="cc-bar-track"><div class="cc-bar-fill" style="width:${w.statBars.rng}%"></div></div></div>
+        </div>
+      `;
+      btn.addEventListener('click', () => {
+        this.selectClass(cid);
+      });
+      container.appendChild(btn);
+    });
+    this.refreshLoadoutSummary();
+  }
+
+  public selectClass(cid: ClassId): void {
+    this.selectedClass = cid;
+    document.querySelectorAll('.class-card').forEach((el) => {
+      el.classList.toggle('selected', (el as HTMLElement).dataset.classId === cid);
+    });
+    this.refreshLoadoutSummary();
+  }
+
+  private refreshLoadoutSummary(): void {
+    const c = CLASSES[this.selectedClass];
+    const el = document.getElementById('deploy-loadout-summary')!;
+    el.innerHTML = `<strong>${c.name}</strong> — ${c.summary}`;
+  }
+
+  private bindUIEvents(): void {
+    document.getElementById('btn-enter-battle')!.addEventListener('click', () => this.callbacks.onEnterDeploy());
+    document.getElementById('btn-deploy-now')!.addEventListener('click', () =>
+      this.callbacks.onDeployNow(this.selectedClass, this.selectedSpawnId)
+    );
+    document.getElementById('btn-resume')!.addEventListener('click', () => this.callbacks.onResume());
+    document.getElementById('btn-redeploy')!.addEventListener('click', () => this.callbacks.onRedeploy());
+    document.getElementById('btn-back-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+    document.getElementById('btn-play-again')!.addEventListener('click', () => this.callbacks.onPlayAgain());
+
+    // Direct HQ Vehicle Deploy buttons (M1A2 Abrams, M1161 Growler, AH-1Z Viper)
+    const bindVehDeploy = (btn: HTMLButtonElement, spawnId: string) => {
+      btn.addEventListener('click', () => {
+        if (!btn.disabled) {
+          this.selectedSpawnId = spawnId;
+          this.deployTimer = 0;
+        }
+      });
+    };
+    bindVehDeploy(this.el.vehBtnTank, 'VEH_TANK');
+    bindVehDeploy(this.el.vehBtnJeep, 'VEH_JEEP');
+    bindVehDeploy(this.el.vehBtnHeli, 'VEH_HELI');
+
+    // Bind sliders & quality selectors cleanly (session-only state, no storage!)
+    const bindQuality = (groupId: string) => {
+      const grp = document.getElementById(groupId)!;
+      grp.querySelectorAll('button').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const q = btn.dataset.q as GameSettings['quality'];
+          this.settings.quality = q;
+          this.syncSettingsUI();
+          this.callbacks.onSettingsChanged();
+        });
+      });
+    };
+    bindQuality('menu-quality-group');
+    bindQuality('pause-quality-group');
+
+    const bindRange = (id: string, onVal: (v: number) => void) => {
+      const el = document.getElementById(id) as HTMLInputElement;
+      el.addEventListener('input', () => {
+        onVal(parseFloat(el.value));
+        this.syncSettingsUI();
+        this.callbacks.onSettingsChanged();
+      });
+    };
+
+    bindRange('menu-sens', (v) => (this.settings.sensitivity = v));
+    bindRange('pause-sens', (v) => (this.settings.sensitivity = v));
+    bindRange('menu-vol', (v) => (this.settings.volume = v / 100));
+    bindRange('pause-vol', (v) => (this.settings.volume = v / 100));
+    bindRange('pause-fov', (v) => (this.settings.fov = v));
+    this.syncSettingsUI();
+  }
+
+  private syncSettingsUI(): void {
+    document.querySelectorAll('#menu-quality-group button, #pause-quality-group button').forEach((b) => {
+      b.classList.toggle('active', (b as HTMLElement).dataset.q === this.settings.quality);
+    });
+    (document.getElementById('menu-sens') as HTMLInputElement).value = String(this.settings.sensitivity);
+    (document.getElementById('pause-sens') as HTMLInputElement).value = String(this.settings.sensitivity);
+    document.getElementById('menu-sens-val')!.textContent = this.settings.sensitivity.toFixed(1);
+    document.getElementById('pause-sens-val')!.textContent = this.settings.sensitivity.toFixed(1);
+
+    const volPct = Math.round(this.settings.volume * 100);
+    (document.getElementById('menu-vol') as HTMLInputElement).value = String(volPct);
+    (document.getElementById('pause-vol') as HTMLInputElement).value = String(volPct);
+    document.getElementById('menu-vol-val')!.textContent = `${volPct}%`;
+    document.getElementById('pause-vol-val')!.textContent = `${volPct}%`;
+
+    (document.getElementById('pause-fov') as HTMLInputElement).value = String(this.settings.fov);
+    document.getElementById('pause-fov-val')!.textContent = `${this.settings.fov}°`;
+  }
+
+  public setLoadingProgress(pct: number, status: string): void {
+    this.loadingBar.style.width = `${Math.max(4, Math.min(100, pct))}%`;
+    this.loadingStatus.textContent = status;
+    this.loadingPct.textContent = `${Math.round(pct)}%`;
+  }
+
+  public setPhase(phase: GamePhase): void {
+    this.deployTimer = 0;
+    this.minimapTimer = 0;
+    this.loadingScreen.classList.toggle('hidden', phase !== 'LOADING');
+    this.mainMenu.classList.toggle('hidden', phase !== 'MENU');
+    this.deployScreen.classList.toggle('hidden', phase !== 'DEPLOY');
+    this.combatHud.classList.toggle('hidden', phase !== 'PLAYING');
+    this.pauseMenu.classList.toggle('hidden', phase !== 'PAUSED');
+    this.gameoverScreen.classList.toggle('hidden', phase !== 'GAMEOVER');
+    this.worldMarkersEl.classList.toggle('hidden', phase !== 'PLAYING');
+    if (phase !== 'PLAYING') {
+      this.sniperScopeEl.classList.add('hidden');
+      this.tankOpticEl.classList.add('hidden');
+      this.tankOpticEl.classList.remove('flir-active');
+      this.el.tank3pCompass.classList.add('hidden');
+      this.heliHudEl.classList.add('hidden');
+      this.scoreboardEl.classList.add('hidden');
+    }
+  }
+
+  public setScoreboardVisible(show: boolean, conquest: ConquestMode, player: PlayerController, ai: AISystem): void {
+    this.scoreboardEl.classList.toggle('hidden', !show);
+    if (!show) return;
+
+    document.getElementById('sb-us-tickets')!.textContent = String(Math.round(conquest.tickets.US));
+    document.getElementById('sb-ru-tickets')!.textContent = String(Math.round(conquest.tickets.RU));
+
+    const classTag: Record<ClassId, string> = {
+      assault: 'AST',
+      engineer: 'ENG',
+      support: 'SUP',
+      recon: 'RCN',
+    };
+
+    const allStats: CombatantStats[] = [player.stats, ...ai.bots.map((b) => b.stats)];
+    const renderCol = (team: Team, containerId: string) => {
+      const list = allStats.filter((s) => s.team === team).sort((a, b) => b.score - a.score);
+      const el = document.getElementById(containerId)!;
+      el.innerHTML = list
+        .map(
+          (s) => `
+          <div class="sb-row ${s.isPlayer ? 'is-player' : ''}">
+            <span>${s.name}</span>
+            <span>${classTag[s.classId]}</span>
+            <span>${s.kills}</span>
+            <span>${s.deaths}</span>
+            <span>${s.captures}</span>
+            <span>${s.score}</span>
+          </div>`
+        )
+        .join('');
+    };
+    renderCol('US', 'sb-rows-us');
+    renderCol('RU', 'sb-rows-ru');
+  }
+
+  public showHitmarker(headshot: boolean, kill: boolean): void {
+    this.hitmarkerEl.classList.remove('hidden', 'headshot', 'kill');
+    if (kill) this.hitmarkerEl.classList.add('kill');
+    else if (headshot) this.hitmarkerEl.classList.add('headshot');
+    this.hitmarkerTimer = kill ? 0.28 : 0.16;
+  }
+
+  public pushScoreEvent(label: string, points: number, isKill = false): void {
+    const feed = this.el.scoreFeed;
+    const row = document.createElement('div');
+    row.className = `sf-row ${isKill ? 'sf-kill' : ''}`;
+    row.innerHTML = `<span>${label}</span><span class="sf-pts">+${points}</span>`;
+    feed.appendChild(row);
+    while (feed.children.length > 5) feed.removeChild(feed.firstChild!);
+    setTimeout(() => row.remove(), 3200);
+  }
+
+  public pushKillFeed(killer: string, killerTeam: Team, victim: string, victimTeam: Team, weapon: string, headshot: boolean): void {
+    const kf = this.el.killFeed;
+    const row = document.createElement('div');
+    row.className = 'kf-entry';
+    row.innerHTML = `
+      <span class="${killerTeam === 'US' ? 'kf-us' : 'kf-ru'}">${killer}</span>
+      <span class="kf-weapon">${weapon}${headshot ? ' <b class="kf-hs">⌖HS</b>' : ''}</span>
+      <span class="${victimTeam === 'US' ? 'kf-us' : 'kf-ru'}">${victim}</span>
+    `;
+    kf.prepend(row);
+    while (kf.children.length > 5) kf.removeChild(kf.lastChild!);
+    setTimeout(() => row.remove(), 5500);
+  }
+
+  public showCenterBanner(kicker: string, title: string, alert = false, priority = false): void {
+    // Protect high-priority banners (like LEVOLUTION EVENT) from being overwritten by lower-priority streak callouts!
+    if (this.bannerTimer > 0 && this.bannerPriorityActive && !priority) return;
+    this.setText(this.el.cbKicker, kicker);
+    this.setText(this.el.cbTitle, title);
+    this.el.centerBanner.classList.remove('hidden', 'alert');
+    if (alert) this.el.centerBanner.classList.add('alert');
+    this.bannerTimer = priority ? 3.2 : 2.2;
+    this.bannerPriorityActive = priority;
+  }
+
+  public showGameOver(winner: Team, conquest: ConquestMode, player: PlayerController): void {
+    const titleEl = document.getElementById('go-title')!;
+    const isWin = winner === 'US';
+    titleEl.textContent = isWin ? 'VICTORY' : 'DEFEAT';
+    titleEl.className = isWin ? 'victory' : 'defeat';
+    document.getElementById('go-us-tickets')!.textContent = String(Math.round(conquest.tickets.US));
+    document.getElementById('go-ru-tickets')!.textContent = String(Math.round(conquest.tickets.RU));
+
+    const kd = player.stats.deaths > 0 ? (player.stats.kills / player.stats.deaths).toFixed(2) : player.stats.kills.toFixed(2);
+    document.getElementById('go-stats-grid')!.innerHTML = `
+      <div class="go-stat-card"><div class="go-stat-val">${player.stats.score}</div><div class="go-stat-lbl">COMBAT SCORE</div></div>
+      <div class="go-stat-card"><div class="go-stat-val">${player.stats.kills}</div><div class="go-stat-lbl">ELIMINATIONS</div></div>
+      <div class="go-stat-card"><div class="go-stat-val">${kd}</div><div class="go-stat-lbl">K / D RATIO</div></div>
+      <div class="go-stat-card"><div class="go-stat-val">${player.stats.captures}</div><div class="go-stat-lbl">FLAGS CAPTURED</div></div>
+    `;
+  }
+
+  /** Renders live Topographic Tactical Deploy Map, Direct HQ Vehicle Deploy & clickable objective/HQ spawn nodes (throttled to 15 Hz!) */
+  public updateDeployScreen(conquest: ConquestMode, terrain: TerrainSystem, ai: AISystem, vehicles: VehicleSystem, dt = 0.066): void {
+    this.deployTimer -= dt;
+    if (this.deployTimer > 0) return;
+    this.deployTimer = 0.066;
+
+    this.setText(this.el.deployTicketsUs, String(Math.round(conquest.tickets.US)));
+    this.setText(this.el.deployTicketsRu, String(Math.round(conquest.tickets.RU)));
+
+    // Live US HQ vehicle availability counts strictly for US HQ staging vehicles!
+    const countAvail = (type: 'tank' | 'jeep' | 'helicopter') =>
+      vehicles.vehicles.filter(
+        (v) =>
+          v.alive &&
+          v.homeTeam === 'US' &&
+          v.type === type &&
+          !v.driverId &&
+          Math.hypot(v.spawnPos.x - HQ_SPAWNS.US.x, v.spawnPos.z - HQ_SPAWNS.US.z) < 58
+      ).length;
+    const availTank = countAvail('tank');
+    const availJeep = countAvail('jeep');
+    const availHeli = countAvail('helicopter');
+
+    this.setText(this.el.vehCntTank, String(availTank));
+    this.setText(this.el.vehCntJeep, String(availJeep));
+    this.setText(this.el.vehCntHeli, String(availHeli));
+    this.el.vehBtnTank.disabled = availTank === 0;
+    this.el.vehBtnJeep.disabled = availJeep === 0;
+    this.el.vehBtnHeli.disabled = availHeli === 0;
+
+    const options: SpawnPointOption[] = [
+      { id: 'HQ_US', label: 'US MAIN HQ', shortTag: 'HQ', x: HQ_SPAWNS.US.x, z: HQ_SPAWNS.US.z, available: true, owner: 'US' },
+      ...conquest.objectives.map((o) => ({
+        id: `OBJ_${o.def.id}`,
+        label: `${o.def.id} — ${o.def.name}`,
+        shortTag: o.def.id,
+        x: o.def.x,
+        z: o.def.z,
+        available: o.owner === 'US',
+        owner: o.owner,
+      })),
+    ];
+
+    const vehLabels: Record<string, { label: string; avail: boolean }> = {
+      VEH_TANK: { label: 'US HQ — M1A2 ABRAMS', avail: availTank > 0 },
+      VEH_JEEP: { label: 'US HQ — M1161 GROWLER', avail: availJeep > 0 },
+      VEH_HELI: { label: 'US HQ — AH-1Z VIPER', avail: availHeli > 0 },
+    };
+
+    const vehChoice = vehLabels[this.selectedSpawnId];
+    if (vehChoice && vehChoice.avail) {
+      this.setText(this.el.deploySelectedLabel, `DEPLOY: ${vehChoice.label}`);
+    } else {
+      const selOpt = options.find((o) => o.id === this.selectedSpawnId && o.available) ?? options[0];
+      this.selectedSpawnId = selOpt.id;
+      this.setText(this.el.deploySelectedLabel, `SPAWN POINT: ${selOpt.label}`);
+    }
+
+    this.el.vehBtnTank.classList.toggle('selected', this.selectedSpawnId === 'VEH_TANK');
+    this.el.vehBtnJeep.classList.toggle('selected', this.selectedSpawnId === 'VEH_JEEP');
+    this.el.vehBtnHeli.classList.toggle('selected', this.selectedSpawnId === 'VEH_HELI');
+
+    const ctx = this.deployRadarCtx;
+    const W = this.deployRadarCanvas.width;
+    const H = this.deployRadarCanvas.height;
+    ctx.clearRect(0, 0, W, H);
+
+    // Draw real Caspian Valley topographic relief, roads, river, bridge & runway!
+    const topo = this.ensureTopoCanvas(terrain);
+    ctx.globalAlpha = 0.88;
+    ctx.drawImage(topo, 0, 0, W, H);
+    ctx.globalAlpha = 1.0;
+
+    // Subtle military sector grid
+    ctx.strokeStyle = 'rgba(180, 210, 238, 0.10)';
+    ctx.lineWidth = 1;
+    for (let x = 0; x < W; x += 68) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
+    }
+    for (let y = 0; y < H; y += 55) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+    }
+
+    const toPx = (wx: number, wz: number): [number, number] => [
+      ((wx + MAP_HALF) / MAP_SIZE) * W,
+      (1 - (wz + MAP_HALF) / MAP_SIZE) * H,
+    ];
+
+    // Draw live AI soldiers & distinct Tank/Heli/Jeep silhouettes on the deploy map!
+    for (const bot of ai.bots) {
+      if (!bot.alive || bot.vehicle) continue;
+      const [px, py] = toPx(bot.position.x, bot.position.z);
+      ctx.fillStyle = bot.stats.team === 'US' ? '#38bdf8' : 'rgba(255, 90, 54, 0.8)';
+      ctx.beginPath();
+      ctx.arc(px, py, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const v of vehicles.vehicles) {
+      if (!v.alive) continue;
+      let [px, py] = toPx(v.position.x, v.position.z);
+      // Offset parked HQ aircraft & Objective A tank cleanly away from map badges so icons never overlap!
+      if (v.type === 'helicopter' && Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < 26) {
+        px += 18;
+        py -= 14;
+      } else if (v.type === 'helicopter' && Math.hypot(v.position.x - HQ_SPAWNS.RU.x, v.position.z - HQ_SPAWNS.RU.z) < 28) {
+        px -= 26;
+        py -= 10;
+      } else if (v.type === 'tank' && Math.hypot(v.position.x - conquest.objectives[0].def.x, v.position.z - conquest.objectives[0].def.z) < 26) {
+        px += 18;
+        py -= 14;
+      }
+      this.drawVehicleIcon(ctx, px, py, v.type, v.team === 'US' ? '#7dd3fc' : '#ff7744');
+    }
+
+    // Draw RU MAIN HQ non-spawnable stronghold indicator at top-right of tactical map!
+    const [ruX, ruY] = toPx(HQ_SPAWNS.RU.x, HQ_SPAWNS.RU.z);
+    ctx.fillStyle = 'rgba(104, 24, 15, 0.90)';
+    ctx.strokeStyle = '#ff5a36';
+    ctx.lineWidth = 2;
+    ctx.fillRect(ruX - 16, ruY - 14, 32, 28);
+    ctx.strokeRect(ruX - 16, ruY - 14, 32, 28);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 12px Barlow Condensed, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('RU', ruX, ruY + 0.5);
+    ctx.fillStyle = 'rgba(8, 13, 20, 0.86)';
+    ctx.fillRect(ruX - 36, ruY + 18, 72, 14);
+    ctx.fillStyle = '#fca5a5';
+    ctx.font = 'bold 9px JetBrains Mono, monospace';
+    ctx.fillText('RU MAIN HQ', ruX, ruY + 25.5);
+
+    // Sync clickable spawn buttons (label-top on B & D so B never overlaps C, and D stays above runway!)
+    const nodesEl = this.el.deploySpawnNodes;
+    if (nodesEl.children.length !== options.length) {
+      nodesEl.innerHTML = '';
+      options.forEach((opt) => {
+        const btn = document.createElement('button');
+        btn.className = 'spawn-node';
+        btn.dataset.spawnId = opt.id;
+        btn.innerHTML = `<span class="spawn-badge">${opt.shortTag}</span><span class="spawn-name">${opt.label}</span>`;
+        btn.addEventListener('click', () => {
+          if (!btn.classList.contains('disabled')) {
+            this.selectedSpawnId = opt.id;
+            this.deployTimer = 0;
+          }
+        });
+        nodesEl.appendChild(btn);
+      });
+    }
+
+    options.forEach((opt, i) => {
+      const btn = nodesEl.children[i] as HTMLButtonElement;
+      const [px, py] = toPx(opt.x, opt.z);
+      btn.style.left = `${(px / W) * 100}%`;
+      btn.style.top = `${(py / H) * 100}%`;
+      const labelTop = opt.id === 'OBJ_B' || opt.id === 'OBJ_D' ? 'label-top' : '';
+      btn.className = `spawn-node ${labelTop} ${opt.owner === 'US' ? 'us' : opt.owner === 'RU' ? 'ru' : ''} ${
+        opt.id === this.selectedSpawnId ? 'selected' : ''
+      } ${!opt.available ? 'disabled' : ''}`;
+    });
+  }
+
+  private readonly rangePickPredicate = (m: any) => m.isPickable && m.isEnabled();
+  private tmpWmPos = new Vector3();
+  private tmpWmDelta = new Vector3();
+  private tmpWmProj = new Vector3();
+  private tmpWmTransform = new Matrix();
+
+  /** GPU-composited zero-reflow marker placement with numeric 0.5px dirty check (ZERO string allocs when steady!) */
+  private setMarkerPos(el: HTMLElement, x: number, y: number): void {
+    const rx = Math.round(x * 2) * 0.5;
+    const ry = Math.round(y * 2) * 0.5;
+    const prev = this.markerPosCache.get(el);
+    if (!prev) {
+      this.markerPosCache.set(el, { x: rx, y: ry });
+      el.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -100%)`;
+    } else if (prev.x !== rx || prev.y !== ry) {
+      prev.x = rx;
+      prev.y = ry;
+      el.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -100%)`;
+    }
+  }
+
+  /** Main per-frame Combat HUD update (100% cached DOM refs — ZERO per-frame getElementById or layout reflows!) */
+  public updateCombatHUD(
+    dt: number,
+    fps: number,
+    conquest: ConquestMode,
+    playerObj: ObjectiveState | null,
+    player: PlayerController,
+    terrain: TerrainSystem,
+    ai: AISystem,
+    vehicles: VehicleSystem,
+    camera: Camera
+  ): void {
+    const e = this.el;
+
+    // Hitmarker & banner timers
+    if (this.hitmarkerTimer > 0) {
+      this.hitmarkerTimer -= dt;
+      if (this.hitmarkerTimer <= 0) this.hitmarkerEl.classList.add('hidden');
+    }
+    if (this.bannerTimer > 0) {
+      this.bannerTimer -= dt;
+      if (this.bannerTimer <= 0) {
+        this.bannerPriorityActive = false;
+        e.centerBanner.classList.add('hidden');
+      }
+    }
+
+    // Screen Damage & Suppression Vignettes (dirty-checked for zero redundant CSSOM mutations at 240 FPS!)
+    const lowHpFactor = player.hp < 35 ? (1 - player.hp / 35) * 0.65 : 0;
+    const dmgOp = Math.min(0.92, Math.max(player.damageFlash * 0.75, lowHpFactor)).toFixed(3);
+    if (dmgOp !== this.lastDmgVigOp) {
+      this.lastDmgVigOp = dmgOp;
+      this.damageVig.style.opacity = dmgOp;
+    }
+    const supOp = Math.min(0.85, player.suppression * 0.8).toFixed(3);
+    if (supOp !== this.lastSupVigOp) {
+      this.lastSupVigOp = supOp;
+      this.suppressVig.style.opacity = supOp;
+    }
+
+    // Directional Damage Ring
+    if (player.lastDamageTimer > 0) {
+      e.dmgRing.style.opacity = String(Math.min(1, player.lastDamageTimer));
+      e.dmgRing.style.transform = `rotate(${(player.lastDamageAngle * 180) / Math.PI}deg)`;
+    } else if (e.dmgRing.style.opacity !== '0') {
+      e.dmgRing.style.opacity = '0';
+    }
+
+    // Exact pixel-locked Compass Tape driven by actual active camera forward direction (zero-GC getForwardRayToRef!)
+    camera.getForwardRayToRef(this.tmpRay, 1);
+    const camFwd = this.tmpRay.direction;
+    const camYaw = Math.atan2(camFwd.x, camFwd.z);
+    const deg = (((camYaw * 180) / Math.PI) % 360 + 360) % 360;
+    this.setText(this.compassDegEl, `${Math.round(deg).toString().padStart(3, '0')}°`);
+    const pxOffset = -(960 + 20 + (deg / 360) * 960);
+    const compassTx = `translateX(${pxOffset.toFixed(1)}px)`;
+    if (compassTx !== this.lastCompassTx) {
+      this.lastCompassTx = compassTx;
+      this.compassTapeEl.style.transform = compassTx;
+    }
+
+    // Match Timer & FPS
+    const mins = Math.floor(conquest.timeRemaining / 60);
+    const secs = Math.floor(conquest.timeRemaining % 60);
+    this.setText(e.hudTimer, `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
+    this.setText(e.hudFps, `${Math.round(fps)} FPS`);
+
+    // Tickets & Objective Strip
+    this.setText(e.hudTicketsUs, String(Math.round(conquest.tickets.US)));
+    this.setText(e.hudTicketsRu, String(Math.round(conquest.tickets.RU)));
+    const barUsW = `${((conquest.tickets.US / STARTING_TICKETS) * 100).toFixed(1)}%`;
+    if (barUsW !== this.lastBarUsW) {
+      this.lastBarUsW = barUsW;
+      e.hudBarUs.style.width = barUsW;
+    }
+    const barRuW = `${((conquest.tickets.RU / STARTING_TICKETS) * 100).toFixed(1)}%`;
+    if (barRuW !== this.lastBarRuW) {
+      this.lastBarRuW = barRuW;
+      e.hudBarRu.style.width = barRuW;
+    }
+
+    const objStrip = e.hudObjectives;
+    if (objStrip.children.length !== conquest.objectives.length) {
+      objStrip.innerHTML = conquest.objectives.map((o) => `<div class="obj-pill" data-id="${o.def.id}">${o.def.id}</div>`).join('');
+    }
+    for (let i = 0; i < conquest.objectives.length; i++) {
+      const o = conquest.objectives[i];
+      const pill = objStrip.children[i] as HTMLElement;
+      const cls = `obj-pill ${o.owner === 'US' ? 'us' : o.owner === 'RU' ? 'ru' : ''} ${o.contested ? 'contested' : ''}`;
+      if (pill.className !== cls) pill.className = cls;
+    }
+
+    // Objective Capture Banner when standing inside a flag zone (never overlaps center alert banners!)
+    if (playerObj && this.bannerTimer <= 0) {
+      e.capBanner.classList.remove('hidden');
+      this.setText(e.capFlagId, playerObj.def.id);
+      this.setText(e.capFlagName, playerObj.def.name);
+      this.setText(
+        e.capStatus,
+        playerObj.contested ? 'CONTESTED' : playerObj.owner === 'US' && playerObj.progress >= 99 ? 'SECURED' : 'CAPTURING'
+      );
+      const fillPct = ((playerObj.progress + 100) / 200) * 100;
+      e.capFill.style.width = `${fillPct}%`;
+      e.capFill.style.background = playerObj.progress >= 0 ? '#38bdf8' : '#ff5a36';
+      this.setText(e.capUs, `US ${playerObj.usCount}`);
+      this.setText(e.capRu, `RU ${playerObj.ruCount}`);
+      this.setText(e.hudSector, `${playerObj.def.id} // ${playerObj.def.shortName}`);
+    } else {
+      e.capBanner.classList.add('hidden');
+      this.setText(e.hudSector, player.isParachuting ? 'PARACHUTE DESCENT' : 'CASPIAN VALLEY');
+    }
+
+    // Class Badge
+    this.setText(e.hudClass, CLASSES[player.stats.classId].name);
+
+    // Vehicle vs Infantry HUD overlays
+    const v = player.currentVehicle;
+    const sniperScoped = !v && player.isAds && Boolean(player.getActiveWeapon().isScoped);
+    const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
+    const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
+    const heliHudOn = Boolean(v && v.type === 'helicopter');
+
+    this.sniperScopeEl.classList.toggle('hidden', !sniperScoped);
+    this.tankOpticEl.classList.toggle('hidden', !tankOpticOn);
+    this.tankOpticEl.classList.toggle('flir-active', Boolean(tankOpticOn && v?.isThermalOptic));
+    e.tank3pCompass.classList.toggle('hidden', !tank3pOn);
+    this.heliHudEl.classList.toggle('hidden', !heliHudOn);
+
+    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through 6x Sniper Scope!
+    if (e.quickControls) e.quickControls.classList.toggle('hidden', Boolean(v) || sniperScoped);
+
+    // Never allow center alert banner to obstruct Sniper 6x Scope, Tank 1P Gunner Optic, or Heli Avionics!
+    if (sniperScoped || tankOpticOn || heliHudOn) {
+      e.centerBanner.classList.add('hidden');
+    }
+
+    // Crosshair visibility & spread (dirty-checked!)
+    const hideCrosshair = sniperScoped || tankOpticOn || heliHudOn || (!v && player.isAds);
+    const chOp = hideCrosshair ? '0' : '1';
+    if (chOp !== this.lastCrosshairOp) {
+      this.lastCrosshairOp = chOp;
+      e.crosshair.style.opacity = chOp;
+    }
+    const spreadPx = Math.round(6 + player.currentSpread * 420);
+    if (spreadPx !== this.lastSpreadPx) {
+      this.lastSpreadPx = spreadPx;
+      e.crosshair.style.setProperty('--spread', `${spreadPx}px`);
+    }
+
+    this.rangefinderTimer -= dt;
+    const doRangePick = this.rangefinderTimer <= 0;
+    if (doRangePick && (sniperScoped || tankOpticOn)) {
+      this.rangefinderTimer = 0.12;
+    }
+
+    if (sniperScoped) {
+      if (doRangePick) {
+        const pick = this.scene.pick(this.viewportW * 0.5, this.viewportH * 0.5, this.rangePickPredicate);
+        const dist = pick?.hit && pick.pickedPoint ? Math.round(Vector3.Distance(camera.position, pick.pickedPoint)) : 250;
+        this.cachedScopeRange = `${dist}m`;
+      }
+      this.setText(e.scopeRange, this.cachedScopeRange);
+      this.setText(e.scopeBreath, player.isHoldingBreath ? 'BREATH STEADY ●' : 'HOLD [SHIFT] STEADY');
+    }
+
+    if (tankOpticOn && v) {
+      const reloadFrac = 1 - v.primaryCooldown / v.primaryReloadTime;
+      const reloadW = `${Math.round(reloadFrac * 100)}%`;
+      if (reloadW !== this.lastTankReloadW) {
+        this.lastTankReloadW = reloadW;
+        e.tankReloadFill.style.width = reloadW;
+      }
+      this.setText(e.tankShellReady, v.primaryCooldown <= 0 ? 'READY' : `RELOAD ${v.primaryCooldown.toFixed(1)}S`);
+      this.setText(e.tankOpticMode, v.isThermalOptic ? 'FLIR THERMAL // WHITE-HOT' : 'DAYLIGHT TELEMETRY');
+      const relDeg = ((v.turretYaw - v.yaw) * 180) / Math.PI;
+      const tankTf = `rotate(${relDeg.toFixed(1)} 40 40)`;
+      if (tankTf !== this.lastTankTurretTf) {
+        this.lastTankTurretTf = tankTf;
+        e.tankTurretSvg.setAttribute('transform', tankTf);
+      }
+      if (doRangePick) {
+        const pick = this.scene.pick(this.viewportW * 0.5, this.viewportH * 0.5, this.rangePickPredicate);
+        this.cachedTankRange = pick?.hit && pick.pickedPoint ? `${Math.round(Vector3.Distance(camera.position, pick.pickedPoint))}M` : '---M';
+      }
+      this.setText(e.tankOpticRange, `RNG: ${this.cachedTankRange}`);
+    }
+
+    if (tank3pOn && v) {
+      const relDeg = (((v.turretYaw - v.yaw) * 180) / Math.PI + 540) % 360 - 180;
+      const tank3pTf = `rotate(${relDeg.toFixed(1)} 40 40)`;
+      if (tank3pTf !== this.lastTank3pTurretTf) {
+        this.lastTank3pTurretTf = tank3pTf;
+        e.tank3pTurretSvg.setAttribute('transform', tank3pTf);
+      }
+      const sign = relDeg > 1 ? '+' : relDeg < -1 ? '-' : '';
+      this.setText(e.tank3pDeg, `${sign}${Math.round(Math.abs(relDeg)).toString().padStart(2, '0')}° TURRET`);
+    }
+
+    if (heliHudOn && v) {
+      const alt = Math.max(0, Math.round(v.position.y - terrain.getHeightAt(v.position.x, v.position.z)));
+      const spd = Math.round(v.velocity.length());
+      this.setText(e.heliAlt, String(alt).padStart(2, '0'));
+      this.setText(e.heliSpd, String(spd).padStart(2, '0'));
+      this.setText(e.heliRockets, `${v.rocketsAmmo}/${v.maxRockets}`);
+      this.setText(e.heliHover, `HOVER: ${v.hoverAssist ? 'ON' : 'OFF'} [H]`);
+      this.setText(e.heliFlare, v.cmCooldown <= 0 ? 'FLARES: RDY [X]' : `FLARES: ${Math.ceil(v.cmCooldown)}S`);
+      const horizonTf = `rotate(${((-v.roll * 180) / Math.PI).toFixed(1)}deg) translateY(${(v.pitch * 90).toFixed(1)}px)`;
+      if (horizonTf !== this.lastHeliHorizonTf) {
+        this.lastHeliHorizonTf = horizonTf;
+        e.heliHorizon.style.transform = horizonTf;
+      }
+    }
+
+    // Bottom Right Vitals & Weapon
+    e.vehVitals.classList.toggle('hidden', !v);
+    e.infVitals.classList.toggle('hidden', Boolean(v));
+
+    if (v) {
+      this.setText(e.vehName, v.name);
+      this.setText(
+        e.vehSeat,
+        v.type === 'helicopter' ? 'PILOT / GUNNER' : v.isFirstPersonCam ? (v.isThermalOptic ? '1P FLIR OPTIC' : '1P GUNNER OPTIC') : '3P COMMANDER'
+      );
+      const pct = Math.max(0, Math.round((v.hp / v.maxHp) * 100));
+      const vehArmorW = `${pct}%`;
+      if (vehArmorW !== this.lastVehArmorW) {
+        this.lastVehArmorW = vehArmorW;
+        e.vehArmorFill.style.width = vehArmorW;
+      }
+      this.setText(e.vehArmorVal, vehArmorW);
+      this.setText(
+        e.vehAmmoPri,
+        v.type === 'tank'
+          ? v.primaryCooldown <= 0
+            ? '120MM READY'
+            : `RELOAD ${v.primaryCooldown.toFixed(1)}S`
+          : v.type === 'helicopter'
+          ? `HYDRA ${v.rocketsAmmo}/${v.maxRockets}`
+          : '.50 CAL HMG READY'
+      );
+      this.setText(
+        e.vehCm,
+        v.cmCooldown <= 0 ? (v.type === 'helicopter' ? '[X] FLARES READY' : '[X] IR SMOKE READY') : `[X] ${Math.ceil(v.cmCooldown)}S`
+      );
+    } else {
+      const slot = player.getActiveSlot();
+      const cdef = CLASSES[player.stats.classId];
+      this.setText(e.weaponName, player.isReloading ? 'RELOADING...' : slot.def.name);
+      this.setText(e.fireMode, player.airstrikeReady ? `${slot.def.fireMode} • [5] F-15 STRIKE` : slot.def.fireMode);
+      this.setText(e.ammoMag, String(slot.mag));
+      e.ammoMag.classList.toggle('low', slot.mag <= Math.ceil(slot.def.magSize * 0.25));
+      this.setText(e.ammoReserve, String(slot.reserve));
+
+      this.setText(e.slotNames[0], player.slots[0]?.def.shortName ?? '');
+      this.setText(e.slotNames[1], player.slots[1]?.def.shortName ?? '');
+      this.setText(e.slotNames[2], cdef.gadget.shortName);
+      this.setText(e.slotNames[3], `FRAG x${player.grenades}`);
+      for (let idx = 0; idx < e.slotItems.length; idx++) {
+        e.slotItems[idx].classList.toggle('active', idx === player.activeSlot);
+      }
+
+      const hpInt = Math.ceil(player.hp);
+      this.setText(e.healthVal, String(hpInt));
+      const healthW = `${hpInt}%`;
+      if (healthW !== this.lastHealthW) {
+        this.lastHealthW = healthW;
+        e.healthFill.style.width = healthW;
+      }
+      e.healthFill.classList.toggle('critical', hpInt <= 30);
+    }
+
+    // Vehicle Interaction Prompt
+    if (!v) {
+      const nearV = vehicles.getNearestEnterable(player.position);
+      if (nearV) {
+        e.interactPrompt.classList.remove('hidden');
+        this.setText(e.interactText, `ENTER ${nearV.name}`);
+      } else {
+        e.interactPrompt.classList.add('hidden');
+      }
+    } else {
+      e.interactPrompt.classList.add('hidden');
+    }
+
+    // Throttle 2D Canvas minimap rasterization to 30 Hz (8x less main-thread overhead at 240 FPS!)
+    this.minimapTimer -= dt;
+    if (this.minimapTimer <= 0) {
+      this.minimapTimer = 0.033;
+      this.renderMinimap(player, camYaw, conquest, terrain, ai, vehicles);
+    }
+    this.renderWorldMarkers(camera, player, conquest, terrain, ai, vehicles);
+  }
+
+  private drawVehicleIcon(ctx: CanvasRenderingContext2D, x: number, y: number, type: 'tank' | 'jeep' | 'helicopter', color: string): void {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.fillStyle = color;
+    ctx.strokeStyle = '#060c14';
+    ctx.lineWidth = 1;
+    if (type === 'tank') {
+      ctx.fillRect(-5, -4, 10, 8);
+      ctx.strokeRect(-5, -4, 10, 8);
+      ctx.fillRect(-1.2, -9, 2.4, 6);
+    } else if (type === 'helicopter') {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(-6, -6); ctx.lineTo(6, 6);
+      ctx.moveTo(6, -6); ctx.lineTo(-6, 6);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(0, -5);
+      ctx.lineTo(4.5, 4);
+      ctx.lineTo(-4.5, 4);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  private renderMinimap(
+    player: PlayerController,
+    headingYaw: number,
+    conquest: ConquestMode,
+    terrain: TerrainSystem,
+    ai: AISystem,
+    vehicles: VehicleSystem
+  ): void {
+    const ctx = this.minimapCtx;
+    const S = this.minimapCanvas.width;
+    const half = S * 0.5;
+    const rangeMeters = 135;
+    const scale = half / rangeMeters;
+
+    ctx.clearRect(0, 0, S, S);
+    ctx.fillStyle = '#0b141f';
+    ctx.fillRect(0, 0, S, S);
+
+    ctx.save();
+    ctx.translate(half, half);
+    ctx.rotate(-headingYaw);
+
+    // Draw real rotated Topographic Terrain, River, Roads & Bridge underneath radar!
+    const topo = this.ensureTopoCanvas(terrain);
+    const mapPxSize = MAP_SIZE * scale;
+    const oxMap = (-MAP_HALF - player.position.x) * scale;
+    const oyMap = -(MAP_HALF - player.position.z) * scale;
+    ctx.globalAlpha = 0.85;
+    ctx.drawImage(topo, oxMap, oyMap, mapPxSize, mapPxSize);
+    ctx.globalAlpha = 1.0;
+
+    // Tactical range rings
+    ctx.strokeStyle = 'rgba(180, 210, 238, 0.16)';
+    ctx.lineWidth = 1;
+    for (const r of [40, 80, 120]) {
+      ctx.beginPath();
+      ctx.arc(0, 0, r * scale, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Capture Objectives A–E
+    for (const obj of conquest.objectives) {
+      const ox = (obj.def.x - player.position.x) * scale;
+      const oy = -(obj.def.z - player.position.z) * scale;
+      ctx.strokeStyle = obj.owner === 'US' ? '#38bdf8' : obj.owner === 'RU' ? '#ff5a36' : '#cbd5e1';
+      ctx.lineWidth = 1.8;
+      ctx.beginPath();
+      ctx.arc(ox, oy, obj.def.radius * scale, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = 'rgba(7, 12, 18, 0.82)';
+      ctx.beginPath();
+      ctx.arc(ox, oy, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = ctx.strokeStyle;
+      ctx.font = 'bold 11px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(obj.def.id, ox, oy + 0.5);
+    }
+
+    const now = performance.now() * 0.001;
+
+    for (const bot of ai.bots) {
+      if (!bot.alive || bot.vehicle) continue;
+      const isSpotted = bot.spottedUntil > now || bot.muzzleTimer > 0;
+      if (bot.stats.team === 'RU' && !isSpotted) continue;
+      const bx = (bot.position.x - player.position.x) * scale;
+      const by = -(bot.position.z - player.position.z) * scale;
+      if (Math.hypot(bx, by) > half * 1.35) continue;
+
+      ctx.fillStyle = bot.stats.team === 'US' ? '#38bdf8' : '#ff5a36';
+      ctx.beginPath();
+      if (bot.stats.team === 'US') {
+        ctx.arc(bx, by, 3, 0, Math.PI * 2);
+      } else {
+        ctx.moveTo(bx, by - 4);
+        ctx.lineTo(bx + 4, by + 3);
+        ctx.lineTo(bx - 4, by + 3);
+        ctx.closePath();
+      }
+      ctx.fill();
+    }
+
+    for (const veh of vehicles.vehicles) {
+      if (!veh.alive) continue;
+      if (veh.team === 'RU' && veh.spottedUntil < now && Vector3.Distance(veh.position, player.position) > 95) continue;
+      const vx = (veh.position.x - player.position.x) * scale;
+      const vy = -(veh.position.z - player.position.z) * scale;
+      if (Math.hypot(vx, vy) > half * 1.35) continue;
+      this.drawVehicleIcon(ctx, vx, vy, veh.type, veh.team === 'US' ? '#7dd3fc' : veh.team === 'RU' ? '#ff5a36' : '#cbd5e1');
+    }
+
+    ctx.restore();
+
+    // Dynamic Rotating North ('N') Indicator orbiting the radar perimeter!
+    const northAngle = -headingYaw - Math.PI * 0.5;
+    const nx = half + Math.cos(northAngle) * (half - 11);
+    const ny = half + Math.sin(northAngle) * (half - 11);
+    ctx.fillStyle = 'rgba(7, 12, 18, 0.88)';
+    ctx.fillRect(nx - 7, ny - 7, 14, 14);
+    ctx.fillStyle = '#fbbf24';
+    ctx.font = 'bold 10px JetBrains Mono, monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('N', nx, ny + 0.5);
+
+    // Player center FOV cone + chevron
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    ctx.beginPath();
+    ctx.moveTo(half, half);
+    ctx.arc(half, half, 52, -Math.PI * 0.72, -Math.PI * 0.28);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.moveTo(half, half - 6);
+    ctx.lineTo(half + 5, half + 5);
+    ctx.lineTo(half, half + 2);
+    ctx.lineTo(half - 5, half + 5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  /** Fast terrain elevation line-of-sight check so enemies behind ridges never glow through hills! */
+  private hasTerrainLOS(from: Vector3, to: Vector3, terrain: TerrainSystem): boolean {
+    const steps = 7;
+    for (let i = 1; i < steps; i++) {
+      const t = i / steps;
+      const x = from.x + (to.x - from.x) * t;
+      const y = from.y + (to.y - from.y) * t;
+      const z = from.z + (to.z - from.z) * t;
+      if (terrain.getGroundHeightOnly(x, z) > y + 0.65) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /** Projects 3D Flag Diamonds, Iconic Spotted Enemy Red Doritos, Friendly Chevrons & Vehicle Tags (ZERO-GC, ZERO-reflow GPU translate3d!) */
+  private renderWorldMarkers(
+    camera: Camera,
+    player: PlayerController,
+    conquest: ConquestMode,
+    terrain: TerrainSystem,
+    ai: AISystem,
+    vehicles: VehicleSystem
+  ): void {
+    // Use resize-cached CSS layout dimensions (ZERO per-frame canvas.clientWidth forced synchronous DOM layout reflows!)
+    const cssW = this.viewportW;
+    const cssH = this.viewportH;
+    camera.viewport.toGlobalToRef(cssW, cssH, this.tmpViewport);
+    const vp = this.tmpViewport;
+
+    // ALWAYS compute fresh camera transform into scratch matrix (eliminates 1-frame stale Deploy-camera leakage & GC!)
+    camera.getViewMatrix(true).multiplyToRef(camera.getProjectionMatrix(true), this.tmpWmTransform);
+    const camPos = camera.globalPosition;
+    camera.getForwardRayToRef(this.tmpRay, 1);
+    const camFwd = this.tmpRay.direction;
+    const cx = cssW * 0.5;
+    const cy = cssH * 0.5;
+    const v = player.currentVehicle;
+    const isScoped = !v && player.isAds && player.getActiveWeapon().isScoped;
+    const heliHudOn = Boolean(v && v.type === 'helicopter');
+    const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
+    const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
+
+    const isInsideSafeViewport = (px: number, py: number, padX = 28): boolean => {
+      if (px < padX || px > cssW - padX) return false;
+      const bottomPad = heliHudOn ? 88 : 42;
+      if (py > cssH - bottomPad) return false;
+      // Protect top-center Compass + Conquest Ticket Bar + Tank Optic FCS header safe zone!
+      const inTopBar = px > cssW * 0.22 && px < cssW * 0.78;
+      const minY = tankOpticOn ? (inTopBar ? 214 : 112) : inTopBar ? 114 : 62;
+      if (py < minY) return false;
+      // Protect bottom-left Minimap & bottom-right Vitals / 3P Tank Compass
+      if (px < 245 && py > cssH - 275) return false;
+      if (px > cssW - 335 && py > cssH - (tank3pOn ? 235 : 165)) return false;
+      return true;
+    };
+
+    // 1. Objective Flag Markers A–E (zero-GC, GPU translate3d!)
+    for (const obj of conquest.objectives) {
+      let el = this.flagMarkers.get(obj.def.id);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'wm-flag';
+        el.innerHTML = `<div class="wm-flag-diamond"><span>${obj.def.id}</span></div><div class="wm-flag-dist"></div>`;
+        this.worldMarkersEl.appendChild(el);
+        this.flagMarkers.set(obj.def.id, el);
+      }
+
+      this.tmpWmPos.set(obj.def.x, obj.poleBaseY + 14.2, obj.def.z);
+      this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
+      const invLen = 1 / (this.tmpWmDelta.length() || 1);
+      const forwardDot =
+        (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
+      Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
+      if (forwardDot > 0.12 && this.tmpWmProj.z >= 0 && this.tmpWmProj.z <= 1 && isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 32)) {
+        if (el.style.display !== 'flex') el.style.display = 'flex';
+        this.setMarkerPos(el, this.tmpWmProj.x, this.tmpWmProj.y);
+        const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
+        let op = '0.96';
+        if (isScoped) {
+          op = centerDist < 135 ? '0.14' : '0.68';
+        } else if (heliHudOn) {
+          op = centerDist < 195 ? '0.08' : '0.84';
+        } else if (tankOpticOn) {
+          op = centerDist < 175 ? '0.16' : '0.84';
+        } else if (centerDist < 90) {
+          op = '0.28';
+        } else if (player.isAds) {
+          op = '0.58';
+        }
+        if (el.style.opacity !== op) el.style.opacity = op;
+        const cls = `wm-flag ${obj.owner === 'US' ? 'us' : obj.owner === 'RU' ? 'ru' : ''} ${obj.contested ? 'contested' : ''}`;
+        if (el.className !== cls) el.className = cls;
+        const dist = Math.round(Vector3.Distance(player.position, obj.position));
+        this.setText(el.children[1] as HTMLElement, `${dist}m`);
+      } else if (el.style.display !== 'none') {
+        el.style.display = 'none';
+      }
+    }
+
+    // 2. Dynamic markers (LOS-verified / Spotted RU Doritos + nearby US Friendlies + Vehicles — ZERO-GC GPU translate3d!)
+    let used = 0;
+    const allocMarker = (): HTMLDivElement => {
+      if (used < this.dynamicMarkers.length) {
+        const m = this.dynamicMarkers[used++];
+        if (m.style.display !== 'flex') m.style.display = 'flex';
+        if (m.style.opacity !== '1') m.style.opacity = '1';
+        return m;
+      }
+      const m = document.createElement('div');
+      this.worldMarkersEl.appendChild(m);
+      this.dynamicMarkers.push(m);
+      used++;
+      return m;
+    };
+
+    const now = performance.now() * 0.001;
+
+    for (let bi = 0; bi < ai.bots.length; bi++) {
+      const bot = ai.bots[bi];
+      if (!bot.alive || bot.vehicle) continue;
+      const dist = Vector3.Distance(player.position, bot.position);
+      if (dist > 145) continue;
+
+      this.tmpWmPos.set(bot.position.x, bot.position.y + 2.2, bot.position.z);
+      this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
+      const invLen = 1 / (this.tmpWmDelta.length() || 1);
+      const forwardDot =
+        (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
+      if (forwardDot <= 0.14) continue;
+
+      const explicitlySpotted = bot.spottedUntil > now;
+      const isVisibleRu = bot.stats.team === 'RU' && (explicitlySpotted || (dist < 48 && this.hasTerrainLOS(camPos, this.tmpWmPos, terrain)));
+      const isNearbyUs = bot.stats.team === 'US' && dist < 85 && this.hasTerrainLOS(camPos, this.tmpWmPos, terrain);
+      if (!isVisibleRu && !isNearbyUs) continue;
+
+      Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
+      if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 16)) continue;
+
+      const m = allocMarker();
+      this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
+      const stateKey = isVisibleRu ? 'ru-spot' : 'us-fr';
+      if (m.dataset.stateKey !== stateKey) {
+        m.dataset.stateKey = stateKey;
+        if (isVisibleRu) {
+          m.className = 'wm-spot';
+          m.innerHTML = `<span class="wm-spot-dorito"></span>`;
+        } else {
+          m.className = 'wm-friendly';
+          m.innerHTML = '';
+        }
+      }
+    }
+
+    for (let vi = 0; vi < vehicles.vehicles.length; vi++) {
+      const veh = vehicles.vehicles[vi];
+      if (!veh.alive || veh === player.currentVehicle) continue;
+      const dist = Vector3.Distance(player.position, veh.position);
+      if (dist > 165) continue;
+
+      this.tmpWmPos.set(veh.position.x, veh.position.y + veh.height + 1.5, veh.position.z);
+      this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
+      const invLen = 1 / (this.tmpWmDelta.length() || 1);
+      const forwardDot =
+        (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
+      if (forwardDot <= 0.14) continue;
+
+      const spotted = veh.spottedUntil > now;
+      if (!spotted && !this.hasTerrainLOS(camPos, this.tmpWmPos, terrain)) continue;
+      if (veh.team === 'RU' && !spotted && dist > 90) continue;
+
+      Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
+      if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 44)) continue;
+
+      const m = allocMarker();
+      const cls = veh.team === 'US' ? 'wm-vehicle us' : veh.team === 'RU' ? 'wm-vehicle ru' : 'wm-vehicle';
+      const distInt = Math.round(dist);
+      this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
+      if (m.className !== cls) m.className = cls;
+      if (m.dataset.stateKey !== 'veh' || m.dataset.vehId !== veh.id || m.dataset.vehDist !== String(distInt)) {
+        m.dataset.vehId = veh.id;
+        m.dataset.vehDist = String(distInt);
+        m.dataset.stateKey = 'veh';
+        m.textContent = `${veh.name} ${distInt}m`;
+      }
+    }
+
+    for (let i = used; i < this.dynamicMarkers.length; i++) {
+      if (this.dynamicMarkers[i].style.display !== 'none') {
+        this.dynamicMarkers[i].style.display = 'none';
+      }
+    }
+  }
+}

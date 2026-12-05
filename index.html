@@ -1,0 +1,535 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>BATTLEFIELD: IRON HORIZON — Combined-Arms Conquest</title>
+  <meta name="description" content="Combined-arms 3D Battlefield Conquest browser shooter built with Babylon.js: 32-combatant battles, tanks, attack helicopters, 4 classes, destructible cover, and Levolution." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700&family=JetBrains+Mono:wght@500;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./src/styles/main.css" />
+</head>
+<body>
+  <canvas id="renderCanvas"></canvas>
+
+  <!-- Screen Feedback FX Overlays -->
+  <div id="damage-vignette"></div>
+  <div id="suppression-vignette"></div>
+  <div id="flash-overlay"></div>
+
+  <!-- 3D Projected World Markers (Flags, Spotted Doritos, Friendlies, Vehicles) -->
+  <div id="world-markers"></div>
+
+  <!-- Sniper 6x Tactical Scope Overlay -->
+  <div id="sniper-scope" class="hidden">
+    <svg class="scope-svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <radialGradient id="scopeLensGrad" cx="50%" cy="50%" r="50%">
+          <stop offset="88%" stop-color="rgba(0,0,0,0)" />
+          <stop offset="96%" stop-color="rgba(0,0,0,0.68)" />
+          <stop offset="100%" stop-color="rgba(0,0,0,1)" />
+        </radialGradient>
+        <mask id="scopeMask">
+          <rect width="1280" height="720" fill="white" />
+          <circle cx="640" cy="360" r="252" fill="black" />
+        </mask>
+      </defs>
+      <rect width="1280" height="720" fill="#030508" mask="url(#scopeMask)" />
+      <circle cx="640" cy="360" r="252" fill="url(#scopeLensGrad)" stroke="rgba(160,185,210,0.32)" stroke-width="2" />
+      <!-- Reticle Stadia Lines -->
+      <line x1="388" y1="360" x2="590" y2="360" stroke="#0c0f14" stroke-width="2.5" />
+      <line x1="690" y1="360" x2="892" y2="360" stroke="#0c0f14" stroke-width="2.5" />
+      <line x1="640" y1="108" x2="640" y2="310" stroke="#0c0f14" stroke-width="2.5" />
+      <line x1="640" y1="410" x2="640" y2="612" stroke="#0c0f14" stroke-width="2.5" />
+      <!-- Fine Inner Hairlines -->
+      <line x1="590" y1="360" x2="690" y2="360" stroke="rgba(15,20,25,0.9)" stroke-width="1" />
+      <line x1="640" y1="310" x2="640" y2="410" stroke="rgba(15,20,25,0.9)" stroke-width="1" />
+      <!-- Illuminated Center Dot & Mil-Dots (Bullet Drop Ticks) -->
+      <circle cx="640" cy="360" r="2.5" fill="#ff3b2f" />
+      <circle cx="640" cy="382" r="1.8" fill="#111" />
+      <circle cx="640" cy="404" r="1.8" fill="#111" />
+      <circle cx="640" cy="428" r="2.2" fill="#ff5a36" />
+      <circle cx="640" cy="456" r="2.2" fill="#111" />
+      <circle cx="615" cy="360" r="1.6" fill="#111" />
+      <circle cx="590" cy="360" r="1.6" fill="#111" />
+      <circle cx="665" cy="360" r="1.6" fill="#111" />
+      <circle cx="690" cy="360" r="1.6" fill="#111" />
+      <!-- Rangefinder Stadiametric Arc (PSO-1 style 200m–800m height gauge) -->
+      <path d="M 465 446 Q 505 422 548 416" fill="none" stroke="rgba(255,105,65,0.78)" stroke-width="1.3" />
+      <line x1="465" y1="454" x2="548" y2="454" stroke="rgba(255,105,65,0.78)" stroke-width="1.3" />
+      <line x1="472" y1="454" x2="472" y2="443" stroke="rgba(255,105,65,0.7)" stroke-width="1" />
+      <line x1="496" y1="454" x2="496" y2="430" stroke="rgba(255,105,65,0.7)" stroke-width="1" />
+      <line x1="520" y1="454" x2="520" y2="421" stroke="rgba(255,105,65,0.7)" stroke-width="1" />
+      <line x1="544" y1="454" x2="544" y2="416" stroke="rgba(255,105,65,0.7)" stroke-width="1" />
+      <text x="469" y="466" fill="rgba(255,120,80,0.85)" font-family="JetBrains Mono, monospace" font-size="9">2</text>
+      <text x="493" y="466" fill="rgba(255,120,80,0.85)" font-family="JetBrains Mono, monospace" font-size="9">4</text>
+      <text x="517" y="466" fill="rgba(255,120,80,0.85)" font-family="JetBrains Mono, monospace" font-size="9">6</text>
+      <text x="538" y="466" fill="rgba(255,120,80,0.85)" font-family="JetBrains Mono, monospace" font-size="9">8</text>
+    </svg>
+    <div class="scope-telemetry">
+      <div class="scope-stat">ZOOM <span>6.0x</span></div>
+      <div class="scope-stat">RANGE <span id="scope-range">---m</span></div>
+      <div class="scope-stat" id="scope-breath-status">HOLD [SHIFT] STEADY</div>
+    </div>
+  </div>
+
+  <!-- Tank 1st-Person Gunner Optic Overlay -->
+  <div id="tank-optic" class="hidden">
+    <div class="optic-frame">
+      <span class="optic-corner tl"></span>
+      <span class="optic-corner tr"></span>
+      <span class="optic-corner bl"></span>
+      <span class="optic-corner br"></span>
+      <div class="optic-top-bar">
+        <span>FCS-M1A2 // BALLISTIC OPTIC</span>
+        <span id="tank-optic-mode">DAYLIGHT TELEMETRY</span>
+        <span id="tank-optic-range">RNG: ---M</span>
+      </div>
+      <div class="optic-reticle">
+        <div class="optic-h-left"></div>
+        <div class="optic-h-right"></div>
+        <div class="optic-v-top"></div>
+        <div class="optic-v-bottom"></div>
+        <div class="optic-center-box"></div>
+        <div class="optic-drop-1"></div>
+        <div class="optic-drop-2"></div>
+      </div>
+      <div class="optic-bottom-bar">
+        <div class="optic-shell-status">
+          <span class="optic-label">120MM APFSDS-T</span>
+          <div class="optic-reload-track"><div id="tank-reload-fill"></div></div>
+          <span id="tank-shell-ready">READY</span>
+        </div>
+        <div class="optic-hull-widget">
+          <svg viewBox="0 0 80 80" width="60" height="60">
+            <g id="tank-hull-svg" transform="rotate(0 40 40)">
+              <rect x="24" y="16" width="32" height="48" rx="3" fill="none" stroke="#4ade80" stroke-width="2" />
+              <line x1="20" y1="22" x2="20" y2="58" stroke="#4ade80" stroke-width="3" />
+              <line x1="60" y1="22" x2="60" y2="58" stroke="#4ade80" stroke-width="3" />
+              <polygon points="40,8 34,16 46,16" fill="#4ade80" />
+            </g>
+            <g id="tank-turret-svg" transform="rotate(0 40 40)">
+              <rect x="31" y="28" width="18" height="22" rx="2" fill="rgba(74,222,128,0.22)" stroke="#38bdf8" stroke-width="2" />
+              <line x1="40" y1="28" x2="40" y2="6" stroke="#38bdf8" stroke-width="2.5" />
+            </g>
+          </svg>
+          <span class="optic-sub">HULL / TURRET</span>
+        </div>
+        <div class="optic-controls-hint">
+          <span>[LMB] 120MM • [RMB] COAX</span>
+          <span>[C] 1P/3P • [T] FLIR • [X] IR SMOKE</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Attack Helicopter Pilot Avionics HUD -->
+  <div id="heli-hud" class="hidden">
+    <div class="heli-avionics">
+      <div class="heli-left-tape">
+        <div class="heli-tape-label">SPD</div>
+        <div class="heli-tape-val" id="heli-spd">00</div>
+        <div class="heli-tape-unit">M/S</div>
+      </div>
+      <div class="heli-center-reticle">
+        <div id="heli-horizon-bar"></div>
+        <div class="heli-pipper"></div>
+        <div class="heli-status-pills">
+          <span id="heli-hover-badge">HOVER: ON [H]</span>
+          <span id="heli-flare-badge">FLARES: RDY [X]</span>
+        </div>
+      </div>
+      <div class="heli-right-tape">
+        <div class="heli-tape-label">ALT</div>
+        <div class="heli-tape-val" id="heli-alt">00</div>
+        <div class="heli-tape-unit">M</div>
+      </div>
+    </div>
+    <div class="heli-weapons-bar">
+      <span>[LMB] 30MM</span>
+      <span>[RMB] HYDRA <strong id="heli-rockets">12/12</strong></span>
+      <span>[W/S] THRUST</span>
+      <span>[SPACE/SHIFT] ALT</span>
+      <span>[A/D] YAW</span>
+      <span>[C] CAM</span>
+      <span>[E] EXIT</span>
+    </div>
+  </div>
+
+  <!-- Active Combat HUD -->
+  <div id="combat-hud" class="hidden">
+    <!-- Top Center: Compass + Ticket Bar + Capture Progress -->
+    <div class="hud-top-center">
+      <div class="compass-strip">
+        <div id="compass-tape"></div>
+        <div class="compass-caret">▼</div>
+        <div id="compass-deg">000°</div>
+      </div>
+
+      <div class="conquest-bar">
+        <div class="team-ticket us">
+          <span class="team-tag">US</span>
+          <span class="ticket-num" id="hud-tickets-us">250</span>
+          <div class="ticket-progress"><div id="hud-bar-us" style="width:100%"></div></div>
+        </div>
+
+        <div class="objective-pills" id="hud-objectives"></div>
+
+        <div class="team-ticket ru">
+          <div class="ticket-progress"><div id="hud-bar-ru" style="width:100%"></div></div>
+          <span class="ticket-num" id="hud-tickets-ru">250</span>
+          <span class="team-tag">RU</span>
+        </div>
+      </div>
+
+      <div id="capture-banner" class="hidden">
+        <div class="cap-header">
+          <span id="cap-flag-id">B</span>
+          <span id="cap-flag-name">RUINED PLAZA</span>
+          <span id="cap-status-label">CAPTURING</span>
+        </div>
+        <div class="cap-progress-track">
+          <div id="cap-progress-fill"></div>
+        </div>
+        <div class="cap-balance">
+          <span class="us-count" id="cap-us-count">US 1</span>
+          <span class="ru-count" id="cap-ru-count">RU 0</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Top Right: Kill Feed & Telemetry -->
+    <div class="hud-top-right">
+      <div class="hud-match-meta">
+        <span id="hud-timer">20:00</span>
+        <span class="sep">|</span>
+        <span id="hud-fps">60 FPS</span>
+      </div>
+      <div id="kill-feed"></div>
+    </div>
+
+    <!-- Center Crosshair, Hitmarker, Directional Damage, Prompts -->
+    <div class="hud-center-reticle">
+      <div id="crosshair">
+        <span class="ch-tick ch-top"></span>
+        <span class="ch-tick ch-bottom"></span>
+        <span class="ch-tick ch-left"></span>
+        <span class="ch-tick ch-right"></span>
+        <span class="ch-dot"></span>
+      </div>
+      <div id="hitmarker" class="hidden">
+        <span class="hm-line hm-tl"></span>
+        <span class="hm-line hm-tr"></span>
+        <span class="hm-line hm-bl"></span>
+        <span class="hm-line hm-br"></span>
+      </div>
+      <div id="damage-indicator-ring"></div>
+    </div>
+
+    <div id="center-banner" class="hidden">
+      <div class="cb-kicker" id="cb-kicker">OBJECTIVE SECURED</div>
+      <div class="cb-title" id="cb-title">CHARLIE — ARMORED DEPOT</div>
+    </div>
+
+    <div id="interact-prompt" class="hidden">
+      <span class="key-cap">E</span>
+      <span id="interact-text">ENTER M1A2 ABRAMS</span>
+    </div>
+
+    <!-- Center-Bottom Score Event Stack -->
+    <div id="score-feed"></div>
+
+    <!-- Bottom Left: Rotating Tactical Minimap -->
+    <div class="hud-bottom-left">
+      <div class="minimap-shell">
+        <canvas id="minimap-canvas" width="210" height="210"></canvas>
+        <div class="minimap-footer">
+          <span id="hud-sector-name">CASPIAN VALLEY</span>
+          <span id="hud-class-badge">ASSAULT</span>
+        </div>
+      </div>
+      <div class="quick-controls-strip">
+        <span><b>Q</b> SPOT</span>
+        <span><b>E</b> VEHICLE</span>
+        <span><b>G</b> FRAG</span>
+        <span><b>TAB</b> SCORE</span>
+        <span><b>ESC</b> PAUSE</span>
+      </div>
+    </div>
+
+    <!-- Bottom Right: Vitals, Ammo & Loadout Slots -->
+    <div class="hud-bottom-right">
+      <div id="tank-3p-compass" class="hidden">
+        <svg viewBox="0 0 80 80" width="44" height="44">
+          <g transform="rotate(0 40 40)">
+            <rect x="25" y="18" width="30" height="44" rx="3" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="2" />
+            <line x1="21" y1="22" x2="21" y2="58" stroke="#38bdf8" stroke-width="2.5" />
+            <line x1="59" y1="22" x2="59" y2="58" stroke="#38bdf8" stroke-width="2.5" />
+            <polygon points="40,10 35,18 45,18" fill="#38bdf8" />
+          </g>
+          <g id="tank-3p-turret-svg" transform="rotate(0 40 40)">
+            <rect x="32" y="29" width="16" height="20" rx="2" fill="rgba(251,191,36,0.22)" stroke="#fbbf24" stroke-width="2" />
+            <line x1="40" y1="29" x2="40" y2="6" stroke="#fbbf24" stroke-width="2.5" />
+          </g>
+        </svg>
+        <div class="t3p-meta">
+          <span class="t3p-title">HULL / TURRET</span>
+          <span id="tank-3p-deg">00° OFFSET</span>
+          <span class="t3p-hint">[C] 1P OPTIC • [T] FLIR</span>
+        </div>
+      </div>
+
+      <div id="vehicle-vitals-panel" class="hidden">
+        <div class="veh-header">
+          <span id="veh-hud-name">M1A2 ABRAMS</span>
+          <span id="veh-hud-seat">DRIVER / GUNNER</span>
+        </div>
+        <div class="veh-armor-row">
+          <span class="vital-label">ARMOR</span>
+          <div class="armor-bar-track"><div id="veh-armor-fill" style="width:100%"></div></div>
+          <span id="veh-armor-val">100%</span>
+        </div>
+        <div class="veh-extra-row">
+          <span id="veh-ammo-primary">120MM READY</span>
+          <span id="veh-cm-status">[X] SMOKE READY</span>
+        </div>
+      </div>
+
+      <div id="infantry-vitals-panel">
+        <div class="weapon-readout">
+          <div class="weapon-meta">
+            <span id="hud-weapon-name">M416 CARBINE</span>
+            <span id="hud-fire-mode">AUTO</span>
+          </div>
+          <div class="ammo-display">
+            <span id="hud-ammo-mag">30</span>
+            <span class="ammo-slash">/</span>
+            <span id="hud-ammo-reserve">150</span>
+          </div>
+        </div>
+
+        <div class="slot-strip" id="hud-slots">
+          <div class="slot-item active" data-slot="0"><span class="slot-key">1</span><span class="slot-name" id="slot-0-name">M416</span></div>
+          <div class="slot-item" data-slot="1"><span class="slot-key">2</span><span class="slot-name" id="slot-1-name">M9</span></div>
+          <div class="slot-item" data-slot="2"><span class="slot-key">3</span><span class="slot-name" id="slot-2-name">MEDKIT</span></div>
+          <div class="slot-item" data-slot="3"><span class="slot-key">G</span><span class="slot-name" id="slot-3-name">FRAG x2</span></div>
+        </div>
+
+        <div class="health-row">
+          <span class="health-cross">+</span>
+          <div class="health-track"><div id="hud-health-fill" style="width:100%"></div></div>
+          <span id="hud-health-val">100</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Loading Overlay -->
+  <div id="loading-screen">
+    <div class="loading-backdrop"></div>
+    <div class="loading-content">
+      <div class="loading-kicker">OPERATION IRON HORIZON // CONQUEST LARGE 32P</div>
+      <h1 class="loading-title">BATTLEFIELD<span>IRON HORIZON</span></h1>
+      <div class="loading-bar-wrap">
+        <div class="loading-bar-track"><div id="loading-bar-fill"></div></div>
+        <div class="loading-meta">
+          <span id="loading-status">INITIALIZING BABYLON.JS PBR ENGINE...</span>
+          <span id="loading-pct">0%</span>
+        </div>
+      </div>
+      <div class="loading-briefing">
+        <div class="brief-item"><span>OBJECTIVES</span>Capture & hold A–E across Caspian Valley to bleed enemy tickets.</div>
+        <div class="brief-item"><span>COMBINED ARMS</span>Command M1A2/T-90 Tanks, Armed Jeeps & AH-1Z Attack Helicopters.</div>
+        <div class="brief-item"><span>LEVOLUTION</span>Destroy the 45m Comm Tower supports at Objective E to topple it live.</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Main Title Menu (Overlays Live 3D AI Warzone!) -->
+  <div id="main-menu" class="hidden">
+    <div class="menu-gradient-veil"></div>
+    <div class="menu-panel">
+      <div class="menu-eyebrow">COMBINED-ARMS TACTICAL SANDBOX // BABYLON.JS</div>
+      <h1 class="menu-logo">BATTLEFIELD<span class="logo-sub">IRON HORIZON</span></h1>
+      <p class="menu-tagline">32-combatant Conquest Large across Caspian Valley. Four specialized classes, true projectile ballistics, armor &amp; air combat, destructible cover, and real-time Comm Tower Levolution.</p>
+
+      <div class="menu-actions">
+        <button id="btn-enter-battle" class="btn-primary-bf">
+          <span class="btn-label">DEPLOY TO CONQUEST</span>
+          <span class="btn-arrow">▸</span>
+        </button>
+      </div>
+
+      <div class="menu-settings-grid">
+        <div class="setting-block">
+          <label>GRAPHICS QUALITY</label>
+          <div class="seg-group" id="menu-quality-group">
+            <button data-q="low">LOW</button>
+            <button data-q="medium">MED</button>
+            <button data-q="high" class="active">HIGH</button>
+          </div>
+        </div>
+        <div class="setting-block">
+          <label>MOUSE SENSITIVITY <span id="menu-sens-val">1.0</span></label>
+          <input type="range" id="menu-sens" min="0.3" max="2.5" step="0.1" value="1.0" />
+        </div>
+        <div class="setting-block">
+          <label>MASTER AUDIO <span id="menu-vol-val">75%</span></label>
+          <input type="range" id="menu-vol" min="0" max="100" step="5" value="75" />
+        </div>
+      </div>
+
+      <div class="menu-controls-card">
+        <div class="controls-title">FIELD CONTROLS</div>
+        <div class="controls-columns">
+          <div><span>WASD / SHIFT / CTRL</span> Move / Sprint / Crouch</div>
+          <div><span>LMB / RMB / R</span> Fire / Aim Scope / Reload</div>
+          <div><span>1 / 2 / 3 / G / F</span> Loadout / Gadget / Frag / Detonate C4</div>
+          <div><span>Q / E / C / T / X</span> Spot / Vehicle / Cam / FLIR / Smoke</div>
+          <div><span>HELI: SPACE / SHIFT</span> Climb / Descend • <span>H</span> Hover Assist</div>
+          <div><span>TAB / ESC</span> Scoreboard / Tactical Pause</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="menu-live-badge">
+      <span class="live-dot"></span>
+      LIVE 32P SKIRMISH IN PROGRESS — CASPIAN VALLEY
+    </div>
+  </div>
+
+  <!-- Tactical Deployment Map Screen -->
+  <div id="deploy-screen" class="hidden">
+    <div class="deploy-top-bar">
+      <div class="deploy-map-info">
+        <span class="deploy-mode">CONQUEST LARGE</span>
+        <span class="deploy-map-name">CASPIAN VALLEY</span>
+      </div>
+      <div class="deploy-tickets">
+        <span class="dt-us">US <strong id="deploy-tickets-us">250</strong></span>
+        <span class="dt-vs">VS</span>
+        <span class="dt-ru"><strong id="deploy-tickets-ru">250</strong> RU</span>
+      </div>
+      <div class="deploy-spawn-hint" id="deploy-selected-label">SPAWN POINT: US MAIN HQ</div>
+    </div>
+
+    <!-- Clickable Tactical Map Spawn Nodes + Direct HQ Vehicle Deploy over live 3D Caspian Valley -->
+    <div id="deploy-map-layer">
+      <div class="deploy-center-col">
+        <div id="deploy-map-frame">
+          <canvas id="deploy-radar-overlay" width="680" height="440"></canvas>
+          <div id="deploy-spawn-nodes"></div>
+        </div>
+        <div class="deploy-tactical-strip">
+          <div class="deploy-legend">
+            <span><i class="leg-ico leg-tank">■</i> TANK</span>
+            <span><i class="leg-ico leg-jeep">▲</i> JEEP</span>
+            <span><i class="leg-ico leg-heli">✕</i> HELI</span>
+            <span><i class="leg-ico leg-us">●</i> US</span>
+            <span><i class="leg-ico leg-ru">●</i> RU</span>
+          </div>
+          <div class="deploy-veh-bar" id="deploy-veh-bar">
+            <span class="dvb-label">DIRECT HQ DEPLOY:</span>
+            <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank">■ M1A2 ABRAMS <b id="veh-cnt-tank">2</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep">▲ GROWLER <b id="veh-cnt-jeep">2</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli">✕ AH-1Z VIPER <b id="veh-cnt-heli">1</b></button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bottom Class Loadout Selector & Deploy Button -->
+    <div class="deploy-bottom-dock">
+      <div class="class-cards" id="deploy-class-cards"></div>
+      <div class="deploy-cta-col">
+        <div class="loadout-summary" id="deploy-loadout-summary"></div>
+        <button id="btn-deploy-now" class="btn-deploy-bf">
+          <span>DEPLOY</span>
+          <small>[SPACE / CLICK]</small>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scoreboard Overlay (Hold TAB) -->
+  <div id="scoreboard" class="hidden">
+    <div class="sb-panel">
+      <div class="sb-header">
+        <div>
+          <div class="sb-mode">CONQUEST LARGE // 32 COMBATANTS</div>
+          <div class="sb-map">CASPIAN VALLEY</div>
+        </div>
+        <div class="sb-ticket-summary">
+          <span class="sb-us">US COALITION <strong id="sb-us-tickets">250</strong></span>
+          <span class="sb-ru"><strong id="sb-ru-tickets">250</strong> RU OPPOSITION</span>
+        </div>
+      </div>
+      <div class="sb-columns">
+        <div class="sb-team-col">
+          <div class="sb-team-head us">US COALITION (16)</div>
+          <div class="sb-table-head"><span>SOLDIER</span><span>CLASS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
+          <div class="sb-rows" id="sb-rows-us"></div>
+        </div>
+        <div class="sb-team-col">
+          <div class="sb-team-head ru">RU OPPOSITION (16)</div>
+          <div class="sb-table-head"><span>SOLDIER</span><span>CLASS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
+          <div class="sb-rows" id="sb-rows-ru"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pause / Settings Modal -->
+  <div id="pause-menu" class="hidden">
+    <div class="pause-panel">
+      <div class="pause-eyebrow">TACTICAL PAUSE</div>
+      <h2>CASPIAN VALLEY // CONQUEST</h2>
+      <div class="pause-actions">
+        <button id="btn-resume" class="btn-primary-bf">RESUME COMBAT</button>
+        <button id="btn-redeploy" class="btn-secondary-bf">REDEPLOY / CHANGE CLASS</button>
+        <button id="btn-back-menu" class="btn-secondary-bf">RETURN TO TITLE</button>
+      </div>
+      <div class="pause-settings">
+        <div class="setting-block">
+          <label>SENSITIVITY <span id="pause-sens-val">1.0</span></label>
+          <input type="range" id="pause-sens" min="0.3" max="2.5" step="0.1" value="1.0" />
+        </div>
+        <div class="setting-block">
+          <label>FIELD OF VIEW <span id="pause-fov-val">78°</span></label>
+          <input type="range" id="pause-fov" min="65" max="100" step="1" value="78" />
+        </div>
+        <div class="setting-block">
+          <label>MASTER VOLUME <span id="pause-vol-val">75%</span></label>
+          <input type="range" id="pause-vol" min="0" max="100" step="5" value="75" />
+        </div>
+        <div class="setting-block">
+          <label>GRAPHICS PRESET</label>
+          <div class="seg-group" id="pause-quality-group">
+            <button data-q="low">LOW</button>
+            <button data-q="medium">MED</button>
+            <button data-q="high" class="active">HIGH</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- End of Round Screen -->
+  <div id="gameover-screen" class="hidden">
+    <div class="gameover-panel">
+      <div class="go-kicker" id="go-kicker">ROUND CONCLUDED // CASPIAN VALLEY</div>
+      <h1 id="go-title">VICTORY</h1>
+      <div class="go-tickets">
+        <span class="us">US: <strong id="go-us-tickets">124</strong></span>
+        <span class="sep">—</span>
+        <span class="ru">RU: <strong id="go-ru-tickets">0</strong></span>
+      </div>
+      <div class="go-stats-grid" id="go-stats-grid"></div>
+      <button id="btn-play-again" class="btn-primary-bf">DEPLOY NEW MATCH ▸</button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.ts"></script>
+</body>
+</html>

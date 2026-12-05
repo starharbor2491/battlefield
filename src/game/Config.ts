@@ -1,0 +1,343 @@
+import { Vector3 } from '@babylonjs/core';
+
+export type Team = 'US' | 'RU';
+export type ClassId = 'assault' | 'engineer' | 'support' | 'recon';
+export type VehicleType = 'tank' | 'jeep' | 'helicopter';
+export type GraphicsQuality = 'low' | 'medium' | 'high';
+export type GamePhase = 'LOADING' | 'MENU' | 'DEPLOY' | 'PLAYING' | 'PAUSED' | 'GAMEOVER';
+
+export interface GameSettings {
+  quality: GraphicsQuality;
+  sensitivity: number;
+  fov: number;
+  volume: number;
+  invertY: boolean;
+}
+
+export interface WeaponDef {
+  id: string;
+  name: string;
+  shortName: string;
+  modelKey: string;
+  opticModelKey?: string;
+  category: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'launcher';
+  fireMode: 'AUTO' | 'SEMI' | 'BOLT' | 'ROCKET';
+  damage: number;
+  headshotMult: number;
+  rpm: number;
+  magSize: number;
+  reserveAmmo: number;
+  reloadTime: number;
+  muzzleVelocity: number; // m/s
+  gravityScale: number;
+  hipSpread: number; // radians
+  adsSpread: number;
+  recoilPitch: number;
+  recoilYaw: number;
+  adsFov: number;
+  isScoped?: boolean;
+  splashRadius?: number;
+  splashDamage?: number;
+  vehicleDamageMult?: number;
+  soundType: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'rpg';
+  statBars: { dmg: number; rpm: number; rng: number; ctrl: number };
+}
+
+export interface GadgetDef {
+  id: 'medkit' | 'rpg' | 'ammo' | 'beacon' | 'c4' | 'repair';
+  name: string;
+  shortName: string;
+  cooldown: number;
+  maxCharges: number;
+  description: string;
+}
+
+export interface ClassDef {
+  id: ClassId;
+  name: string;
+  role: string;
+  primaryWeaponId: string;
+  secondaryWeaponId: string;
+  gadget: GadgetDef;
+  grenades: number;
+  summary: string;
+}
+
+export interface ObjectiveDef {
+  id: 'A' | 'B' | 'C' | 'D' | 'E';
+  name: string;
+  shortName: string;
+  x: number;
+  z: number;
+  radius: number;
+  initialOwner: Team | null;
+}
+
+export interface CombatantStats {
+  id: string;
+  name: string;
+  team: Team;
+  classId: ClassId;
+  isPlayer: boolean;
+  kills: number;
+  deaths: number;
+  captures: number;
+  score: number;
+  alive: boolean;
+}
+
+export const MAP_SIZE = 440; // 440m x 440m Caspian Valley
+export const MAP_HALF = MAP_SIZE / 2;
+export const STARTING_TICKETS = 250;
+export const MATCH_DURATION_SEC = 20 * 60;
+
+export const TEAM_COLORS = {
+  US: '#38bdf8',
+  RU: '#ff5a36',
+  NEUTRAL: '#94a3b8',
+};
+
+export const HQ_SPAWNS: Record<Team, { x: number; z: number; yaw: number }> = {
+  US: { x: -162, z: -158, yaw: Math.PI * 0.25 },
+  RU: { x: 162, z: 158, yaw: -Math.PI * 0.75 },
+};
+
+export const OBJECTIVES: ObjectiveDef[] = [
+  { id: 'A', name: 'RADAR OUTPOST', shortName: 'RADAR', x: -102, z: -56, radius: 22, initialOwner: 'US' },
+  { id: 'B', name: 'RUINED PLAZA', shortName: 'PLAZA', x: -46, z: 48, radius: 24, initialOwner: null },
+  { id: 'C', name: 'ARMORED BRIDGE', shortName: 'BRIDGE', x: 4, z: -4, radius: 25, initialOwner: null },
+  { id: 'D', name: 'AIRFIELD HANGAR', shortName: 'AIRFIELD', x: 74, z: -76, radius: 26, initialOwner: null },
+  { id: 'E', name: 'COMM TOWER RIDGE', shortName: 'TOWER', x: 96, z: 74, radius: 23, initialOwner: 'RU' },
+];
+
+export const LEVOLUTION_TOWER_POS = new Vector3(96, 0, 74);
+
+export const WEAPONS: Record<string, WeaponDef> = {
+  m416: {
+    id: 'm416',
+    name: 'M416 CARBINE',
+    shortName: 'M416',
+    modelKey: 'weapon_ar',
+    opticModelKey: 'weapon_holo',
+    category: 'rifle',
+    fireMode: 'AUTO',
+    damage: 28,
+    headshotMult: 2.2,
+    rpm: 750,
+    magSize: 30,
+    reserveAmmo: 150,
+    reloadTime: 2.1,
+    muzzleVelocity: 260,
+    gravityScale: 0.45,
+    hipSpread: 0.026,
+    adsSpread: 0.0045,
+    recoilPitch: 0.0135,
+    recoilYaw: 0.006,
+    adsFov: 56,
+    soundType: 'rifle',
+    statBars: { dmg: 68, rpm: 76, rng: 72, ctrl: 78 },
+  },
+  mp7: {
+    id: 'mp7',
+    name: 'MP7A2 PDW',
+    shortName: 'MP7',
+    modelKey: 'weapon_smg',
+    opticModelKey: 'weapon_holo',
+    category: 'smg',
+    fireMode: 'AUTO',
+    damage: 23,
+    headshotMult: 2.0,
+    rpm: 900,
+    magSize: 40,
+    reserveAmmo: 160,
+    reloadTime: 1.85,
+    muzzleVelocity: 225,
+    gravityScale: 0.55,
+    hipSpread: 0.018,
+    adsSpread: 0.007,
+    recoilPitch: 0.011,
+    recoilYaw: 0.0075,
+    adsFov: 60,
+    soundType: 'smg',
+    statBars: { dmg: 52, rpm: 92, rng: 50, ctrl: 84 },
+  },
+  m249: {
+    id: 'm249',
+    name: 'M249 SAW LMG',
+    shortName: 'M249',
+    modelKey: 'weapon_lmg',
+    category: 'lmg',
+    fireMode: 'AUTO',
+    damage: 30,
+    headshotMult: 2.1,
+    rpm: 780,
+    magSize: 100,
+    reserveAmmo: 200,
+    reloadTime: 3.4,
+    muzzleVelocity: 265,
+    gravityScale: 0.48,
+    hipSpread: 0.036,
+    adsSpread: 0.008,
+    recoilPitch: 0.016,
+    recoilYaw: 0.010,
+    adsFov: 58,
+    soundType: 'lmg',
+    statBars: { dmg: 74, rpm: 80, rng: 74, ctrl: 58 },
+  },
+  m98b: {
+    id: 'm98b',
+    name: 'M98B .338 SNIPER',
+    shortName: 'M98B',
+    modelKey: 'weapon_sniper',
+    category: 'sniper',
+    fireMode: 'BOLT',
+    damage: 88,
+    headshotMult: 2.6,
+    rpm: 46,
+    magSize: 5,
+    reserveAmmo: 30,
+    reloadTime: 2.8,
+    muzzleVelocity: 380,
+    gravityScale: 0.36,
+    hipSpread: 0.055,
+    adsSpread: 0.0005,
+    recoilPitch: 0.048,
+    recoilYaw: 0.01,
+    adsFov: 15,
+    isScoped: true,
+    soundType: 'sniper',
+    statBars: { dmg: 98, rpm: 22, rng: 100, ctrl: 66 },
+  },
+  m9: {
+    id: 'm9',
+    name: 'M9 TACTICAL',
+    shortName: 'M9',
+    modelKey: 'weapon_pistol',
+    category: 'pistol',
+    fireMode: 'SEMI',
+    damage: 25,
+    headshotMult: 2.1,
+    rpm: 420,
+    magSize: 15,
+    reserveAmmo: 60,
+    reloadTime: 1.5,
+    muzzleVelocity: 195,
+    gravityScale: 0.65,
+    hipSpread: 0.022,
+    adsSpread: 0.0075,
+    recoilPitch: 0.018,
+    recoilYaw: 0.005,
+    adsFov: 64,
+    soundType: 'pistol',
+    statBars: { dmg: 55, rpm: 55, rng: 42, ctrl: 88 },
+  },
+  rpg7: {
+    id: 'rpg7',
+    name: 'RPG-7V2 LAUNCHER',
+    shortName: 'RPG-7',
+    modelKey: 'weapon_rpg',
+    category: 'launcher',
+    fireMode: 'ROCKET',
+    damage: 140,
+    headshotMult: 1.0,
+    rpm: 28,
+    magSize: 1,
+    reserveAmmo: 4,
+    reloadTime: 2.5,
+    muzzleVelocity: 78,
+    gravityScale: 0.42,
+    hipSpread: 0.016,
+    adsSpread: 0.004,
+    recoilPitch: 0.06,
+    recoilYaw: 0.01,
+    adsFov: 56,
+    splashRadius: 9.5,
+    splashDamage: 115,
+    vehicleDamageMult: 2.2,
+    soundType: 'rpg',
+    statBars: { dmg: 100, rpm: 14, rng: 68, ctrl: 45 },
+  },
+};
+
+export const CLASSES: Record<ClassId, ClassDef> = {
+  assault: {
+    id: 'assault',
+    name: 'ASSAULT',
+    role: 'FRONTLINE MEDIC',
+    primaryWeaponId: 'm416',
+    secondaryWeaponId: 'm9',
+    gadget: {
+      id: 'medkit',
+      name: 'MEDIC BAG',
+      shortName: 'MEDKIT',
+      cooldown: 10,
+      maxCharges: 3,
+      description: 'Deploys a physical field medic crate healing nearby friendlies (+22 HP/s).',
+    },
+    grenades: 2,
+    summary: 'Versatile mid-range rifleman equipped with field medical crates and frag grenades.',
+  },
+  engineer: {
+    id: 'engineer',
+    name: 'ENGINEER',
+    role: 'ANTI-ARMOR',
+    primaryWeaponId: 'mp7',
+    secondaryWeaponId: 'm9',
+    gadget: {
+      id: 'rpg',
+      name: 'RPG-7V2',
+      shortName: 'RPG-7',
+      cooldown: 0,
+      maxCharges: 5,
+      description: 'High-explosive anti-tank rocket launcher that demolishes armor, cover, and tower legs.',
+    },
+    grenades: 2,
+    summary: 'Close-quarters carbine operator armed with RPG-7 rockets to hunt tanks and topple structures.',
+  },
+  support: {
+    id: 'support',
+    name: 'SUPPORT',
+    role: 'HEAVY FIRE / DEMO',
+    primaryWeaponId: 'm249',
+    secondaryWeaponId: 'm9',
+    gadget: {
+      id: 'c4',
+      name: 'C4 PACKS + AMMO',
+      shortName: 'C4 / AMMO',
+      cooldown: 6,
+      maxCharges: 4,
+      description: 'Tosses sticky C4 demolition charges ([F] to detonate!) & resupplies squad ammo.',
+    },
+    grenades: 3,
+    summary: '100-round LMG suppressive fire specialist with remote C4 demolition charges and extra frags.',
+  },
+  recon: {
+    id: 'recon',
+    name: 'RECON',
+    role: 'LONG-RANGE SNIPER',
+    primaryWeaponId: 'm98b',
+    secondaryWeaponId: 'm9',
+    gadget: {
+      id: 'beacon',
+      name: 'T-UGS RADAR',
+      shortName: 'T-UGS',
+      cooldown: 12,
+      maxCharges: 2,
+      description: 'Deploys a motion sensor pulsing enemies within 75m onto the minimap and 3D HUD.',
+    },
+    grenades: 2,
+    summary: '6x variable-optic .338 bolt-action sharpshooter with ballistic drop ticks and tactical radar.',
+  },
+};
+
+export const US_CALLSIGNS = [
+  'SGT. MILLER', 'CPL. REYES', 'PFC. VANCE', 'LT. HAWKINS', 'SPC. CARTER',
+  'SGT. MONROE', 'CPL. DIAZ', 'PFC. BROOKS', 'SPC. KIM', 'SGT. WALKER',
+  'CPL. HAYES', 'PFC. TORRES', 'SPC. NGUYEN', 'LT. CHEN', 'SGT. FOSTER',
+];
+
+export const RU_CALLSIGNS = [
+  'SGT. VOLKOV', 'CPL. SOKOLOV', 'PVT. MOROZOV', 'LT. PETROV', 'SPC. KUZNETSOV',
+  'SGT. NOVIKOV', 'CPL. ORLOV', 'PVT. LEBEDEV', 'SPC. KOZLOV', 'SGT. PAVLOV',
+  'CPL. STEPANOV', 'PVT. TARASOV', 'SPC. BELOV', 'LT. ANTONOV', 'SGT. GROMOV', 'CPL. MAKAROV',
+];

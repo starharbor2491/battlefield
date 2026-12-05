@@ -1,0 +1,155 @@
+{
+  "asset": {
+    "generator": "glTF-Transform v4.5.1",
+    "version": "2.0"
+  },
+  "accessors": [
+    {
+      "type": "SCALAR",
+      "componentType": 5123,
+      "count": 2814,
+      "bufferView": 0,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 961,
+      "max": [
+        0.2813747227191925,
+        0.8722628355026245,
+        0.28137487173080444
+      ],
+      "min": [
+        -0.2813747525215149,
+        -0.006614277604967356,
+        -0.28137466311454773
+      ],
+      "bufferView": 1,
+      "byteOffset": 0
+    },
+    {
+      "type": "VEC3",
+      "componentType": 5126,
+      "count": 961,
+      "bufferView": 1,
+      "byteOffset": 12
+    },
+    {
+      "type": "VEC2",
+      "componentType": 5126,
+      "count": 961,
+      "bufferView": 1,
+      "byteOffset": 24
+    }
+  ],
+  "bufferViews": [
+    {
+      "buffer": 0,
+      "byteOffset": 0,
+      "byteLength": 5628,
+      "target": 34963
+    },
+    {
+      "buffer": 0,
+      "byteOffset": 5628,
+      "byteLength": 30752,
+      "byteStride": 32,
+      "target": 34962
+    }
+  ],
+  "samplers": [
+    {
+      "magFilter": 9729,
+      "minFilter": 9987,
+      "wrapS": 10497,
+      "wrapT": 10497
+    }
+  ],
+  "textures": [
+    {
+      "source": 1,
+      "sampler": 0
+    },
+    {
+      "source": 0,
+      "sampler": 0
+    },
+    {
+      "source": 2,
+      "sampler": 0
+    }
+  ],
+  "images": [
+    {
+      "name": "Barrel_01_explosive_nor_gl",
+      "mimeType": "image/jpeg",
+      "uri": "textures/Barrel_01_explosive_nor_gl_1k.jpg"
+    },
+    {
+      "name": "Barrel_01_explosive_diff",
+      "mimeType": "image/jpeg",
+      "uri": "textures/Barrel_01_explosive_diff_1k.jpg"
+    },
+    {
+      "name": "Barrel_01_explosive_metallic-Barrel_01_explosive_roughness",
+      "mimeType": "image/jpeg",
+      "uri": "textures/Barrel_01_explosive_arm_1k.jpg"
+    }
+  ],
+  "buffers": [
+    {
+      "uri": "Barrel_01.bin",
+      "byteLength": 36380
+    }
+  ],
+  "materials": [
+    {
+      "name": "Barrel_01",
+      "doubleSided": true,
+      "pbrMetallicRoughness": {
+        "baseColorTexture": {
+          "index": 0
+        },
+        "metallicRoughnessTexture": {
+          "index": 2
+        }
+      },
+      "normalTexture": {
+        "index": 1
+      }
+    }
+  ],
+  "meshes": [
+    {
+      "name": "Mesh",
+      "primitives": [
+        {
+          "attributes": {
+            "POSITION": 1,
+            "NORMAL": 2,
+            "TEXCOORD_0": 3
+          },
+          "mode": 4,
+          "material": 0,
+          "indices": 0
+        }
+      ]
+    }
+  ],
+  "nodes": [
+    {
+      "name": "Barrel_01",
+      "mesh": 0
+    }
+  ],
+  "scenes": [
+    {
+      "name": "Scene",
+      "nodes": [
+        0
+      ]
+    }
+  ],
+  "scene": 0
+}

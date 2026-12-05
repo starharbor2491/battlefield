@@ -1,0 +1,1097 @@
+import {
+  AnimationGroup,
+  Color3,
+  DynamicTexture,
+  Engine,
+  Mesh,
+  MeshBuilder,
+  PBRMaterial,
+  Scene,
+  StandardMaterial,
+  TransformNode,
+  Vector3,
+  VertexData,
+} from '@babylonjs/core';
+import { AssetManager } from './AssetManager';
+import { AudioManager } from './AudioManager';
+import {
+  ClassId,
+  CombatantStats,
+  HQ_SPAWNS,
+  MAP_HALF,
+  RU_CALLSIGNS,
+  Team,
+  US_CALLSIGNS,
+  WEAPONS,
+} from './Config';
+import { ConquestMode } from './ConquestMode';
+import { DestructionSystem } from './DestructionSystem';
+import { TerrainSystem } from './TerrainSystem';
+import { VehicleInstance, VehicleSystem } from './VehicleSystem';
+import { HitTargetSoldier, WeaponBallistics } from './WeaponBallistics';
+
+export interface BotAgent {
+  id: string;
+  stats: CombatantStats;
+  root: TransformNode;
+  meshes: any[];
+  idleAnim: AnimationGroup | null;
+  walkAnim: AnimationGroup | null;
+  runAnim: AnimationGroup | null;
+  visorMesh: { setEnabled: (v: boolean) => void; isEnabled: () => boolean } | null;
+  gunMesh: { setEnabled: (v: boolean) => void; isEnabled: () => boolean } | null;
+  muzzleMesh: { setEnabled: (v: boolean) => void };
+  position: Vector3;
+  yaw: number;
+  hp: number;
+  maxHp: number;
+  alive: boolean;
+  respawnTimer: number;
+  targetObjectiveIdx: number;
+  waypoint: Vector3;
+  fireCooldown: number;
+  rpgCooldown: number;
+  strafeDir: number;
+  strafeTimer: number;
+  isCrouching: boolean;
+  spottedUntil: number;
+  vehicle: VehicleInstance | null;
+  currentAnim: 'idle' | 'walk' | 'run';
+  animPaused: boolean;
+  muzzleTimer: number;
+  scanTimer: number;
+  hasCachedEnemy: boolean;
+  cachedEnemyDist: number;
+  cachedEnemyPos: Vector3;
+}
+
+/**
+ * 31-Bot Combined-Arms Tactical Battlefield AI (16v16 = 32 Total Combatants!):
+ * - Every bot uses our real rigged, animated Mixamo Soldier.glb (`Idle`, `Walk`, `Run`)
+ * - Hardware-instanced merged 3D GLB class weapons (4 draw calls total across all 31 bots!)
+ * - Distinct US Multicam/Cyan-Visor vs RU Spetsnaz-Dark/Crimson-Visor military uniforms
+ * - Squad objective attacking & defending across Objectives A–E with tactical crouching
+ * - AI Tank Commanders, Jeep Gunners & CAS Attack Helicopter Pilots crew team vehicles; AI Engineers fire real RPG-7 rockets!
+ * - Staggered 4.5 Hz LOS scanning, zero-GC hot loop & far-distance skeleton throttling for locked 120–240 FPS on Apple Silicon!
+ */
+export class AISystem {
+  public bots: BotAgent[] = [];
+  private muzzleMat: StandardMaterial;
+  private muzzleMaster: Mesh;
+  private botGunMat: PBRMaterial;
+  private botGunMasters = new Map<string, Mesh>();
+  private usBodyMat: PBRMaterial | null = null;
+  private ruBodyMat: PBRMaterial | null = null;
+  private usVisorMat: PBRMaterial | null = null;
+  private ruVisorMat: PBRMaterial | null = null;
+  private thermalActive = false;
+
+  // Reusable zero-GC scratch vectors & cached hit targets
+  private tmpEye = new Vector3();
+  private tmpTargetEye = new Vector3();
+  private tmpNearestPos = new Vector3();
+  private tmpToEnemy = new Vector3();
+  private tmpAim = new Vector3();
+  private tmpOrigin = new Vector3();
+  private tmpMove = new Vector3();
+  private tmpNav = new Vector3();
+  private tmpObjDest = new Vector3();
+  private cachedHitTargets: HitTargetSoldier[] = [];
+  private activeOnBotKilled:
+    | ((victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => void)
+    | null = null;
+  private activeOnPlayerHitBot:
+    | ((bot: BotAgent, dmg: number, headshot: boolean, killed: boolean) => void)
+    | null = null;
+
+  constructor(
+    private scene: Scene,
+    private assets: AssetManager,
+    private terrain: TerrainSystem,
+    private destruction: DestructionSystem,
+    private conquest: ConquestMode,
+    private vehicles: VehicleSystem,
+    private ballistics: WeaponBallistics,
+    private audio: AudioManager,
+    private shadowCasters: Mesh[]
+  ) {
+    // Crisp additive feathered star-flash texture (replaces yellow sphere chest blob!)
+    const mfTex = new DynamicTexture('bot_muzzle_star_tex', 64, this.scene, false);
+    mfTex.hasAlpha = true;
+    const mctx = mfTex.getContext() as unknown as CanvasRenderingContext2D;
+    mctx.clearRect(0, 0, 64, 64);
+    const rg = mctx.createRadialGradient(32, 32, 1, 32, 32, 30);
+    rg.addColorStop(0.0, 'rgba(255,252,225,1.0)');
+    rg.addColorStop(0.30, 'rgba(255,195,82,0.85)');
+    rg.addColorStop(0.75, 'rgba(255,120,25,0.22)');
+    rg.addColorStop(1.0, 'rgba(255,90,10,0.0)');
+    mctx.fillStyle = rg;
+    mctx.fillRect(0, 0, 64, 64);
+    // 4 sharp directional flash spikes
+    mctx.fillStyle = 'rgba(255,245,200,0.92)';
+    for (let k = 0; k < 4; k++) {
+      mctx.save();
+      mctx.translate(32, 32);
+      mctx.rotate((k * Math.PI) / 4);
+      mctx.beginPath();
+      mctx.ellipse(0, 0, 28, 3.2, 0, 0, Math.PI * 2);
+      mctx.fill();
+      mctx.restore();
+    }
+    mfTex.update();
+
+    this.muzzleMat = new StandardMaterial('bot_muzzle_mat', this.scene);
+    this.muzzleMat.diffuseTexture = mfTex;
+    this.muzzleMat.emissiveTexture = mfTex;
+    this.muzzleMat.useAlphaFromDiffuseTexture = true;
+    this.muzzleMat.alphaMode = Engine.ALPHA_ADD;
+    this.muzzleMat.disableLighting = true;
+    this.muzzleMat.backFaceCulling = false;
+
+    const p1 = MeshBuilder.CreatePlane('bot_mf_1', { width: 0.24, height: 0.24 }, this.scene);
+    const p2 = MeshBuilder.CreatePlane('bot_mf_2', { width: 0.28, height: 0.20 }, this.scene);
+    p2.rotation.y = Math.PI * 0.5;
+    const p3 = MeshBuilder.CreatePlane('bot_mf_3', { width: 0.28, height: 0.20 }, this.scene);
+    p3.rotation.x = Math.PI * 0.5;
+    this.muzzleMaster = Mesh.MergeMeshes([p1, p2, p3], true, true, undefined, false, false)!;
+    this.muzzleMaster.name = 'bot_muzzle_master';
+    this.muzzleMaster.material = this.muzzleMat;
+    this.muzzleMaster.isPickable = false;
+    this.muzzleMaster.setEnabled(false);
+
+    this.botGunMat = new PBRMaterial('bot_gun_shared_pbr', this.scene);
+    this.botGunMat.albedoColor = new Color3(0.18, 0.20, 0.22);
+    this.botGunMat.bumpTexture = this.assets.textures.steelNor;
+    this.botGunMat.bumpTexture.level = 0.35;
+    this.botGunMat.metallic = 0.48;
+    this.botGunMat.roughness = 0.48;
+
+    this.initSharedTeamMaterials();
+    this.initMergedBotWeaponMasters();
+    this.spawnAllBots();
+  }
+
+  /**
+   * Merges each 3D weapon GLB into ONE single static template Mesh so all 31 bots render real
+   * 3D rifles via hardware `createInstance()` in 4 draw calls instead of ~260 submesh draw calls!
+   */
+  private initMergedBotWeaponMasters(): void {
+    const specs: [string, number][] = [
+      ['weapon_ar', 0.76],
+      ['weapon_smg', 0.64],
+      ['weapon_lmg', 0.88],
+      ['weapon_sniper', 1.02],
+    ];
+    for (const [wKey, len] of specs) {
+      const inst = this.assets.instantiate(wKey, `bot_tpl_${wKey}`, true);
+      if (!inst) continue;
+      const rotY = this.assets.detectWeaponForwardRotY(inst.root);
+      this.assets.normalizeTransform(inst.root, { targetLength: len, rotY, groundAtZero: false });
+      this.assets.forceUpdateHierarchy(inst.root);
+
+      const validMeshes = inst.meshes.filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
+      const cleanParts: Mesh[] = [];
+      for (let mi = 0; mi < validMeshes.length; mi++) {
+        const m = validMeshes[mi];
+        m.computeWorldMatrix(true);
+        const srcVd = VertexData.ExtractFromMesh(m, true, true);
+        if (!srcVd.positions || !srcVd.indices) continue;
+        srcVd.transform(m.getWorldMatrix());
+        const cleanVd = new VertexData();
+        cleanVd.positions = srcVd.positions;
+        cleanVd.indices = srcVd.indices;
+        if (srcVd.normals && srcVd.normals.length === srcVd.positions.length) {
+          cleanVd.normals = srcVd.normals;
+        } else {
+          const compNorm: number[] = [];
+          VertexData.ComputeNormals(srcVd.positions, srcVd.indices, compNorm);
+          cleanVd.normals = compNorm;
+        }
+        const part = new Mesh(`bot_wpn_part_${wKey}_${mi}`, this.scene);
+        cleanVd.applyToMesh(part, false);
+        part.material = this.botGunMat;
+        cleanParts.push(part);
+      }
+      inst.root.dispose();
+      if (cleanParts.length > 0) {
+        const merged = Mesh.MergeMeshes(cleanParts, true, true, undefined, false, false);
+        if (merged) {
+          merged.name = `bot_gun_master_${wKey}`;
+          merged.material = this.botGunMat;
+          merged.isPickable = false;
+          merged.setEnabled(false);
+          this.botGunMasters.set(wKey, merged);
+        }
+      }
+    }
+  }
+
+  private initSharedTeamMaterials(): void {
+    const c = this.assets.getContainer('soldier_us');
+    if (!c) return;
+    let srcBody: PBRMaterial | null = null;
+    let srcVisor: PBRMaterial | null = null;
+    for (const mat of c.materials) {
+      if (mat instanceof PBRMaterial) {
+        if (mat.name.toLowerCase().includes('visor')) srcVisor = mat;
+        else srcBody = mat;
+      }
+    }
+    if (srcBody) {
+      this.usBodyMat = srcBody.clone('bot_us_body_shared');
+      this.usBodyMat.albedoColor = new Color3(0.46, 0.44, 0.34); // NATO Multicam Olive-Tan
+      this.usBodyMat.metallic = 0.08;
+      this.usBodyMat.roughness = 0.84;
+
+      this.ruBodyMat = srcBody.clone('bot_ru_body_shared');
+      this.ruBodyMat.albedoColor = new Color3(0.24, 0.28, 0.23); // RU Dark Forest Spetsnaz
+      this.ruBodyMat.metallic = 0.08;
+      this.ruBodyMat.roughness = 0.84;
+    }
+    if (srcVisor) {
+      this.usVisorMat = srcVisor.clone('bot_us_visor_shared');
+      this.usVisorMat.albedoColor = new Color3(0.10, 0.22, 0.32);
+      this.usVisorMat.emissiveColor = Color3.Black();
+      this.usVisorMat.metallic = 0.82;
+      this.usVisorMat.roughness = 0.18;
+
+      this.ruVisorMat = srcVisor.clone('bot_ru_visor_shared');
+      this.ruVisorMat.albedoColor = new Color3(0.30, 0.10, 0.09);
+      this.ruVisorMat.emissiveColor = Color3.Black();
+      this.ruVisorMat.metallic = 0.82;
+      this.ruVisorMat.roughness = 0.18;
+    }
+  }
+
+  /** Switches infantry soldiers into shaded white-hot human thermal signatures (bright torso/limbs, cooler vest/visor/rifle!) */
+  public setThermalMode(active: boolean): void {
+    if (this.thermalActive === active) return;
+    this.thermalActive = active;
+    const bodyEmissive = active ? new Color3(1.95, 2.05, 1.95) : Color3.Black();
+    const visorEmissive = active ? new Color3(0.45, 0.48, 0.46) : Color3.Black();
+    const gunEmissive = active ? new Color3(0.28, 0.30, 0.28) : Color3.Black();
+    if (this.usBodyMat) {
+      this.usBodyMat.emissiveTexture = active ? this.usBodyMat.albedoTexture : null;
+      this.usBodyMat.emissiveColor.copyFrom(bodyEmissive);
+    }
+    if (this.ruBodyMat) {
+      this.ruBodyMat.emissiveTexture = active ? this.ruBodyMat.albedoTexture : null;
+      this.ruBodyMat.emissiveColor.copyFrom(bodyEmissive);
+    }
+    if (this.usVisorMat) this.usVisorMat.emissiveColor.copyFrom(visorEmissive);
+    if (this.ruVisorMat) this.ruVisorMat.emissiveColor.copyFrom(visorEmissive);
+    this.botGunMat.emissiveColor.copyFrom(gunEmissive);
+  }
+
+  private spawnAllBots(): void {
+    const classCycle: ClassId[] = ['assault', 'engineer', 'support', 'recon'];
+
+    // 15 US Coalition AI teammates (+ Player = 16 US)
+    US_CALLSIGNS.forEach((name, idx) => {
+      this.createBot(`us_bot_${idx}`, name, 'US', classCycle[idx % 4], idx);
+    });
+    // 16 RU Opposition AI enemies
+    RU_CALLSIGNS.forEach((name, idx) => {
+      this.createBot(`ru_bot_${idx}`, name, 'RU', classCycle[idx % 4], idx);
+    });
+  }
+
+  private createBot(id: string, name: string, team: Team, classId: ClassId, idx: number): void {
+    const inst = this.assets.instantiate('soldier_us', id, true);
+    const root = new TransformNode(`${id}_master`, this.scene);
+
+    let idleAnim: AnimationGroup | null = null;
+    let walkAnim: AnimationGroup | null = null;
+    let runAnim: AnimationGroup | null = null;
+    let meshes: any[] = [];
+    let visorMesh: { setEnabled: (v: boolean) => void; isEnabled: () => boolean } | null = null;
+
+    if (inst) {
+      inst.root.parent = root;
+      this.assets.normalizeTransform(inst.root, { targetHeight: 1.84, rotY: Math.PI, groundAtZero: true });
+      meshes = inst.meshes;
+
+      const bodyMat = team === 'US' ? this.usBodyMat : this.ruBodyMat;
+      const visorMat = team === 'US' ? this.usVisorMat : this.ruVisorMat;
+
+      for (const m of inst.meshes) {
+        m.isPickable = false;
+        m.receiveShadows = true;
+        m.alwaysSelectAsActiveMesh = false;
+        if (m instanceof Mesh && m.getTotalVertices() > 0) {
+          const oldMat = m.material;
+          const lname = m.name.toLowerCase();
+          if (lname.includes('visor') && visorMat) {
+            m.material = visorMat;
+            visorMesh = m;
+          } else {
+            if (bodyMat) m.material = bodyMat;
+            m.isPickable = true; // Enables accurate sniper & tank laser rangefinding against live infantry!
+            if (idx < 1) this.shadowCasters.push(m);
+          }
+          if (oldMat && oldMat !== m.material) {
+            oldMat.dispose(false, false);
+          }
+        }
+      }
+
+      for (const ag of inst.animationGroups) {
+        const ln = ag.name.toLowerCase();
+        if (ln.includes('idle')) idleAnim = ag;
+        else if (ln.includes('walk')) walkAnim = ag;
+        else if (ln.includes('run')) runAnim = ag;
+      }
+      if (runAnim) runAnim.start(true, 1.0);
+    }
+
+    // Equip soldier with a single hardware-instanced merged 3D class weapon (4 draw calls for all 31 bots!)
+    const wKey =
+      classId === 'recon'
+        ? 'weapon_sniper'
+        : classId === 'support'
+        ? 'weapon_lmg'
+        : classId === 'engineer'
+        ? 'weapon_smg'
+        : 'weapon_ar';
+    let gunMesh: { setEnabled: (v: boolean) => void; isEnabled: () => boolean } | null = null;
+    const gunMaster = this.botGunMasters.get(wKey);
+    if (gunMaster) {
+      const gunInst = gunMaster.createInstance(`${id}_gun`);
+      gunInst.parent = root;
+      gunInst.position.set(0.22, 1.24, 0.34);
+      gunInst.rotation.set(-0.04, -0.04, 0);
+      gunInst.isPickable = false;
+      gunInst.alwaysSelectAsActiveMesh = false;
+      gunMesh = gunInst;
+    }
+
+    // Star-flash muzzle cleanly anchored at the rifle barrel crown
+    const muzzle = this.muzzleMaster.createInstance(`${id}_muzzle`);
+    muzzle.position.set(0.22, 1.27, 0.90);
+    muzzle.parent = root;
+    muzzle.isPickable = false;
+    muzzle.setEnabled(false);
+
+    const spawn = this.pickSpawnPos(team, idx);
+    root.position.copyFrom(spawn);
+
+    const bot: BotAgent = {
+      id,
+      stats: {
+        id,
+        name,
+        team,
+        classId,
+        isPlayer: false,
+        kills: 0,
+        deaths: 0,
+        captures: 0,
+        score: 0,
+        alive: true,
+      },
+      root,
+      meshes,
+      idleAnim,
+      walkAnim,
+      runAnim,
+      visorMesh,
+      gunMesh,
+      muzzleMesh: muzzle,
+      position: spawn.clone(),
+      yaw: team === 'US' ? Math.PI * 0.25 : -Math.PI * 0.75,
+      hp: 100,
+      maxHp: 100,
+      alive: true,
+      respawnTimer: 0,
+      targetObjectiveIdx: idx % this.conquest.objectives.length,
+      waypoint: spawn.clone(),
+      fireCooldown: 0.6 + Math.random() * 1.4,
+      rpgCooldown: 3.0 + Math.random() * 4.0,
+      strafeDir: Math.random() > 0.5 ? 1 : -1,
+      strafeTimer: 1.5 + Math.random() * 2,
+      isCrouching: false,
+      spottedUntil: 0,
+      vehicle: null,
+      currentAnim: 'run',
+      animPaused: false,
+      muzzleTimer: 0,
+      scanTimer: (idx % 7) * 0.032,
+      hasCachedEnemy: false,
+      cachedEnemyDist: 999,
+      cachedEnemyPos: new Vector3(),
+    };
+
+    this.assignInitialMidfieldPosition(bot, idx);
+    this.bots.push(bot);
+  }
+
+  private assignInitialMidfieldPosition(bot: BotAgent, idx: number): void {
+    if (idx < 3) {
+      const p = this.pickSpawnPos(bot.stats.team, idx);
+      bot.position.copyFrom(p);
+    } else {
+      const obj = this.conquest.objectives[idx % this.conquest.objectives.length];
+      const sideBias = bot.stats.team === 'US' ? -24 : 24;
+      let rx = obj.def.x + sideBias + (Math.random() - 0.5) * 26;
+      const rz = obj.def.z + sideBias * 0.7 + (Math.random() - 0.5) * 26;
+      const riverX = this.terrain.getRiverCenterX(rz);
+      if (Math.abs(rx - riverX) < 18 && Math.hypot(rx - 4, rz + 4) > 16) {
+        rx = riverX + (rx >= riverX ? 22 : -22);
+      }
+      const ry = this.terrain.getHeightAt(rx, rz);
+      bot.position.set(rx, ry, rz);
+    }
+    bot.root.position.copyFrom(bot.position);
+    this.pickNextObjective(bot);
+  }
+
+  private pickSpawnPos(team: Team, salt = 0): Vector3 {
+    const owned = this.conquest.objectives.filter((o) => o.owner === team);
+    let cx = HQ_SPAWNS[team].x;
+    let cz = HQ_SPAWNS[team].z;
+    if (owned.length > 0 && Math.random() < 0.72) {
+      const pick = owned[Math.floor(Math.random() * owned.length)];
+      cx = pick.def.x;
+      cz = pick.def.z;
+    }
+    const ang = Math.random() * Math.PI * 2 + salt;
+    const rad = 6 + Math.random() * 12;
+    let x = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cx + Math.cos(ang) * rad));
+    const z = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cz + Math.sin(ang) * rad));
+    const riverX = this.terrain.getRiverCenterX(z);
+    if (Math.abs(x - riverX) < 18 && Math.hypot(x - 4, z + 4) > 16) {
+      x = riverX + (x >= riverX ? 22 : -22);
+    }
+    return new Vector3(x, this.terrain.getHeightAt(x, z), z);
+  }
+
+  /**
+   * Routes infantry squads & AI vehicles across the Armored Bridge at Objective C (4, -4)
+   * via exact West (-26, 3) and East (34, -11) bridgeheads whenever target lies on the opposite bank!
+   */
+  private getRiverSafeTarget(pos: Vector3, dest: Vector3, out: Vector3): Vector3 {
+    const sideHere = pos.x - this.terrain.getRiverCenterX(pos.z);
+    const sideDest = dest.x - this.terrain.getRiverCenterX(dest.z);
+    if (sideHere * sideDest < 0) {
+      const distBridge = Math.hypot(pos.x - 4, pos.z + 4);
+      if (distBridge > 9) {
+        if (Math.abs(pos.z + 4) > 18 && Math.abs(sideHere) > 20) {
+          return sideHere < 0 ? out.set(-26, 0, 3) : out.set(34, 0, -11);
+        }
+        return out.set(4, 0, -4);
+      }
+    }
+    return out.copyFrom(dest);
+  }
+
+  private pickNextObjective(bot: BotAgent): void {
+    let bestIdx = 0;
+    let bestScore = -1e9;
+    this.conquest.objectives.forEach((o, idx) => {
+      const d = Math.hypot(o.def.x - bot.position.x, o.def.z - bot.position.z);
+      let s = -d * 0.45 + Math.random() * 45;
+      if (o.owner !== bot.stats.team) s += 65;
+      if (o.contested) s += 40;
+      if (s > bestScore) {
+        bestScore = s;
+        bestIdx = idx;
+      }
+    });
+    bot.targetObjectiveIdx = bestIdx;
+    const obj = this.conquest.objectives[bestIdx];
+    const ang = Math.random() * Math.PI * 2;
+    const r = 4 + Math.random() * (obj.def.radius * 0.75);
+    bot.waypoint.set(obj.def.x + Math.cos(ang) * r, 0, obj.def.z + Math.sin(ang) * r);
+  }
+
+  public getHitTargets(
+    onBotKilled: (victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => void,
+    onPlayerHitBot: (bot: BotAgent, dmg: number, headshot: boolean, killed: boolean) => void
+  ): HitTargetSoldier[] {
+    this.activeOnBotKilled = onBotKilled;
+    this.activeOnPlayerHitBot = onPlayerHitBot;
+    if (this.cachedHitTargets.length !== this.bots.length) {
+      this.cachedHitTargets = this.bots.map((bot) => ({
+        id: bot.id,
+        team: bot.stats.team,
+        position: bot.position,
+        radius: 0.55,
+        height: bot.isCrouching ? 1.38 : 1.84,
+        alive: bot.alive && !bot.vehicle,
+        isPlayer: false,
+        onHit: (damage, headshot, attackerId, weaponName) => {
+          if (!bot.alive) return;
+          bot.hp -= damage;
+          const killed = bot.hp <= 0;
+          if (attackerId === 'player') {
+            this.activeOnPlayerHitBot?.(bot, damage, headshot, killed);
+          }
+          if (killed && this.activeOnBotKilled) {
+            this.killBot(bot, attackerId, weaponName, headshot, this.activeOnBotKilled);
+          }
+        },
+      }));
+    } else {
+      for (let i = 0; i < this.bots.length; i++) {
+        const bot = this.bots[i];
+        const t = this.cachedHitTargets[i];
+        t.height = bot.isCrouching ? 1.38 : 1.84;
+        t.alive = bot.alive && !bot.vehicle;
+      }
+    }
+    return this.cachedHitTargets;
+  }
+
+  private killBot(
+    bot: BotAgent,
+    attackerId: string,
+    weaponName: string,
+    headshot: boolean,
+    onBotKilled: (victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => void
+  ): void {
+    bot.alive = false;
+    bot.stats.alive = false;
+    bot.stats.deaths++;
+    bot.respawnTimer = 5.5 + Math.random() * 2.5;
+    bot.isCrouching = false;
+    bot.hasCachedEnemy = false;
+    if (bot.vehicle) {
+      bot.vehicle.driverId = null;
+      bot.vehicle = null;
+    }
+    bot.root.setEnabled(false);
+    bot.muzzleMesh.setEnabled(false);
+
+    const killerBot = this.bots.find((b) => b.id === attackerId);
+    if (killerBot) {
+      killerBot.stats.kills++;
+      killerBot.stats.score += 100;
+    }
+
+    this.conquest.deductTicket(bot.stats.team, 1);
+    onBotKilled(bot, attackerId, weaponName, headshot);
+  }
+
+  public reset(): void {
+    this.bots.forEach((bot, idx) => {
+      bot.stats.kills = 0;
+      bot.stats.deaths = 0;
+      bot.stats.captures = 0;
+      bot.stats.score = 0;
+      bot.stats.alive = true;
+      bot.alive = true;
+      bot.hp = bot.maxHp;
+      bot.isCrouching = false;
+      bot.spottedUntil = 0;
+      bot.scanTimer = (idx % 7) * 0.032;
+      bot.hasCachedEnemy = false;
+      if (bot.vehicle) {
+        bot.vehicle.driverId = null;
+        bot.vehicle = null;
+      }
+      bot.root.setEnabled(true);
+      this.assignInitialMidfieldPosition(bot, idx);
+    });
+  }
+
+  private switchAnim(bot: BotAgent, state: 'idle' | 'walk' | 'run'): void {
+    if (bot.currentAnim === state) return;
+    bot.currentAnim = state;
+    bot.idleAnim?.stop();
+    bot.walkAnim?.stop();
+    bot.runAnim?.stop();
+    if (bot.animPaused) return;
+    if (state === 'idle') bot.idleAnim?.start(true, 1.0);
+    else if (state === 'walk') bot.walkAnim?.start(true, 1.15);
+    else bot.runAnim?.start(true, 1.25);
+  }
+
+  public update(
+    dt: number,
+    elapsedSec: number,
+    playerPos: Vector3,
+    playerAlive: boolean,
+    playerTeam: Team,
+    isZoomed = false
+  ): void {
+    const botCullDist = isZoomed ? 235 : 132;
+    for (let bi = 0; bi < this.bots.length; bi++) {
+      const bot = this.bots[bi];
+      if (!bot.alive) {
+        bot.respawnTimer -= dt;
+        if (bot.respawnTimer <= 0) {
+          bot.alive = true;
+          bot.stats.alive = true;
+          bot.hp = bot.maxHp;
+          bot.isCrouching = false;
+          bot.hasCachedEnemy = false;
+          bot.scanTimer = (bi % 7) * 0.03;
+          bot.position.copyFrom(this.pickSpawnPos(bot.stats.team));
+          bot.root.position.copyFrom(bot.position);
+          bot.root.setEnabled(true);
+          this.pickNextObjective(bot);
+        }
+        continue;
+      }
+
+      // Dynamic zoom-aware culling: 132m hip-fire keeps drawCalls < 170 on Apple Silicon, 235m when scoped/optic for valley sniping!
+      const distToPlayer = Vector3.Distance(bot.position, playerPos);
+      const showBot = !bot.vehicle && distToPlayer < botCullDist;
+      if (bot.root.isEnabled() !== showBot) bot.root.setEnabled(showBot);
+      const showVisor = showBot && distToPlayer < 22;
+      if (bot.visorMesh && bot.visorMesh.isEnabled() !== showVisor) bot.visorMesh.setEnabled(showVisor);
+      const showGun = showBot && distToPlayer < 28;
+      if (bot.gunMesh && bot.gunMesh.isEnabled() !== showGun) bot.gunMesh.setEnabled(showGun);
+
+      const shouldPauseAnim = distToPlayer > 85 || !showBot;
+      if (shouldPauseAnim !== bot.animPaused) {
+        bot.animPaused = shouldPauseAnim;
+        if (shouldPauseAnim) {
+          bot.idleAnim?.pause();
+          bot.walkAnim?.pause();
+          bot.runAnim?.pause();
+        } else {
+          if (bot.currentAnim === 'idle') bot.idleAnim?.start(true, 1.0);
+          else if (bot.currentAnim === 'walk') bot.walkAnim?.start(true, 1.15);
+          else bot.runAnim?.start(true, 1.25);
+        }
+      }
+
+      if (bot.muzzleTimer > 0) {
+        bot.muzzleTimer -= dt;
+        if (bot.muzzleTimer <= 0) bot.muzzleMesh.setEnabled(false);
+      }
+
+      if (bot.fireCooldown > 0) bot.fireCooldown -= dt;
+      if (bot.rpgCooldown > 0) bot.rpgCooldown -= dt;
+
+      // AI bots crew unmanned team Tanks, Armored Jeeps, AND Attack Helicopters (live CAS air support!)
+      if (!bot.vehicle && Math.random() < dt * 0.28) {
+        const vehs = this.vehicles.vehicles;
+        for (let vi = 0; vi < vehs.length; vi++) {
+          const v = vehs[vi];
+          if (!v.alive || v.homeTeam !== bot.stats.team || v.driverId) continue;
+          if (v.type === 'helicopter') {
+            // RU Mi-28 Havoc launches CAS patrols right away; US AH-1Z stays available at HQ early for player!
+            const canPilotHeli =
+              (v.homeTeam === 'RU' && bot.id === 'ru_bot_1') ||
+              (v.homeTeam === 'US' && bot.id === 'us_bot_1' && elapsedSec > 45);
+            if (canPilotHeli) {
+              v.driverId = bot.id;
+              v.team = bot.stats.team;
+              bot.vehicle = v;
+              bot.root.setEnabled(false);
+              break;
+            }
+          } else if (v.type === 'tank' || v.type === 'jeep') {
+            // Keep primary US HQ Abrams (us_tank_1) available for player Direct HQ Deploy during opening 45s!
+            if (v.id === 'us_tank_1' && elapsedSec < 45) continue;
+            if (Vector3.Distance(bot.position, v.position) < 28) {
+              v.driverId = bot.id;
+              v.team = bot.stats.team;
+              bot.vehicle = v;
+              bot.root.setEnabled(false);
+              break;
+            }
+          }
+        }
+      }
+
+      // Staggered ~4.5 Hz enemy visibility & terrain/AABB LOS scan (50x faster than 240 Hz O(N^2) scanning!)
+      this.tmpEye.set(bot.position.x, bot.position.y + (bot.vehicle ? 2.2 : 1.5), bot.position.z);
+      bot.scanTimer -= dt;
+      if (bot.scanTimer <= 0) {
+        bot.scanTimer = 0.20 + (bi % 5) * 0.015;
+        let found = false;
+        let bestDist = bot.vehicle ? (bot.vehicle.type === 'helicopter' ? 165 : 140) : 95;
+
+        if (playerAlive && bot.stats.team !== playerTeam) {
+          if (distToPlayer < bestDist) {
+            this.tmpTargetEye.set(playerPos.x, playerPos.y + 1.05, playerPos.z);
+            if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
+              bestDist = distToPlayer;
+              bot.cachedEnemyPos.copyFrom(this.tmpTargetEye);
+              found = true;
+            }
+          }
+        }
+
+        for (let oi = 0; oi < this.bots.length; oi++) {
+          const other = this.bots[oi];
+          if (!other.alive || other.stats.team === bot.stats.team) continue;
+          const d = Vector3.Distance(bot.position, other.position);
+          if (d < bestDist) {
+            const aimY = other.isCrouching ? 0.78 : 1.05;
+            this.tmpTargetEye.set(other.position.x, other.position.y + aimY, other.position.z);
+            if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
+              bestDist = d;
+              bot.cachedEnemyPos.copyFrom(this.tmpTargetEye);
+              found = true;
+            }
+          }
+        }
+
+        bot.hasCachedEnemy = found;
+        bot.cachedEnemyDist = bestDist;
+      }
+
+      const hasNearestEnemy = bot.hasCachedEnemy;
+      const nearestEnemyDist = bot.cachedEnemyDist;
+      if (hasNearestEnemy) {
+        this.tmpNearestPos.copyFrom(bot.cachedEnemyPos);
+      }
+
+      // AI Engineers engage visible enemy armor with real anti-tank RPG-7 rockets!
+      if (!bot.vehicle && bot.stats.classId === 'engineer' && bot.rpgCooldown <= 0) {
+        const vehs = this.vehicles.vehicles;
+        for (let vi = 0; vi < vehs.length; vi++) {
+          const v = vehs[vi];
+          if (!v.alive || v.team === bot.stats.team || !v.team) continue;
+          const dv = Vector3.Distance(bot.position, v.position);
+          if (dv > 14 && dv < 88) {
+            this.tmpTargetEye.set(v.position.x, v.position.y + 1.4, v.position.z);
+            if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
+              this.tmpAim
+                .set(
+                  this.tmpTargetEye.x - this.tmpEye.x,
+                  this.tmpTargetEye.y - this.tmpEye.y,
+                  this.tmpTargetEye.z - this.tmpEye.z
+                )
+                .normalize();
+              bot.yaw = Math.atan2(this.tmpAim.x, this.tmpAim.z);
+              bot.rpgCooldown = 7.5 + Math.random() * 4.5;
+              this.tmpOrigin.set(
+                this.tmpEye.x + this.tmpAim.x * 1.1,
+                this.tmpEye.y + this.tmpAim.y * 1.1,
+                this.tmpEye.z + this.tmpAim.z * 1.1
+              );
+              this.ballistics.spawn({
+                origin: this.tmpOrigin,
+                direction: this.tmpAim,
+                speed: 78,
+                gravityScale: 0.35,
+                damage: 165,
+                headshotMult: 1.0,
+                team: bot.stats.team,
+                ownerId: bot.id,
+                weaponName: 'RPG-7V2',
+                kind: 'rocket',
+                splashRadius: 7.5,
+                splashDamage: 120,
+                vehicleDamageMult: 1.9,
+                isPlayerOwned: false,
+              });
+              if (distToPlayer < 95) this.audio.playGunshot('rpg', distToPlayer);
+              break;
+            }
+          }
+        }
+      }
+
+      // AI COMBINED-ARMS VEHICLE COMMANDERS (Tanks, Jeeps & CAS Attack Helicopters!)
+      if (bot.vehicle) {
+        const v = bot.vehicle;
+        if (!v.alive) {
+          // Vehicle destroyed with AI crew aboard -> credit crew KIA directly to the attacker who destroyed the vehicle!
+          if (this.activeOnBotKilled) {
+            this.killBot(
+              bot,
+              v.lastAttackerId ?? 'vehicle_blast',
+              v.lastWeaponName || `${v.name} WRECK`,
+              false,
+              this.activeOnBotKilled
+            );
+          } else {
+            bot.alive = false;
+            bot.stats.alive = false;
+            bot.respawnTimer = 6.0;
+            bot.vehicle = null;
+          }
+          continue;
+        }
+        if (v.driverId !== bot.id) {
+          bot.vehicle = null;
+          bot.root.setEnabled(true);
+          continue;
+        }
+        bot.position.copyFrom(v.position);
+
+        if (v.type === 'helicopter') {
+          // Sweeping CAS Attack Helicopter patrol orbit across Caspian Valley (30mm cannon strafing runs!)
+          const orbitAngle = elapsedSec * 0.24 + (v.homeTeam === 'RU' ? 0 : Math.PI);
+          const orbitX = Math.cos(orbitAngle) * 112;
+          const orbitZ = Math.sin(orbitAngle) * 86;
+          const groundBelow = this.terrain.getGroundHeightOnly(v.position.x, v.position.z);
+          const targetAlt = Math.max(30, groundBelow + 24);
+          const climb = Math.max(-1, Math.min(1, (targetAlt - v.position.y) * 0.14));
+          const dxH = orbitX - v.position.x;
+          const dzH = orbitZ - v.position.z;
+          const desiredYaw =
+            hasNearestEnemy && nearestEnemyDist < 120
+              ? Math.atan2(this.tmpNearestPos.x - v.position.x, this.tmpNearestPos.z - v.position.z)
+              : Math.atan2(dxH, dzH);
+          let diffH = desiredYaw - v.yaw;
+          while (diffH > Math.PI) diffH -= Math.PI * 2;
+          while (diffH < -Math.PI) diffH += Math.PI * 2;
+          const yawIn = Math.max(-1, Math.min(1, diffH * 1.4));
+          this.vehicles.flyHelicopter(v, dt, 0.72, yawIn, climb, 0.12);
+          if (hasNearestEnemy && nearestEnemyDist < 145 && Math.abs(diffH) < 0.45 && v.primaryCooldown <= 0) {
+            this.tmpAim
+              .set(
+                this.tmpNearestPos.x - v.position.x,
+                this.tmpNearestPos.y - v.position.y,
+                this.tmpNearestPos.z - v.position.z
+              )
+              .normalize();
+            this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
+          }
+          continue;
+        }
+
+        const obj = this.conquest.objectives[bot.targetObjectiveIdx];
+        this.tmpObjDest.set(obj.def.x, 0, obj.def.z);
+        const distObj = Math.hypot(this.tmpObjDest.x - v.position.x, this.tmpObjDest.z - v.position.z);
+        if (distObj < 20) this.pickNextObjective(bot);
+
+        this.getRiverSafeTarget(v.position, this.tmpObjDest, this.tmpNav);
+        const navDx = this.tmpNav.x - v.position.x;
+        const navDz = this.tmpNav.z - v.position.z;
+        const desiredYaw = Math.atan2(navDx, navDz);
+        let diff = desiredYaw - v.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        const steer = Math.max(-1, Math.min(1, diff * 1.8));
+        const throttle = distObj > 16 ? (Math.abs(diff) > 1.1 ? 0.25 : 0.85) : 0;
+        this.vehicles.driveGroundVehicle(v, dt, throttle, steer, false);
+
+        if (hasNearestEnemy) {
+          this.tmpToEnemy.set(
+            this.tmpNearestPos.x - v.position.x,
+            this.tmpNearestPos.y - (v.position.y + 2.2),
+            this.tmpNearestPos.z - v.position.z
+          );
+          v.turretYaw = Math.atan2(this.tmpToEnemy.x, this.tmpToEnemy.z);
+          v.turretPitch = Math.atan2(this.tmpToEnemy.y, Math.hypot(this.tmpToEnemy.x, this.tmpToEnemy.z));
+          if (nearestEnemyDist < 125 && v.primaryCooldown <= 0) {
+            this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
+            this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
+          } else if (v.type === 'tank' && nearestEnemyDist < 75 && v.secondaryCooldown <= 0) {
+            this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
+            this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
+          }
+        } else {
+          v.turretYaw = v.yaw;
+        }
+        continue;
+      }
+
+      // INFANTRY BOT MOVEMENT, TACTICAL CROUCHING & COMBAT BEHAVIOR
+      const wpDx = bot.waypoint.x - bot.position.x;
+      const wpDz = bot.waypoint.z - bot.position.z;
+      const distWp = Math.hypot(wpDx, wpDz);
+      if (distWp < 6.5) {
+        const curObj = this.conquest.objectives[bot.targetObjectiveIdx];
+        if (curObj.owner === bot.stats.team && !curObj.contested) {
+          this.pickNextObjective(bot);
+        } else {
+          const ang = Math.random() * Math.PI * 2;
+          bot.waypoint.set(curObj.def.x + Math.cos(ang) * 10, 0, curObj.def.z + Math.sin(ang) * 10);
+        }
+      }
+
+      this.tmpMove.set(0, 0, 0);
+      let moveSpeed = 5.4;
+
+      if (hasNearestEnemy && nearestEnemyDist < 72) {
+        // Engage target with tactical strafing & combat crouching under fire!
+        this.tmpToEnemy.set(
+          this.tmpNearestPos.x - bot.position.x,
+          this.tmpNearestPos.y - (bot.position.y + 1.35),
+          this.tmpNearestPos.z - bot.position.z
+        );
+        bot.yaw = Math.atan2(this.tmpToEnemy.x, this.tmpToEnemy.z);
+
+        bot.strafeTimer -= dt;
+        if (bot.strafeTimer <= 0) {
+          bot.strafeDir *= -1;
+          bot.strafeTimer = 1.4 + Math.random() * 2.0;
+          bot.isCrouching = nearestEnemyDist > 24 && (bot.hp < 75 || bot.stats.classId === 'recon' || Math.random() < 0.35);
+        }
+        const stScale = bot.strafeDir * (bot.isCrouching ? 0.35 : 0.7);
+        this.tmpMove.x += Math.cos(bot.yaw) * stScale;
+        this.tmpMove.z += -Math.sin(bot.yaw) * stScale;
+        if (nearestEnemyDist > 34 && !bot.isCrouching) {
+          this.tmpMove.x += Math.sin(bot.yaw) * 0.55;
+          this.tmpMove.z += Math.cos(bot.yaw) * 0.55;
+        }
+        moveSpeed = bot.isCrouching ? 1.8 : 3.2;
+        this.switchAnim(bot, bot.isCrouching ? 'idle' : 'walk');
+
+        if (bot.fireCooldown <= 0) {
+          const weaponDef =
+            bot.stats.classId === 'recon'
+              ? WEAPONS.m98b
+              : bot.stats.classId === 'support'
+              ? WEAPONS.m249
+              : bot.stats.classId === 'engineer'
+              ? WEAPONS.mp7
+              : WEAPONS.m416;
+
+          bot.fireCooldown =
+            bot.stats.classId === 'recon' ? 1.85 + Math.random() * 0.7 : 0.22 + Math.random() * 0.32;
+
+          const spread = (0.046 + (nearestEnemyDist / 120) * 0.032) * (bot.isCrouching ? 0.75 : 1.0);
+          this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
+          this.tmpAim.x += (Math.random() - 0.5) * spread;
+          this.tmpAim.y += (Math.random() - 0.5) * spread * 0.75 + nearestEnemyDist * 0.0005;
+          this.tmpAim.z += (Math.random() - 0.5) * spread;
+          this.tmpAim.normalize();
+
+          this.tmpOrigin.set(
+            bot.position.x + this.tmpAim.x * 0.85,
+            bot.position.y + (bot.isCrouching ? 1.08 : 1.42) + this.tmpAim.y * 0.85,
+            bot.position.z + this.tmpAim.z * 0.85
+          );
+          this.ballistics.spawn({
+            origin: this.tmpOrigin,
+            direction: this.tmpAim,
+            speed: weaponDef.muzzleVelocity * 0.85,
+            gravityScale: weaponDef.gravityScale,
+            damage: weaponDef.damage * 0.48,
+            headshotMult: 1.5,
+            team: bot.stats.team,
+            ownerId: bot.id,
+            weaponName: weaponDef.shortName,
+            kind: 'bullet',
+            vehicleDamageMult: 0.12,
+            isPlayerOwned: false,
+          });
+
+          bot.muzzleMesh.setEnabled(true);
+          bot.muzzleTimer = 0.055;
+
+          if (distToPlayer < 85 && Math.random() < 0.65) {
+            this.audio.playGunshot(weaponDef.soundType, distToPlayer);
+          }
+        }
+      } else {
+        bot.isCrouching = false;
+        this.getRiverSafeTarget(bot.position, bot.waypoint, this.tmpNav);
+        const ndx = this.tmpNav.x - bot.position.x;
+        const ndz = this.tmpNav.z - bot.position.z;
+        const nlen = Math.hypot(ndx, ndz) || 1;
+        this.tmpMove.set(ndx / nlen, 0, ndz / nlen);
+        bot.yaw = Math.atan2(this.tmpMove.x, this.tmpMove.z);
+        this.switchAnim(bot, 'run');
+      }
+
+      if (this.tmpMove.lengthSquared() > 0.01) {
+        this.tmpMove.normalize();
+        const nx = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, bot.position.x + this.tmpMove.x * moveSpeed * dt));
+        const nz = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, bot.position.z + this.tmpMove.z * moveSpeed * dt));
+
+        let blocked = false;
+        for (const col of this.destruction.colliders) {
+          if (!col.active) continue;
+          if (nx + 0.6 > col.minX && nx - 0.6 < col.maxX && nz + 0.6 > col.minZ && nz - 0.6 < col.maxZ) {
+            blocked = true;
+            break;
+          }
+        }
+        if (!blocked) {
+          bot.position.x = nx;
+          bot.position.z = nz;
+        } else {
+          bot.position.x += -this.tmpMove.z * moveSpeed * dt;
+          bot.position.z += this.tmpMove.x * moveSpeed * dt;
+        }
+      }
+
+      // Lightweight zero-GC squad separation repulsion (minSep = 2.0m -> eliminates double-stacked overlapping bots!)
+      const minSep = 2.0;
+      const minSepSq = minSep * minSep;
+      for (let oi = 0; oi < this.bots.length; oi++) {
+        if (oi === bi) continue;
+        const ob = this.bots[oi];
+        if (!ob.alive || ob.vehicle) continue;
+        const sdx = bot.position.x - ob.position.x;
+        const sdz = bot.position.z - ob.position.z;
+        const dSq = sdx * sdx + sdz * sdz;
+        if (dSq < minSepSq) {
+          const d = Math.sqrt(dSq);
+          const push = (minSep - d) * Math.min(0.65, dt * 6.0);
+          if (d > 0.001) {
+            bot.position.x += (sdx / d) * push;
+            bot.position.z += (sdz / d) * push;
+          } else {
+            const ang = (bi * 2.39996) % (Math.PI * 2);
+            bot.position.x += Math.cos(ang) * push;
+            bot.position.z += Math.sin(ang) * push;
+          }
+        }
+      }
+
+      bot.position.y = this.terrain.getHeightAt(bot.position.x, bot.position.z);
+      bot.root.position.copyFrom(bot.position);
+      bot.root.rotation.y = bot.yaw;
+      const targetScaleY = bot.isCrouching ? 0.78 : 1.0;
+      bot.root.scaling.y += (targetScaleY - bot.root.scaling.y) * Math.min(1, dt * 10);
+    }
+  }
+
+  /** Zero-GC scalar terrain & AABB slab occlusion check (zero per-call array allocations!) */
+  private hasLineOfSight(from: Vector3, to: Vector3): boolean {
+    const dx = to.x - from.x;
+    const dy = to.y - from.y;
+    const dz = to.z - from.z;
+
+    // 1. Sample 4 intermediate points along the segment against terrain hills
+    for (let s = 1; s <= 4; s++) {
+      const t = s * 0.2;
+      if (this.terrain.getGroundHeightOnly(from.x + dx * t, from.z + dz * t) > from.y + dy * t + 0.3) {
+        return false;
+      }
+    }
+
+    // 2. Zero-allocation flat scalar slab test against active building/wall AABBs
+    const cols = this.destruction.colliders;
+    for (let i = 0; i < cols.length; i++) {
+      const col = cols[i];
+      if (!col.active) continue;
+      let tMin = 0;
+      let tMax = 1;
+      if (Math.abs(dx) < 1e-6) {
+        if (from.x < col.minX || from.x > col.maxX) continue;
+      } else {
+        let t1 = (col.minX - from.x) / dx;
+        let t2 = (col.maxX - from.x) / dx;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+      if (Math.abs(dy) < 1e-6) {
+        if (from.y < col.minY || from.y > col.maxY) continue;
+      } else {
+        let t1 = (col.minY - from.y) / dy;
+        let t2 = (col.maxY - from.y) / dy;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+      if (Math.abs(dz) < 1e-6) {
+        if (from.z < col.minZ || from.z > col.maxZ) continue;
+      } else {
+        let t1 = (col.minZ - from.z) / dz;
+        let t2 = (col.maxZ - from.z) / dz;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+      return false;
+    }
+    return true;
+  }
+}

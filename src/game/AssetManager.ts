@@ -1,0 +1,607 @@
+import {
+  AbstractMesh,
+  AnimationGroup,
+  AssetContainer,
+  Color3,
+  DynamicTexture,
+  Matrix,
+  Mesh,
+  Node,
+  PBRMaterial,
+  Quaternion,
+  Scene,
+  SceneLoader,
+  StandardMaterial,
+  Texture,
+  TransformNode,
+  Vector3,
+  VertexBuffer,
+} from '@babylonjs/core';
+import '@babylonjs/loaders/glTF';
+
+export interface InstantiatedAsset {
+  root: TransformNode;
+  meshes: AbstractMesh[];
+  animationGroups: AnimationGroup[];
+}
+
+export interface LoadedPBRTextures {
+  grassDiff: Texture;
+  grassNor: Texture;
+  grassRough: Texture;
+  mudDiff: Texture;
+  mudNor: Texture;
+  asphaltDiff: Texture;
+  asphaltNor: Texture;
+  concreteDiff: Texture;
+  concreteNor: Texture;
+  brickDiff: Texture;
+  brickNor: Texture;
+  armorDiff: Texture;
+  armorNor: Texture;
+  armorRough: Texture;
+  steelDiff: Texture;
+  steelNor: Texture;
+  steelRough: Texture;
+  barkDiff: Texture;
+  barkNor: Texture;
+  cliffDiff: Texture;
+  cliffNor: Texture;
+  fabricDiff: Texture;
+  fabricNor: Texture;
+}
+
+const MODEL_MANIFEST: Record<string, string> = {
+  soldier_us: './models/soldier_us.glb',
+  tank_us: './models/tank_us.glb',
+  tank_ru: './models/tank_ru.glb',
+  jeep: './models/jeep.glb',
+  truck: './models/truck.glb',
+  helicopter: './models/helicopter.glb',
+  jet_f15: './models/jet_f15.glb',
+  weapon_ar: './models/weapon_ar.glb',
+  weapon_smg: './models/weapon_smg.glb',
+  weapon_lmg: './models/weapon_lmg.glb',
+  weapon_sniper: './models/weapon_sniper.glb',
+  weapon_pistol: './models/weapon_pistol.glb',
+  weapon_rpg: './models/weapon_rpg.glb',
+  weapon_rocket: './models/weapon_rocket.glb',
+  weapon_grenade: './models/weapon_grenade.glb',
+  weapon_holo: './models/weapon_holo.glb',
+  prop_ammo_box: './models/prop_ammo_box.glb',
+  prop_medkit: './models/prop_medkit.glb',
+  prop_radio: './models/prop_radio.glb',
+  prop_crate: './models/prop_crate.glb',
+  ph_barrier: './models/ph/concrete_road_barrier/concrete_road_barrier_1k.gltf',
+  ph_crate: './models/ph/wooden_military_crate/wooden_military_crate_1k.gltf',
+  ph_barrel: './models/ph/Barrel_01/Barrel_01_1k.gltf',
+  ph_boulder: './models/ph/rock_09/rock_09_1k.gltf',
+  ph_rock: './models/ph/rock_07/rock_07_1k.gltf',
+  ph_shrub: './models/ph/shrub_03/shrub_03_1k.gltf',
+};
+
+export class AssetManager {
+  private containers = new Map<string, AssetContainer>();
+  private graniteRockTex: DynamicTexture | null = null;
+  public textures!: LoadedPBRTextures;
+  public loadedCount = 0;
+  public totalCount = Object.keys(MODEL_MANIFEST).length;
+
+  constructor(private scene: Scene) {}
+
+  /** Generates a single cached weathered grey-slate Caucasus granite albedo texture with subtle moss flecks. */
+  private getGraniteRockTexture(): DynamicTexture {
+    if (this.graniteRockTex) return this.graniteRockTex;
+    const tex = new DynamicTexture('bf_caucasus_granite_diff', 256, this.scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.fillStyle = '#6f7370';
+    ctx.fillRect(0, 0, 256, 256);
+    let s = 88421;
+    const rnd = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    // Mineral granite mottling (cool slate grey, pale quartz, dark basalt fractures, subtle alpine moss)
+    for (let i = 0; i < 1600; i++) {
+      const px = rnd() * 256;
+      const py = rnd() * 256;
+      const w = 2 + rnd() * 14;
+      const h = 2 + rnd() * 10;
+      const r = rnd();
+      if (r < 0.42) {
+        ctx.fillStyle = `rgba(68, 72, 70, ${0.14 + rnd() * 0.22})`;
+      } else if (r < 0.78) {
+        ctx.fillStyle = `rgba(148, 152, 146, ${0.10 + rnd() * 0.18})`;
+      } else if (r < 0.90) {
+        ctx.fillStyle = `rgba(42, 45, 44, ${0.16 + rnd() * 0.24})`;
+      } else {
+        ctx.fillStyle = `rgba(74, 88, 62, ${0.12 + rnd() * 0.16})`; // Subtle damp Caucasus lichen/moss
+      }
+      ctx.fillRect(px, py, w, h);
+    }
+    // Hairline quartz/basalt strata cracks
+    ctx.strokeStyle = 'rgba(34, 37, 36, 0.28)';
+    ctx.lineWidth = 1.2;
+    for (let c = 0; c < 26; c++) {
+      let cx = rnd() * 256;
+      let cy = rnd() * 256;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      for (let k = 0; k < 5; k++) {
+        cx += (rnd() - 0.3) * 26;
+        cy += (rnd() - 0.5) * 14;
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+    tex.update();
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.WRAP_ADDRESSMODE;
+    this.graniteRockTex = tex;
+    return tex;
+  }
+
+  public async loadAll(onProgress?: (pct: number, label: string) => void): Promise<void> {
+    this.textures = {
+      grassDiff: this.loadTex('./textures/grass_diff.jpg'),
+      grassNor: this.loadTex('./textures/grass_nor.jpg'),
+      grassRough: this.loadTex('./textures/grass_rough.jpg'),
+      mudDiff: this.loadTex('./textures/mud_diff.jpg'),
+      mudNor: this.loadTex('./textures/mud_nor.jpg'),
+      asphaltDiff: this.loadTex('./textures/asphalt_diff.jpg'),
+      asphaltNor: this.loadTex('./textures/asphalt_nor.jpg'),
+      concreteDiff: this.loadTex('./textures/concrete_diff.jpg'),
+      concreteNor: this.loadTex('./textures/concrete_nor.jpg'),
+      brickDiff: this.loadTex('./textures/brick_diff.jpg'),
+      brickNor: this.loadTex('./textures/brick_nor.jpg'),
+      armorDiff: this.loadTex('./textures/armor_diff.jpg'),
+      armorNor: this.loadTex('./textures/armor_nor.jpg'),
+      armorRough: this.loadTex('./textures/armor_rough.jpg'),
+      steelDiff: this.loadTex('./textures/steel_diff.jpg'),
+      steelNor: this.loadTex('./textures/steel_nor.jpg'),
+      steelRough: this.loadTex('./textures/steel_rough.jpg'),
+      barkDiff: this.loadTex('./textures/bark_diff.jpg'),
+      barkNor: this.loadTex('./textures/bark_nor.jpg'),
+      cliffDiff: this.loadTex('./textures/cliff_diff.jpg'),
+      cliffNor: this.loadTex('./textures/cliff_nor.jpg'),
+      fabricDiff: this.loadTex('./textures/fabric_diff.jpg'),
+      fabricNor: this.loadTex('./textures/fabric_nor.jpg'),
+    };
+
+    const entries = Object.entries(MODEL_MANIFEST);
+    let done = 0;
+
+    const batchSize = 6;
+    for (let i = 0; i < entries.length; i += batchSize) {
+      const batch = entries.slice(i, i + batchSize);
+      await Promise.all(
+        batch.map(async ([key, url]) => {
+          try {
+            const lastSlash = url.lastIndexOf('/');
+            const rootUrl = url.slice(0, lastSlash + 1);
+            const filename = url.slice(lastSlash + 1);
+            const container = await SceneLoader.LoadAssetContainerAsync(rootUrl, filename, this.scene);
+            this.upgradeMaterials(key, container);
+            this.containers.set(key, container);
+            this.loadedCount++;
+          } catch (err) {
+            console.warn(`[AssetManager] Failed loading ${key} (${url}):`, err);
+          } finally {
+            done++;
+            onProgress?.(Math.round((done / entries.length) * 80) + 10, `LOADING 3D ASSET: ${key.toUpperCase()}`);
+          }
+        })
+      );
+    }
+  }
+
+  private loadTex(url: string): Texture {
+    const tex = new Texture(url, this.scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.WRAP_ADDRESSMODE;
+    tex.anisotropicFilteringLevel = 8;
+    return tex;
+  }
+
+  /**
+   * Upgrades weapon, vehicle, and village building materials into cohesive, war-torn Battlefield PBR:
+   * - Weapons: weathered tactical gunmetal & polymer with HDRI specular readability (never pitch-black!)
+   * - EOTech Holo Sight: crystal-clear AR-coated translucent lens_glass + glowing crimson reticle_glass!
+   * - Village Buildings: desaturated war-torn Eastern European plaster/concrete (no cartoon mint-green!)
+   */
+  private upgradeMaterials(key: string, container: AssetContainer): void {
+    const isWeapon = key.startsWith('weapon_') || key === 'prop_ammo_box';
+    const isVehicle = key.startsWith('tank_') || key === 'jeep' || key === 'truck' || key === 'helicopter' || key === 'jet_f15';
+    const isBuilding = key.startsWith('env_building');
+
+    for (const mat of container.materials) {
+      if (mat instanceof PBRMaterial) {
+        const mName = (mat.name ?? '').toLowerCase();
+        if (key === 'weapon_holo' && mName.includes('lens')) {
+          // Crystal-clear anti-reflective tinted holographic optic window (unlit so muzzle light NEVER causes whiteout!)
+          mat.unlit = true;
+          mat.albedoColor = new Color3(0.05, 0.14, 0.17);
+          mat.emissiveColor = Color3.Black();
+          mat.alpha = 0.05;
+          mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+          mat.metallic = 0.0;
+          mat.roughness = 0.12;
+          mat.environmentIntensity = 0.0;
+          mat.backFaceCulling = false;
+          mat.needDepthPrePass = false;
+          mat.disableDepthWrite = true;
+          continue;
+        }
+        if (key === 'weapon_holo' && mName.includes('reticle')) {
+          // Crisp illuminated crimson EOTech 65-MOA ring & 1-MOA center dot!
+          mat.unlit = true;
+          mat.albedoColor = new Color3(1.0, 0.14, 0.06);
+          mat.emissiveColor = new Color3(1.0, 0.16, 0.06);
+          mat.alpha = 0.96;
+          mat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+          mat.backFaceCulling = false;
+          continue;
+        }
+
+        if (isWeapon) {
+          const emMag = mat.emissiveColor ? mat.emissiveColor.r + mat.emissiveColor.g + mat.emissiveColor.b : 0;
+          const alMag = mat.albedoColor ? mat.albedoColor.r + mat.albedoColor.g + mat.albedoColor.b : 0;
+          if (mat.unlit || (emMag > 0.05 && alMag < 0.05)) {
+            const baseCol = emMag > 0.05 ? mat.emissiveColor.clone() : mat.albedoColor.clone();
+            mat.unlit = false;
+            mat.albedoColor = baseCol;
+            mat.emissiveColor = Color3.Black();
+          }
+          if (mat.emissiveTexture && !mat.albedoTexture) {
+            mat.albedoTexture = mat.emissiveTexture;
+            mat.emissiveTexture = null;
+          }
+          mat.emissiveColor = Color3.Black();
+          mat.unlit = false;
+          // Matte parkerized cool tactical gunmetal & dark anodized aluminum (eliminates warm champagne specular glare!)
+          const c = mat.albedoColor ?? new Color3(0.15, 0.16, 0.18);
+          const lum = c.r * 0.30 + c.g * 0.59 + c.b * 0.11;
+          mat.albedoColor = new Color3(
+            Math.max(0.08, Math.min(0.22, lum * 0.74 + c.r * 0.12)),
+            Math.max(0.085, Math.min(0.23, lum * 0.76 + c.g * 0.12)),
+            Math.max(0.095, Math.min(0.25, lum * 0.80 + c.b * 0.12))
+          );
+          if (!mat.bumpTexture && this.textures?.steelNor) {
+            mat.bumpTexture = this.textures.steelNor;
+            mat.bumpTexture.level = 0.30;
+          }
+          mat.metallic = 0.20;
+          mat.roughness = 0.74;
+          mat.specularIntensity = 0.22;
+          mat.environmentIntensity = 0.40;
+          mat.backFaceCulling = false;
+        } else if (isBuilding) {
+          // Heavily weathered war-torn Eastern European concrete, brick & scorched stucco (never clean dollhouse grey!)
+          const c = mat.albedoColor ?? new Color3(0.56, 0.53, 0.48);
+          const lum = c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
+          const desat = new Color3(
+            lum * 0.80 + c.r * 0.20,
+            lum * 0.82 + c.g * 0.18,
+            lum * 0.84 + c.b * 0.16
+          );
+          mat.albedoColor = new Color3(desat.r * 0.64, desat.g * 0.60, desat.b * 0.54);
+          if (!mat.bumpTexture && this.textures?.concreteNor) {
+            mat.bumpTexture = this.textures.concreteNor;
+            mat.bumpTexture.level = 0.52;
+          }
+          mat.metallic = 0.02;
+          mat.roughness = 0.94;
+          mat.environmentIntensity = 0.62;
+        } else if (isVehicle) {
+          mat.metallic = Math.max(mat.metallic ?? 0.32, 0.36);
+          mat.roughness = Math.min(mat.roughness ?? 0.54, 0.52);
+          mat.environmentIntensity = 1.05;
+        } else if (key === 'ph_shrub') {
+          // Ground-matched matte Caucasus olive-sage shrub (kills pale yellow glowing weed tufts!)
+          mat.metallicTexture = null;
+          mat.microSurfaceTexture = null;
+          mat.albedoColor = new Color3(0.52, 0.60, 0.42);
+          mat.metallic = 0.0;
+          mat.roughness = 0.96;
+          mat.specularIntensity = 0.06;
+          mat.backFaceCulling = false;
+          mat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
+          mat.environmentIntensity = 0.40;
+        } else if (key === 'ph_boulder' || key === 'ph_rock') {
+          // Neutralize orange sandstone / dark-chocolate contrast with weathered grey Caucasus granite albedo
+          // while preserving genuine CC0 Poly Haven 1K photogrammetry rock normal maps!
+          mat.metallicTexture = null;
+          mat.microSurfaceTexture = null;
+          mat.albedoTexture = this.getGraniteRockTexture();
+          mat.albedoColor = new Color3(0.68, 0.70, 0.67);
+          mat.metallic = 0.0;
+          mat.roughness = 0.96;
+          mat.specularIntensity = 0.05;
+          mat.environmentIntensity = 0.44;
+        } else if (key.startsWith('env_tree')) {
+          const c = mat.albedoColor ?? Color3.White();
+          mat.albedoColor = new Color3(c.r * 0.72, c.g * 0.76, c.b * 0.66);
+          mat.metallic = 0.0;
+          mat.roughness = 0.90;
+          mat.backFaceCulling = false;
+        } else {
+          mat.environmentIntensity = 0.88;
+        }
+      } else if (mat instanceof StandardMaterial) {
+        mat.specularPower = 32;
+      }
+    }
+  }
+
+  public has(key: string): boolean {
+    return this.containers.has(key);
+  }
+
+  public getContainer(key: string): AssetContainer | undefined {
+    return this.containers.get(key);
+  }
+
+  /**
+   * Forces synchronous WebGL shader compilation for all materials on the provided meshes
+   * BEFORE exiting the loading screen so newly equipped weapons/vehicles NEVER render invisible!
+   */
+  public async precompileMeshes(meshes: AbstractMesh[]): Promise<void> {
+    const seen = new Set<string>();
+    const tasks: Promise<void>[] = [];
+    for (const m of meshes) {
+      if (!(m instanceof Mesh) || m.getTotalVertices() === 0 || !m.material) continue;
+      m.computeWorldMatrix(true);
+      const nonUniform = m.nonUniformScaling ? 1 : 0;
+      const key = `${m.material.uniqueId}_${m.skeleton ? 1 : 0}_${m.hasThinInstances ? 1 : 0}_${m.receiveShadows ? 1 : 0}_${nonUniform}_${m.isVerticesDataPresent(VertexBuffer.UVKind) ? 1 : 0}_${m.isVerticesDataPresent(VertexBuffer.ColorKind) ? 1 : 0}_${m.isVerticesDataPresent(VertexBuffer.TangentKind) ? 1 : 0}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tasks.push(
+        m.material.forceCompilationAsync(m).catch(() => {
+          /* Non-fatal fallback */
+        })
+      );
+    }
+    if (tasks.length > 0) {
+      await Promise.all(tasks);
+    }
+  }
+
+  /**
+   * Inspects a weapon root's `sight_front` / `sight_rear` nodes (or asymmetric bounds) in Babylon's
+   * coordinate system and returns the exact `rotY` needed so the barrel ALWAYS points straight down +Z!
+   */
+  public detectWeaponForwardRotY(root: TransformNode): number {
+    this.forceUpdateHierarchy(root);
+    let front: TransformNode | null = null;
+    let rear: TransformNode | null = null;
+    for (const n of root.getChildTransformNodes(false)) {
+      const ln = n.name.toLowerCase();
+      if (ln.endsWith('sight_front') || ln.includes('_sight_front')) front = n;
+      if (ln.endsWith('sight_rear') || ln.includes('_sight_rear')) rear = n;
+    }
+    if (front && rear) {
+      const dir = front.getAbsolutePosition().subtract(rear.getAbsolutePosition());
+      if (Math.abs(dir.x) > Math.abs(dir.z)) {
+        return dir.x > 0 ? -Math.PI * 0.5 : Math.PI * 0.5;
+      }
+      return dir.z >= 0 ? 0 : Math.PI;
+    }
+    // Fallback for weapon_sniper (AWP): long muzzle extends further from center than stock!
+    const meshes = root.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
+    let min = new Vector3(Infinity, Infinity, Infinity);
+    let max = new Vector3(-Infinity, -Infinity, -Infinity);
+    for (const m of meshes) {
+      const bi = m.getBoundingInfo();
+      min = Vector3.Minimize(min, bi.boundingBox.minimumWorld);
+      max = Vector3.Maximize(max, bi.boundingBox.maximumWorld);
+    }
+    const ext = max.subtract(min);
+    if (ext.x > ext.z) {
+      // Longer end from origin is the barrel
+      return Math.abs(max.x) >= Math.abs(min.x) ? -Math.PI * 0.5 : Math.PI * 0.5;
+    }
+    return Math.abs(max.z) >= Math.abs(min.z) ? 0 : Math.PI;
+  }
+
+  /** Recursively forces world matrices top-down on every TransformNode & AbstractMesh */
+  public forceUpdateHierarchy(node: Node): void {
+    if (node instanceof TransformNode) {
+      node.computeWorldMatrix(true);
+    }
+    if (node instanceof AbstractMesh) {
+      node.computeWorldMatrix(true);
+      if (node.getTotalVertices() > 0) {
+        node.refreshBoundingInfo({ applySkeleton: true, applyMorph: false });
+      }
+    }
+    for (const child of node.getChildren()) {
+      this.forceUpdateHierarchy(child);
+    }
+  }
+
+  /**
+   * Instantiates a loaded 3D asset cleanly into the scene with independent transform/skeleton/animations.
+   */
+  public instantiate(key: string, namePrefix: string, cloneMaterials = false): InstantiatedAsset | null {
+    const container = this.containers.get(key);
+    if (!container) return null;
+
+    const inst = container.instantiateModelsToScene(
+      (sourceName) => `${namePrefix}_${sourceName}`,
+      cloneMaterials,
+      { doNotInstantiate: cloneMaterials }
+    );
+
+    const root = new TransformNode(`${namePrefix}_root`, this.scene);
+    const allMeshes: AbstractMesh[] = [];
+
+    for (const rNode of inst.rootNodes) {
+      rNode.parent = root;
+      const childMeshes = rNode.getChildMeshes(false);
+      if (rNode instanceof AbstractMesh) allMeshes.push(rNode);
+      for (const m of childMeshes) {
+        allMeshes.push(m);
+      }
+    }
+
+    for (const ag of inst.animationGroups) {
+      ag.stop();
+    }
+
+    return {
+      root,
+      meshes: allMeshes,
+      animationGroups: inst.animationGroups,
+    };
+  }
+
+  /**
+   * Computes exact hierarchy bounding box using recursive top-down world matrix updates
+   * (fixing stale intermediate glTF/FBX node matrices!) while isolating root at world origin.
+   */
+  public normalizeTransform(
+    root: TransformNode,
+    opts: { targetHeight?: number; targetLength?: number; rotY?: number; groundAtZero?: boolean }
+  ): { size: Vector3; scale: number } {
+    // Temporarily detach from any parent and reset root transform so bounds are pure root-local!
+    const savedParent = root.parent;
+    const savedPos = root.position.clone();
+    const savedRot = root.rotation.clone();
+    const savedScale = root.scaling.clone();
+    root.parent = null;
+    root.position.set(0, 0, 0);
+    root.rotation.set(0, 0, 0);
+    root.scaling.set(1, 1, 1);
+
+    const innerPivot = new TransformNode(`${root.name}_inner`, this.scene);
+    const existingChildren = root.getChildren().slice();
+    innerPivot.parent = root;
+    for (const c of existingChildren) {
+      c.parent = innerPivot;
+    }
+
+    if (opts.rotY) {
+      innerPivot.rotation.y = opts.rotY;
+    }
+
+    const meshes = root.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
+    if (meshes.length === 0) {
+      root.parent = savedParent;
+      root.position.copyFrom(savedPos);
+      root.rotation.copyFrom(savedRot);
+      root.scaling.copyFrom(savedScale);
+      return { size: Vector3.One(), scale: 1 };
+    }
+
+    const computeBounds = () => {
+      this.forceUpdateHierarchy(root);
+      let min = new Vector3(Infinity, Infinity, Infinity);
+      let max = new Vector3(-Infinity, -Infinity, -Infinity);
+      for (const m of meshes) {
+        const bi = m.getBoundingInfo();
+        min = Vector3.Minimize(min, bi.boundingBox.minimumWorld);
+        max = Vector3.Maximize(max, bi.boundingBox.maximumWorld);
+      }
+      return { min, max };
+    };
+
+    const raw = computeBounds();
+    const rawSize = raw.max.subtract(raw.min);
+    let scale = 1;
+    if (opts.targetHeight && rawSize.y > 0.0001) {
+      scale = opts.targetHeight / rawSize.y;
+    } else if (opts.targetLength) {
+      const horiz = Math.max(rawSize.x, rawSize.z);
+      if (horiz > 0.0001) scale = opts.targetLength / horiz;
+    }
+
+    innerPivot.scaling.set(scale, scale, scale);
+    const scaled = computeBounds();
+    const cx = (scaled.min.x + scaled.max.x) * 0.5;
+    const cy = (scaled.min.y + scaled.max.y) * 0.5;
+    const cz = (scaled.min.z + scaled.max.z) * 0.5;
+
+    innerPivot.position.set(
+      -cx,
+      opts.groundAtZero !== false ? -scaled.min.y : -cy,
+      -cz
+    );
+    this.forceUpdateHierarchy(root);
+
+    const finalSize = scaled.max.subtract(scaled.min);
+
+    // Restore original parent/transform cleanly
+    root.parent = savedParent;
+    root.position.copyFrom(savedPos);
+    root.rotation.copyFrom(savedRot);
+    root.scaling.copyFrom(savedScale);
+    this.forceUpdateHierarchy(root);
+
+    return { size: finalSize, scale };
+  }
+
+  /**
+   * Builds a high-performance Thin-Instanced environmental prop layer (1 draw call per submesh
+   * for 100+ trees/rocks/barriers!). Uses cloneMaterials=true (`doNotInstantiate: true`) so Babylon
+   * returns real `Mesh` masters capable of thin-instancing!
+   */
+  public scatterThinInstances(
+    key: string,
+    transforms: { pos: Vector3; rotY: number; scale: number; pitch?: number; roll?: number }[],
+    targetHeight: number,
+    shadowCasters?: Mesh[]
+  ): Mesh[] {
+    const container = this.containers.get(key);
+    if (!container || transforms.length === 0) return [];
+
+    // MUST pass cloneMaterials = true (`doNotInstantiate: true`) so Babylon creates Mesh (not InstancedMesh)!
+    const inst = this.instantiate(key, `thin_${key}`, true);
+    if (!inst) return [];
+
+    this.normalizeTransform(inst.root, { targetHeight, groundAtZero: true });
+    this.forceUpdateHierarchy(inst.root);
+
+    const createdMasters: Mesh[] = [];
+    const childMeshes = inst.root.getChildMeshes(false).filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
+
+    for (const mesh of childMeshes) {
+      mesh.computeWorldMatrix(true);
+      const localToRoot = mesh.getWorldMatrix().clone();
+      mesh.parent = null;
+      mesh.position.set(0, 0, 0);
+      mesh.rotationQuaternion = null;
+      mesh.rotation.set(0, 0, 0);
+      mesh.scaling.set(1, 1, 1);
+
+      const matBuffer = new Float32Array(transforms.length * 16);
+      const worldMat = new Matrix();
+      const combined = new Matrix();
+
+      for (let i = 0; i < transforms.length; i++) {
+        const t = transforms[i];
+        Matrix.ComposeToRef(
+          new Vector3(t.scale, t.scale, t.scale),
+          Quaternion.RotationYawPitchRoll(t.rotY, t.pitch ?? 0, t.roll ?? 0),
+          t.pos,
+          worldMat
+        );
+        localToRoot.multiplyToRef(worldMat, combined);
+        combined.copyToArray(matBuffer, i * 16);
+      }
+
+      if (mesh.material) {
+        mesh.material.backFaceCulling = false;
+      }
+      mesh.thinInstanceSetBuffer('matrix', matBuffer, 16, true);
+      mesh.thinInstanceRefreshBoundingInfo(true);
+      mesh.receiveShadows = true;
+      mesh.isPickable = false;
+      mesh.alwaysSelectAsActiveMesh = true;
+      if (shadowCasters) shadowCasters.push(mesh);
+      createdMasters.push(mesh);
+    }
+
+    inst.root.dispose();
+    return createdMasters;
+  }
+}
