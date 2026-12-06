@@ -1711,7 +1711,13 @@ export class PlayerController {
       const targetSwimY = this.terrain.waterLevel - 1.10 + (this.keys.has('Space') ? 0.38 : 0);
       this.velocity.y += (targetSwimY - this.position.y) * 14.0 * dt;
       this.velocity.y *= Math.pow(0.03, dt);
+      this.velocity.y = Math.max(-4.5, Math.min(4.2, this.velocity.y));
       this.position.y += this.velocity.y * dt;
+      const maxSwimY = this.terrain.waterLevel - 0.35;
+      if (this.position.y > maxSwimY && this.velocity.y > 0) {
+        this.position.y = maxSwimY;
+        this.velocity.y = 0;
+      }
       if (this.position.y < floorY) {
         this.position.y = floorY;
         this.velocity.y = Math.max(0, this.velocity.y);
@@ -1975,7 +1981,7 @@ export class PlayerController {
           const noseOff = isJet ? 4.4 : 3.6;
           this.camera.position.set(
             v.position.x + this.tmpCamDir.x * noseOff + this.tmpCamRight.x * shakeX * 0.35,
-            v.position.y + (isJet ? 1.65 : 1.55) + this.tmpCamDir.y * noseOff + this.tmpCamUp.y * shakeY * 0.35,
+            v.position.y + (isJet ? 1.45 : 1.55) + this.tmpCamDir.y * noseOff + this.tmpCamUp.y * shakeY * 0.35,
             v.position.z + this.tmpCamDir.z * noseOff + this.tmpCamRight.z * shakeX * 0.35
           );
           if (!this.camera.rotationQuaternion) {

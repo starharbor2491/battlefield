@@ -49,6 +49,7 @@ export interface VehicleInstance {
   rotorDisc: Mesh | null;
   tailRotorDisc: Mesh | null;
   afterburnerMesh: TransformNode | null;
+  landingGearNode: TransformNode | null;
   wakeMesh: Mesh | null;
   radarNode: TransformNode | null;
   periscopeNode: TransformNode | null;
@@ -379,15 +380,15 @@ export class VehicleSystem {
     this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', OBJECTIVES[0].x + 22, OBJECTIVES[0].z - 16, Math.PI * 0.35);
     this.createVehicle('us_jeep_1', 'M1151 HUMVEE', 'jeep', 'US', HQ_SPAWNS.US.x + 4, HQ_SPAWNS.US.z + 18, Math.PI * 0.25);
     this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', HQ_SPAWNS.US.x - 18, HQ_SPAWNS.US.z + 16, Math.PI * 0.25);
-    // Exact Airfield D runway centerline (center = (obj.x+12, obj.z-4), rotY = 0.28, -24m toward takeoff threshold!)
+    // Exact Airfield D runway centerline (center = (obj.x+12, obj.z-4), rotY = 0.28, -42m toward south threshold -> 98m takeoff roll & clean separation below D map badge!)
     const rwRot = 0.28;
     this.createVehicle(
       'us_jet_1',
       'F-16C FIGHTING FALCON',
       'jet',
       'US',
-      OBJECTIVES[3].x + 12 + Math.sin(rwRot) * -24,
-      OBJECTIVES[3].z - 4 + Math.cos(rwRot) * -24,
+      OBJECTIVES[3].x + 12 + Math.sin(rwRot) * -42,
+      OBJECTIVES[3].z - 4 + Math.cos(rwRot) * -42,
       rwRot
     );
     // US Naval Strike Group staged directly off US Naval Base Pier in deep harbor water!
@@ -886,6 +887,7 @@ export class VehicleSystem {
     let rotorDisc: Mesh | null = null;
     const tailRotorDisc: Mesh | null = null;
     let afterburnerMesh: TransformNode | null = null;
+    let landingGearNode: TransformNode | null = null;
     const wheelMeshes: AbstractMesh[] = [];
     const allVehMeshes: AbstractMesh[] = [];
     const detailMeshes: AbstractMesh[] = [];
@@ -1079,13 +1081,18 @@ export class VehicleSystem {
       rotorDisc.parent = root;
       allVehMeshes.push(rotorDisc);
     } else if (modelKey === 'jet_f15') {
-      // Filter interior cockpit instrument submeshes (and USAF single tail.0 on RU Su-35S so twin Flanker tails stand out!)
+      // Filter interior cockpit clutter, stray -0.99m wheel.0 outlier (which artificially lifted the fuselage!),
+      // and USAF single tail.0 on RU Su-35S so twin Flanker tails stand out!
       const cleanJetMeshes = inst.meshes.filter((m) => {
         const mn = (m.material?.name ?? m.name).toLowerCase();
-        if (mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34')) return false;
+        if (mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34') || mn.includes('wheel.0')) return false;
         if (homeTeam === 'RU' && mn.includes('tail.0')) return false;
         return true;
       });
+      // Drop jet by 0.78m to authentic runway landing-gear stance (belly intake ~0.84m, exhaust nozzle 2.48m, zero floating gap!)
+      modelWrap.position.y -= 0.78;
+      this.assets.forceUpdateHierarchy(root);
+
       this.bakeAndPartitionMeshes(
         root,
         cleanJetMeshes,
@@ -1100,10 +1107,53 @@ export class VehicleSystem {
       );
       modelWrap.dispose(false, false);
 
+      // Sleek 1-draw-call Retractable Tricycle Landing Gear (tires seated flush at y=0.0m on tarmac; retracts cleanly in flight!)
+      const gearMat = new PBRMaterial(`veh_jet_gear_${id}`, this.scene);
+      gearMat.albedoColor = new Color3(0.16, 0.17, 0.19);
+      gearMat.metallic = 0.42;
+      gearMat.roughness = 0.62;
+      gearMat.backFaceCulling = false;
+      thermalMatSet.add(gearMat);
+
+      landingGearNode = new TransformNode(`${id}_landing_gear`, this.scene);
+      landingGearNode.parent = root;
+      const gearParts: Mesh[] = [];
+      // Nose landing gear strut + angled drag link + rubber nose tire touching y=0.0
+      const noseStrut = MeshBuilder.CreateCylinder(`${id}_ng_strut`, { diameter: 0.13, height: 1.02, tessellation: 8 }, this.scene);
+      noseStrut.position.set(0, 0.74, 4.25);
+      gearParts.push(noseStrut);
+      const noseTire = MeshBuilder.CreateCylinder(`${id}_ng_tire`, { diameter: 0.48, height: 0.22, tessellation: 12 }, this.scene);
+      noseTire.rotation.z = Math.PI * 0.5;
+      noseTire.position.set(0, 0.24, 4.25);
+      gearParts.push(noseTire);
+      // Twin main landing gear struts + angled sway braces + heavy main runway tires touching y=0.0
+      for (const sx of [-1, 1]) {
+        const mStrut = MeshBuilder.CreateCylinder(`${id}_mg_strut_${sx}`, { diameter: 0.16, height: 1.12, tessellation: 8 }, this.scene);
+        mStrut.position.set(sx * 1.32, 0.80, -1.25);
+        mStrut.rotation.z = sx * 0.14;
+        gearParts.push(mStrut);
+        const mBrace = MeshBuilder.CreateCylinder(`${id}_mg_brace_${sx}`, { diameter: 0.09, height: 1.15, tessellation: 6 }, this.scene);
+        mBrace.position.set(sx * 0.92, 0.92, -1.25);
+        mBrace.rotation.z = -sx * 0.62;
+        gearParts.push(mBrace);
+        const mTire = MeshBuilder.CreateCylinder(`${id}_mg_tire_${sx}`, { diameter: 0.68, height: 0.28, tessellation: 12 }, this.scene);
+        mTire.rotation.z = Math.PI * 0.5;
+        mTire.position.set(sx * 1.48, 0.34, -1.25);
+        gearParts.push(mTire);
+      }
+      const gearMerged = Mesh.MergeMeshes(gearParts, true, true, undefined, false, false)!;
+      gearMerged.name = `${id}_landing_gear_merged`;
+      gearMerged.material = gearMat;
+      gearMerged.parent = landingGearNode;
+      gearMerged.receiveShadows = true;
+      gearMerged.isPickable = false;
+      savedMaterials.set(gearMerged, gearMat);
+      allVehMeshes.push(gearMerged);
+
       // Authentic Russian Air Force Flanker sky-blue/slate livery + twin canted vertical stabilizers + canards on RU Su-35S!
       if (homeTeam === 'RU') {
         for (const m of allVehMeshes) {
-          if (m.material instanceof PBRMaterial && !(m.material.name ?? '').toLowerCase().includes('glass')) {
+          if (m !== gearMerged && m.material instanceof PBRMaterial && !(m.material.name ?? '').toLowerCase().includes('glass')) {
             const c = m.material.albedoColor;
             m.material.albedoColor = new Color3(c.r * 0.64, c.g * 0.78, c.b * 0.96);
           }
@@ -1122,12 +1172,12 @@ export class VehicleSystem {
         for (const side of [-1, 1]) {
           // Twin swept canted Su-35S vertical tail stabilizers
           const vFin = MeshBuilder.CreateBox(`${id}_ru_vfin_${side}`, { width: 0.14, height: 2.65, depth: 2.15 }, this.scene);
-          vFin.position.set(side * 1.18, 4.35, -5.65);
+          vFin.position.set(side * 1.18, 3.57, -5.65);
           vFin.rotation.set(-0.34, 0, -side * 0.18);
           finParts.push(vFin);
           // Forward close-coupled Flanker maneuvering canards
           const canard = MeshBuilder.CreateBox(`${id}_ru_canard_${side}`, { width: 1.55, height: 0.10, depth: 0.95 }, this.scene);
-          canard.position.set(side * 1.38, 3.25, 2.35);
+          canard.position.set(side * 1.38, 2.47, 2.35);
           canard.rotation.set(0.06, side * 0.36, 0);
           finParts.push(canard);
         }
@@ -1141,9 +1191,9 @@ export class VehicleSystem {
       }
 
       // Dual-layered glowing afterburner plume anchored DEAD-CENTER inside the exact measured circular exhaust nozzle lip!
-      // (Verified from normalized jet_f15.glb exhaust ring: x=-0.018, y=3.26, z=-7.52, diameter=1.08m!)
+      // (Verified from normalized jet_f15.glb exhaust ring shifted -0.78m: x=-0.018, y=2.48, z=-7.52, diameter=1.08m!)
       const abPivot = new TransformNode(`${id}_afterburner_pivot`, this.scene);
-      abPivot.position.set(-0.018, 3.26, -7.52);
+      abPivot.position.set(-0.018, 2.48, -7.52);
       abPivot.parent = root;
 
       const outerPlume = MeshBuilder.CreateCylinder(
@@ -1194,6 +1244,7 @@ export class VehicleSystem {
       rotorDisc,
       tailRotorDisc,
       afterburnerMesh,
+      landingGearNode,
       wakeMesh: null,
       radarNode: null,
       periscopeNode: null,
@@ -1343,6 +1394,7 @@ export class VehicleSystem {
       rotorDisc: null,
       tailRotorDisc: null,
       afterburnerMesh: null,
+      landingGearNode: null,
       wakeMesh,
       radarNode,
       periscopeNode,
@@ -1460,6 +1512,7 @@ export class VehicleSystem {
       if (v.rotorDisc) v.rotorDisc.setEnabled(true);
       if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(true);
       if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
+      if (v.landingGearNode) v.landingGearNode.setEnabled(true);
       if (v.wakeMesh) v.wakeMesh.setEnabled(false);
       v.root.rotationQuaternion = null;
       v.root.position.copyFrom(v.position);
@@ -1921,7 +1974,7 @@ export class VehicleSystem {
         headshotMult: 1.5,
         team,
         ownerId: attackerId,
-        weaponName: isJet ? '20MM VULCAN' : '30MM AUTOCANNON',
+        weaponName: isJet ? (v.homeTeam === 'RU' ? '30MM GSH-30' : '20MM VULCAN') : '30MM AUTOCANNON',
         kind: 'bullet',
         splashRadius: isJet ? 2.6 : 3.4,
         splashDamage: isJet ? 34 : 42,
@@ -2157,7 +2210,13 @@ export class VehicleSystem {
         headshotMult: 1.0,
         team,
         ownerId: attackerId,
-        weaponName: isJet ? 'AGM-65 MISSILES' : 'HYDRA ROCKETS',
+        weaponName: isJet
+          ? v.homeTeam === 'RU'
+            ? 'KH-29 MISSILES'
+            : 'AGM-65 MISSILES'
+          : v.homeTeam === 'RU'
+          ? 'S-8 ROCKETS'
+          : 'HYDRA ROCKETS',
         kind: 'rocket',
         splashRadius: isJet ? 11.5 : 9.0,
         splashDamage: isJet ? 150 : 120,
@@ -3378,6 +3437,13 @@ export class VehicleSystem {
       if (v.barrelNode) {
         const targetElev = Math.max(-0.24, Math.min(0.14, -v.turretPitch - 0.04));
         v.barrelNode.rotation.x += (targetElev - v.barrelNode.rotation.x) * Math.min(1, dt * 12);
+      }
+      if (v.landingGearNode) {
+        const gndY = Math.max(this.terrain.waterLevel, this.terrain.getHeightAt(v.position.x, v.position.z));
+        const gearDown = !v.alive || !v.hasLiftedOff || v.position.y - gndY < 3.8;
+        if (v.landingGearNode.isEnabled() !== gearDown) {
+          v.landingGearNode.setEnabled(gearDown);
+        }
       }
       if (showRoot) {
         v.root.computeWorldMatrix(true);

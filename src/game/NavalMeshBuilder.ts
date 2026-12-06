@@ -72,8 +72,15 @@ export class NavalMeshBuilder {
         ctx.fillRect(px, py, 128, 64);
       }
     }
-    // Crisp welded plate seams & rivet dots
-    ctx.strokeStyle = 'rgba(26, 34, 42, 0.34)';
+    // Crisp welded plate seams, horizontal strake shading & rivet dots
+    for (let y = 0; y < 512; y += 64) {
+      // Subtle top bevel sheen & bottom shadow bevel per horizontal armor strake
+      ctx.fillStyle = 'rgba(230, 240, 250, 0.12)';
+      ctx.fillRect(0, y + 1, 512, 3);
+      ctx.fillStyle = 'rgba(14, 20, 28, 0.24)';
+      ctx.fillRect(0, y + 61, 512, 3);
+    }
+    ctx.strokeStyle = 'rgba(22, 30, 38, 0.42)';
     ctx.lineWidth = 1.5;
     for (let y = 0; y <= 512; y += 64) {
       ctx.beginPath();
@@ -86,23 +93,42 @@ export class NavalMeshBuilder {
       ctx.moveTo(x, 0);
       ctx.lineTo(x, 512);
       ctx.stroke();
+      // Subtle twin vertical weld rivets along butt seams
+      ctx.fillStyle = 'rgba(28, 36, 44, 0.36)';
+      for (let ry = 8; ry < 512; ry += 16) {
+        ctx.fillRect(x + 4, ry, 2, 2);
+        ctx.fillRect((x + 122) % 512, ry, 2, 2);
+      }
+    }
+    // Recessed military hull access hatches & engine-room intake louvres for authentic mechanical detail
+    for (let lx = 26; lx < 512; lx += 128) {
+      const ly = ((lx * 3) % 4) * 64 + 18;
+      ctx.fillStyle = 'rgba(24, 32, 42, 0.46)';
+      ctx.fillRect(lx, ly, 24, 16);
+      ctx.strokeStyle = 'rgba(200, 214, 228, 0.28)';
+      ctx.lineWidth = 1;
+      ctx.strokeRect(lx, ly, 24, 16);
+      ctx.fillStyle = 'rgba(12, 16, 22, 0.55)';
+      for (let slat = 3; slat < 14; slat += 4) {
+        ctx.fillRect(lx + 2, ly + slat, 20, 2);
+      }
     }
     // Authentic saltwater & rust scupper weathering streaks
-    for (let i = 0; i < 48; i++) {
+    for (let i = 0; i < 52; i++) {
       const rx = rnd() * 512;
       const ry = rnd() * 380;
       const rh = 38 + rnd() * 110;
       const rg = ctx.createLinearGradient(rx, ry, rx, ry + rh);
-      rg.addColorStop(0, i % 3 === 0 ? 'rgba(116, 62, 34, 0.28)' : 'rgba(34, 42, 50, 0.22)');
-      rg.addColorStop(1, 'rgba(34, 42, 50, 0)');
+      rg.addColorStop(0, i % 3 === 0 ? 'rgba(122, 64, 34, 0.30)' : 'rgba(30, 38, 46, 0.24)');
+      rg.addColorStop(1, 'rgba(30, 38, 46, 0)');
       ctx.fillStyle = rg;
       ctx.fillRect(rx, ry, 2 + rnd() * 4, rh);
     }
     // Subtle dark oil/salt grit stipple
-    for (let i = 0; i < 900; i++) {
+    for (let i = 0; i < 950; i++) {
       const gx = rnd() * 512;
       const gy = rnd() * 512;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(24,32,40,0.14)' : 'rgba(218,228,236,0.12)';
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(22,30,38,0.16)' : 'rgba(222,232,240,0.14)';
       ctx.fillRect(gx, gy, 2.5, 2.5);
     }
 

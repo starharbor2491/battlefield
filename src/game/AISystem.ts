@@ -494,8 +494,15 @@ export class AISystem {
       const p = this.pickSpawnPos(bot.stats.team, idx);
       bot.position.copyFrom(p);
     } else {
-      const obj = this.conquest.objectives[idx % this.conquest.objectives.length];
-      const p = this.pickDryPointNear(obj.def.x, obj.def.z, 8, 28, idx * 1.1);
+      // Stage opening midfield squads on faction-balanced sectors:
+      // US contests A/B/C/D (never crowding the paved Airfield D runway); RU contests E/B/C (never spawn-camping US Airfield D at t=0!)
+      const pool = bot.stats.team === 'US' ? [0, 1, 2, 3] : [4, 1, 2];
+      const objIdx = pool[(idx - 3) % pool.length];
+      const obj = this.conquest.objectives[objIdx];
+      // For Airfield D, stage US defenders near the western hangar apron so the runway takeoff centerline is 100% clear!
+      const anchorX = objIdx === 3 ? obj.def.x - 16 : obj.def.x;
+      const anchorZ = objIdx === 3 ? obj.def.z + 6 : obj.def.z;
+      const p = this.pickDryPointNear(anchorX, anchorZ, 8, 24, idx * 1.1);
       bot.position.copyFrom(p);
     }
     bot.root.position.copyFrom(bot.position);

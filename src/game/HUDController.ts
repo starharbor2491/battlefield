@@ -11,6 +11,7 @@ import {
   MAP_HALF,
   MAP_SIZE,
   NAVAL_BERTHS,
+  OBJECTIVES,
   STARTING_TICKETS,
   Team,
   VehicleType,
@@ -240,8 +241,8 @@ export class HUDController {
     killFeed: document.getElementById('kill-feed')!,
   };
 
-  private lastAirCtrlMode: 'heli' | 'jet' | '' = '';
-  private lastNavalCtrlMode: 'patrol_boat' | 'warship' | 'submarine' | '' = '';
+  private lastAirCtrlMode = '';
+  private lastNavalCtrlMode = '';
   private lastTankLmbCal = '';
   private lastAirMaxRockets = -1;
 
@@ -838,6 +839,9 @@ export class HUDController {
       } else if (v.type === 'helicopter' && Math.hypot(v.position.x - HQ_SPAWNS.RU.x, v.position.z - HQ_SPAWNS.RU.z) < 42) {
         px -= 24;
         py -= 10;
+      } else if (v.type === 'jet' && Math.hypot(v.position.x - OBJECTIVES[3].x, v.position.z - OBJECTIVES[3].z) < 55) {
+        px += 28;
+        py += 4;
       }
       const icoColor = isNavalVehicle(v.type)
         ? v.homeTeam === 'US'
@@ -1050,7 +1054,7 @@ export class HUDController {
           : v?.type === 'submarine'
           ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] ASCEND/DIVE  •  [C] PERISCOPE  •  [LMB] TORP  •  [RMB] VLS'
           : v?.type === 'warship'
-          ? 'CLICK TO LOCK AIM  •  [LMB] 127MM  •  [RMB] CIWS  •  [C] 1P FCS  •  [T] FLIR  •  [ALT] 360°'
+          ? `CLICK TO LOCK AIM  •  [LMB] ${v.homeTeam === 'RU' ? '100MM' : '127MM'}  •  [RMB] CIWS  •  [C] 1P FCS  •  [T] FLIR  •  [ALT] 360°`
           : v?.type === 'patrol_boat'
           ? 'CLICK TO LOCK AIM  •  [SHIFT] WATERJET  •  [LMB] 25MM  •  [RMB] TWIN .50  •  [C] 1P'
           : v
@@ -1062,9 +1066,10 @@ export class HUDController {
     // Objective Capture Banner when standing inside a flag zone
     const capBannerVisible = Boolean(playerObj && this.bannerTimer <= 0);
     if (capBannerVisible && playerObj) {
+      const hasVehTopTag = tankOpticOn || jeep1pOn || heliHudOn || navalHudOn;
       this.setToggle(e.capBanner, 'hidden', false);
-      this.setToggle(e.capBanner, 'below-aim-banner', showAimLock && !tankOpticOn);
-      this.setToggle(e.capBanner, 'in-optic', tankOpticOn);
+      this.setToggle(e.capBanner, 'below-aim-banner', showAimLock && !hasVehTopTag);
+      this.setToggle(e.capBanner, 'in-optic', hasVehTopTag);
       this.setText(e.capFlagId, playerObj.def.id);
       this.setText(e.capFlagName, playerObj.def.name);
       this.setText(
@@ -1139,10 +1144,10 @@ export class HUDController {
 
     // Suppress top-center vehicle tags ONLY when a banner actually occupies that top slot!
     // (In aircraft & 1P optics #center-banner is hidden, so #heli-airframe-tag stays crisply visible during bannerTimer!)
-    const topSlotBusy = capBannerVisible || this.bannerTimer > 0;
-    this.setToggle(e.jeep1pBadge, 'hidden', !jeep1pOn || capBannerVisible);
-    this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn || capBannerVisible);
-    this.setToggle(e.navalVesselTag, 'hidden', !navalHudOn || (naval1pOn ? capBannerVisible : topSlotBusy));
+    // Keep vehicle top badges visible during flag captures (#capture-banner shifts cleanly below via .in-optic!)
+    this.setToggle(e.jeep1pBadge, 'hidden', !jeep1pOn);
+    this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn);
+    this.setToggle(e.navalVesselTag, 'hidden', !navalHudOn || (!naval1pOn && this.bannerTimer > 0));
 
     // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG Scope!
     if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || anyScoped);
@@ -1392,8 +1397,9 @@ export class HUDController {
       const isSub = v.type === 'submarine';
       const isRu = v.homeTeam === 'RU';
 
-      if (this.lastNavalCtrlMode !== v.type) {
-        this.lastNavalCtrlMode = v.type as 'patrol_boat' | 'warship' | 'submarine';
+      const navalCtrlKey = `${v.type}_${isRu ? 'ru' : 'us'}`;
+      if (this.lastNavalCtrlMode !== navalCtrlKey) {
+        this.lastNavalCtrlMode = navalCtrlKey;
         if (isBoat) {
           e.navalCtrlBar.innerHTML =
             '<span><b>WASD</b> HELM</span><span><b>SHIFT</b> WATERJET</span><span><b>LMB</b> 25MM</span><span><b>RMB</b> TWIN .50</span><span><b>C</b> 1P/3P</span><span><b>ALT</b> 360°</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>';
@@ -1420,6 +1426,8 @@ export class HUDController {
         ? 'FAST ATTACK CRAFT'
         : isSub
         ? 'ATTACK SUBMARINE'
+        : isRu
+        ? 'GUIDED MISSILE CORVETTE'
         : 'AEGIS DESTROYER';
       this.setText(e.navalVesselTag, `${v.name} // ${opticSuffix}`);
 
@@ -1542,7 +1550,7 @@ export class HUDController {
           e.navalSecFill.style.width = ciwsW;
         }
         const warm = !v.secondaryOverheated && ciwsHeat >= 0.55;
-        this.setText(e.navalSecLbl, '20MM PHALANX CIWS');
+        this.setText(e.navalSecLbl, isRu ? '30MM AK-630 CIWS' : '20MM PHALANX CIWS');
         this.setText(e.navalSecStatus, v.secondaryOverheated ? 'OVERHEAT' : ciwsHeat >= 0.15 ? `${Math.round(ciwsHeat * 100)}%` : 'COOL');
         this.setClass(e.navalSecStatus, v.secondaryOverheated ? 't3p-val overheat' : warm ? 't3p-val warm' : 't3p-val');
         this.setToggle(e.navalSecFill, 'warm', warm);
@@ -1553,25 +1561,24 @@ export class HUDController {
     // ==================== ATTACK HELICOPTER & FIGHTER JET AVIONICS HUD ====================
     if (heliHudOn && v) {
       const isJet = v.type === 'jet';
+      const isRuAir = v.homeTeam === 'RU' || v.name.includes('SU-35') || v.name.includes('MI-28');
       if (isJet) {
-        const isRuJet = v.homeTeam === 'RU' || v.name.includes('SU-35');
-        this.setText(e.heliAirframeTag, isRuJet ? 'SU-35S FLANKER // IRBIS-E' : 'F-16C FIGHTING FALCON // APG-68');
+        this.setText(e.heliAirframeTag, isRuAir ? 'SU-35S FLANKER // IRBIS-E' : 'F-16C FIGHTING FALCON // APG-68');
         this.setText(e.heliCollLabel, 'THR');
-        this.setText(e.heliWpnSecondaryTag, 'AGM-65');
-        this.setText(e.heliWpnPrimaryTag, '20MM');
+        this.setText(e.heliWpnSecondaryTag, isRuAir ? 'KH-29' : 'AGM-65');
+        this.setText(e.heliWpnPrimaryTag, isRuAir ? '30MM' : '20MM');
       } else {
-        const isRuHeli = v.homeTeam === 'RU' || v.name.includes('MI-28');
-        this.setText(e.heliAirframeTag, isRuHeli ? 'MI-28N HAVOC // OPS-28' : 'AH-64D APACHE // IHADSS');
+        this.setText(e.heliAirframeTag, isRuAir ? 'MI-28N HAVOC // OPS-28' : 'AH-64D APACHE // IHADSS');
         this.setText(e.heliCollLabel, 'COLL');
-        this.setText(e.heliWpnSecondaryTag, 'HYDRA');
+        this.setText(e.heliWpnSecondaryTag, isRuAir ? 'S-8' : 'HYDRA');
         this.setText(e.heliWpnPrimaryTag, '30MM');
       }
 
-      const desiredAirMode = isJet ? 'jet' : 'heli';
+      const desiredAirMode = `${isJet ? 'jet' : 'heli'}_${isRuAir ? 'ru' : 'us'}`;
       if (this.lastAirCtrlMode !== desiredAirMode) {
         this.lastAirCtrlMode = desiredAirMode;
         e.heliCtrlBar.innerHTML = isJet
-          ? '<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-ALPHA</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> 20MM</span><span><b>RMB</b> AGM-65</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>'
+          ? `<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-ALPHA</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> ${isRuAir ? '30MM' : '20MM'}</span><span><b>RMB</b> ${isRuAir ? 'KH-29' : 'AGM-65'}</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>`
           : '<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYCLIC</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB/RMB</b> WPN</span><span><b>H</b> HOVER</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>';
       }
 
@@ -1674,8 +1681,12 @@ export class HUDController {
           : v.type === 'warship'
           ? v.isFirstPersonCam
             ? v.isThermalOptic
-              ? '1P FLIR AEGIS FCS'
+              ? isRuVeh
+                ? '1P FLIR NAVAL FCS'
+                : '1P FLIR AEGIS FCS'
               : '1P BRIDGE FCS'
+            : isRuVeh
+            ? 'CORVETTE CAPTAIN'
             : 'DESTROYER CAPTAIN'
           : v.type === 'patrol_boat'
           ? v.isFirstPersonCam
@@ -1720,14 +1731,14 @@ export class HUDController {
             : '25MM / TWIN .50 RDY'
           : v.type === 'jet'
           ? v.secondaryOverheated
-            ? '20MM OVERHEAT'
+            ? `${isRuVeh ? '30MM' : '20MM'} OVERHEAT`
             : v.highAlphaActive
             ? 'HIGH-ALPHA ACTIVE'
-            : `AGM-65 ${v.rocketsAmmo}/${v.maxRockets}`
+            : `${isRuVeh ? 'KH-29' : 'AGM-65'} ${v.rocketsAmmo}/${v.maxRockets}`
           : v.type === 'helicopter'
           ? v.secondaryOverheated
             ? '30MM OVERHEAT'
-            : `HYDRA ${v.rocketsAmmo}/${v.maxRockets}`
+            : `${isRuVeh ? 'S-8' : 'HYDRA'} ${v.rocketsAmmo}/${v.maxRockets}`
           : v.secondaryOverheated
           ? '.50 CAL OVERHEAT'
           : v.isBoosting

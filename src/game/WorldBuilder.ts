@@ -790,16 +790,29 @@ export class WorldBuilder {
         }
       }
 
-      // Exact rotated OBB colliders for BOTH concrete parapets (strictly above deck elevation so ships pass beneath!)
-      const parapetMinY = b.abutY - 0.3;
-      const parapetMaxY = b.abutY + b.crownLift + 2.4;
-      const parapetCy = (parapetMinY + parapetMaxY) * 0.5;
-      const parapetH = parapetMaxY - parapetMinY;
+      // Arch-following rotated OBB colliders for BOTH concrete parapets (9 segments per side):
+      // hugs the sloped roadway deck so the central 55m shipping channel has +9.8m..+11.8m TRUE headroom for Warships & Subs!
+      const parapetSegs = 9;
+      const parapetStart = -b.halfSpan - 1.5;
+      const parapetSpan = b.halfSpan * 2 + 3.0;
+      const pSegLen = parapetSpan / parapetSegs;
+      const archAt = (lx: number) => b.abutY + Math.cos(Math.min(1, Math.abs(lx) / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
       for (const side of [-1, 1]) {
         const lz = side * (halfW + 0.16);
-        const wx = b.cx + lz * b.sin;
-        const wz = b.cz + lz * b.cos;
-        this.destruction.addStaticCollider(`${b.id}_parapet_${side}`, wx, parapetCy, wz, totalLen + 3.0, parapetH, 0.92, b.rotY);
+        for (let si = 0; si < parapetSegs; si++) {
+          const lx0 = parapetStart + si * pSegLen;
+          const lx1 = lx0 + pSegLen;
+          const lxMid = (lx0 + lx1) * 0.5;
+          const y0 = archAt(lx0);
+          const y1 = archAt(lx1);
+          const segMinY = Math.min(y0, y1) - 0.35;
+          const segMaxY = Math.max(y0, y1) + 2.35;
+          const segCy = (segMinY + segMaxY) * 0.5;
+          const segH = segMaxY - segMinY;
+          const wx = b.cx + lxMid * b.cos + lz * b.sin;
+          const wz = b.cz - lxMid * b.sin + lz * b.cos;
+          this.destruction.addStaticCollider(`${b.id}_parapet_${side}_${si}`, wx, segCy, wz, pSegLen + 0.35, segH, 0.92, b.rotY);
+        }
       }
     }
 
@@ -2113,13 +2126,19 @@ export class WorldBuilder {
     ];
 
     const isInsideAirfieldApron = (x: number, z: number): boolean => {
-      const dx = x - (OBJECTIVES[3].x + 4);
-      const dz = z - (OBJECTIVES[3].z - 4);
       const c = Math.cos(0.28);
       const s = Math.sin(0.28);
+      const dx = x - (OBJECTIVES[3].x + 4);
+      const dz = z - (OBJECTIVES[3].z - 4);
       const lx = dx * c - dz * s;
       const lz = dx * s + dz * c;
-      return Math.abs(lx) < 35 && Math.abs(lz) < 62;
+      if (Math.abs(lx) < 35 && Math.abs(lz) < 62) return true;
+      // Clear full north climb-out departure corridor & south approach strictly along Airfield D runway centerline!
+      const rdx = x - (OBJECTIVES[3].x + 12);
+      const rdz = z - (OBJECTIVES[3].z - 4);
+      const rlx = rdx * c - rdz * s;
+      const rlz = rdx * s + rdz * c;
+      return Math.abs(rlx) < 26 && rlz > -82 && rlz < 120;
     };
 
     const isNearBridge = (x: number, z: number, pad = 14): boolean => {
