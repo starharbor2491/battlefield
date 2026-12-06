@@ -771,7 +771,7 @@ export class HUDController {
       VEH_TANK: { label: 'US BASE — M1A2 ABRAMS', avail: availTank > 0 },
       VEH_JEEP: { label: 'US BASE — M1151 HUMVEE', avail: availJeep > 0 },
       VEH_HELI: { label: 'US BASE — AH-64D APACHE', avail: availHeli > 0 },
-      VEH_JET: { label: 'AIRFIELD D — F-15E STRIKE EAGLE', avail: availJet > 0 },
+      VEH_JET: { label: 'AIRFIELD D — F-16C FIGHTING FALCON', avail: availJet > 0 },
       VEH_BOAT: { label: 'US PIER — RCB-90 PATROL BOAT', avail: availBoat > 0 },
       VEH_SHIP: { label: 'US HARBOR — ARLEIGH BURKE DDG', avail: availShip > 0 },
       VEH_SUB: { label: 'US DEEP BERTH — VIRGINIA-CLASS SSN', avail: availSub > 0 },
@@ -1175,9 +1175,16 @@ export class HUDController {
 
     if (anyScoped) {
       if (doRangePick) {
-        const pick = this.scene.pick(this.viewportW * 0.5, this.viewportH * 0.5, this.rangePickPredicate);
-        const dist = pick?.hit && pick.pickedPoint ? Math.round(Vector3.Distance(camera.position, pick.pickedPoint)) : 250;
-        this.cachedScopeRange = `${dist}m`;
+        const ray = this.scene.createPickingRay(this.viewportW * 0.5, this.viewportH * 0.5, Matrix.Identity(), camera);
+        const pick = this.scene.pickWithRay(ray, this.rangePickPredicate);
+        let bestDist = pick?.hit && pick.pickedPoint ? Vector3.Distance(camera.position, pick.pickedPoint) : 700;
+        const rayEnd = ray.origin.add(ray.direction.scale(700));
+        const tCol = destruction.raycastColliders(ray.origin, rayEnd, true, false);
+        if (tCol >= 0) {
+          const colDist = tCol * 700;
+          if (colDist < bestDist) bestDist = colDist;
+        }
+        this.cachedScopeRange = bestDist < 699 ? `${Math.round(bestDist)}m` : '---m';
       }
       const zoomTxt = `${player.scopeZoom.toFixed(1)}x`;
       if (sniperScoped) {
@@ -1238,8 +1245,16 @@ export class HUDController {
         e.tankTurretSvg.setAttribute('transform', tankTf);
       }
       if (doRangePick) {
-        const pick = this.scene.pick(this.viewportW * 0.5, this.viewportH * 0.5, this.rangePickPredicate);
-        this.cachedTankRange = pick?.hit && pick.pickedPoint ? `${Math.round(Vector3.Distance(camera.position, pick.pickedPoint))}M` : '---M';
+        const ray = this.scene.createPickingRay(this.viewportW * 0.5, this.viewportH * 0.5, Matrix.Identity(), camera);
+        const pick = this.scene.pickWithRay(ray, this.rangePickPredicate);
+        let bestDist = pick?.hit && pick.pickedPoint ? Vector3.Distance(camera.position, pick.pickedPoint) : 700;
+        const rayEnd = ray.origin.add(ray.direction.scale(700));
+        const tCol = destruction.raycastColliders(ray.origin, rayEnd, true, false);
+        if (tCol >= 0) {
+          const colDist = tCol * 700;
+          if (colDist < bestDist) bestDist = colDist;
+        }
+        this.cachedTankRange = bestDist < 699 ? `${Math.round(bestDist)}M` : '---M';
       }
       this.setText(e.tankOpticRange, `RNG: ${this.cachedTankRange}`);
     }
@@ -1540,7 +1555,7 @@ export class HUDController {
       const isJet = v.type === 'jet';
       if (isJet) {
         const isRuJet = v.homeTeam === 'RU' || v.name.includes('SU-35');
-        this.setText(e.heliAirframeTag, isRuJet ? 'SU-35S FLANKER // IRBIS-E' : 'F-15E STRIKE EAGLE // APG-70');
+        this.setText(e.heliAirframeTag, isRuJet ? 'SU-35S FLANKER // IRBIS-E' : 'F-16C FIGHTING FALCON // APG-68');
         this.setText(e.heliCollLabel, 'THR');
         this.setText(e.heliWpnSecondaryTag, 'AGM-65');
         this.setText(e.heliWpnPrimaryTag, '20MM');
@@ -1769,7 +1784,7 @@ export class HUDController {
         const verb =
           nearV.driverId && nearV.driverId !== 'player' && nearV.team === 'RU'
             ? 'HIJACK'
-            : nearV.homeTeam === 'RU'
+            : nearV.team === 'RU'
             ? 'CAPTURE'
             : isNavalVehicle(nearV.type)
             ? 'BOARD'

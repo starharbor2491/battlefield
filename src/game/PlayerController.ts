@@ -1,6 +1,7 @@
 import {
   Color3,
   FreeCamera,
+  InstancedMesh,
   MeshBuilder,
   Quaternion,
   Ray,
@@ -885,7 +886,11 @@ export class PlayerController {
       inst.root.rotation.y = this.yaw;
       for (const m of inst.meshes) {
         m.isPickable = false;
-        m.receiveShadows = true;
+        if (m instanceof InstancedMesh) {
+          m.sourceMesh.receiveShadows = true;
+        } else {
+          m.receiveShadows = true;
+        }
       }
       const led = MeshBuilder.CreateSphere(`gadget_led_${uid}`, { diameter: 0.09, segments: 6 }, this.scene);
       led.material = this.getSharedGadgetLedMat(kind);
@@ -1103,7 +1108,7 @@ export class PlayerController {
 
     // Eject ANY previous AI driver (friendly OR hostile RU!) cleanly beside the hull with full OBB collision check!
     const prevDriverId = veh.driverId;
-    const wasEnemyVeh = veh.homeTeam === 'RU' || veh.team === 'RU';
+    const wasEnemyVeh = veh.team === 'RU';
     let hijackedEnemyBot = false;
     if (prevDriverId && prevDriverId !== 'player') {
       const bot = this.ai.bots.find((b) => b.id === prevDriverId);
@@ -1685,8 +1690,14 @@ export class PlayerController {
     const walkSurf = this.terrain.getWalkableHeightAt(this.position.x, this.position.y, this.position.z);
     const floorY = walkSurf.y;
     const waterDepth = this.terrain.getWaterDepthAt(this.position.x, this.position.y, this.position.z);
+    const swimThresholdY = this.isSwimming ? this.terrain.waterLevel - 0.15 : this.terrain.waterLevel - 0.55;
+    const inWater = waterDepth > 0.95 && !walkSurf.onBridge && this.position.y <= swimThresholdY;
 
-    if (waterDepth > 0.95) {
+    if (inWater) {
+      if (!this.isSwimming) {
+        // Gentle splashdown damping when entering water from parachute or jump (zero deep-ocean slingshot!)
+        this.velocity.y = Math.max(-3.2, this.velocity.y * 0.28);
+      }
       this.isSwimming = true;
       this.isParachuting = false;
       this.isCrouching = false;
@@ -1698,7 +1709,7 @@ export class PlayerController {
       this.jumpBufferTimer = 0;
 
       const targetSwimY = this.terrain.waterLevel - 1.10 + (this.keys.has('Space') ? 0.38 : 0);
-      this.velocity.y += (targetSwimY - this.position.y) * 16.5 * dt;
+      this.velocity.y += (targetSwimY - this.position.y) * 14.0 * dt;
       this.velocity.y *= Math.pow(0.03, dt);
       this.position.y += this.velocity.y * dt;
       if (this.position.y < floorY) {
@@ -1713,7 +1724,13 @@ export class PlayerController {
         this.velocity.y = -4.2;
       }
       this.position.y += this.velocity.y * dt;
-      if (this.position.y <= floorY) {
+      // Smoothly transition into swimming on splashdown over open ocean without snapping below surface
+      if (waterDepth > 0.95 && !walkSurf.onBridge && this.position.y <= this.terrain.waterLevel - 0.55) {
+        this.isSwimming = true;
+        this.isParachuting = false;
+        this.grounded = false;
+        this.velocity.y = Math.max(-3.2, this.velocity.y * 0.28);
+      } else if (this.position.y <= floorY) {
         this.position.y = floorY;
         this.velocity.y = 0;
         this.grounded = true;

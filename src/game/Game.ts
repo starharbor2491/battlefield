@@ -1,5 +1,4 @@
 import {
-  CascadedShadowGenerator,
   Color3,
   Color4,
   ColorCurves,
@@ -12,6 +11,7 @@ import {
   ImageProcessingConfiguration,
   Scene,
   SceneInstrumentation,
+  ShadowGenerator,
   Vector3,
 } from '@babylonjs/core';
 import { AISystem } from './AISystem';
@@ -73,7 +73,7 @@ export class BattlefieldGame {
 
   private sunLight!: DirectionalLight;
   private hemiLight!: HemisphericLight;
-  private csm: CascadedShadowGenerator | null = null;
+  private csm: ShadowGenerator | null = null;
   private pipeline: DefaultRenderingPipeline | null = null;
   private instrumentation!: SceneInstrumentation;
   private elapsedSec = 0;
@@ -340,16 +340,18 @@ export class BattlefieldGame {
   }
 
   private setupCascadedShadowsAndPostFX(): void {
-    this.csm = new CascadedShadowGenerator(2048, this.sunLight);
-    this.csm.numCascades = 2;
-    this.csm.stabilizeCascades = true;
-    this.csm.lambda = 0.76;
-    this.csm.shadowMaxZ = 185;
-    this.csm.cascadeBlendPercentage = 0.14;
-    this.csm.bias = 0.0007;
+    this.sunLight.shadowFrustumSize = 190;
+    this.sunLight.shadowMinZ = 10;
+    this.sunLight.shadowMaxZ = 340;
+    this.sunLight.autoCalcShadowZBounds = false;
+    this.sunLight.autoUpdateExtends = false;
+
+    this.csm = new ShadowGenerator(2048, this.sunLight);
+    this.csm.usePercentageCloserFiltering = true;
+    this.csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
+    this.csm.bias = 0.0006;
     this.csm.normalBias = 0.018;
-    this.csm.darkness = 0.26;
-    this.csm.filteringQuality = CascadedShadowGenerator.QUALITY_MEDIUM;
+    this.csm.darkness = 0.28;
 
     for (const m of this.world.shadowCasters) {
       this.csm.addShadowCaster(m, false);
@@ -483,7 +485,7 @@ export class BattlefieldGame {
         this.pipeline.sharpenEnabled = false;
         this.pipeline.samples = 1;
       }
-      if (this.csm) this.csm.filteringQuality = CascadedShadowGenerator.QUALITY_LOW;
+      if (this.csm) this.csm.filteringQuality = ShadowGenerator.QUALITY_LOW;
     } else if (q === 'medium') {
       this.engine.setHardwareScalingLevel(1.0);
       if (this.pipeline) {
@@ -491,7 +493,7 @@ export class BattlefieldGame {
         this.pipeline.sharpenEnabled = false;
         this.pipeline.samples = 2;
       }
-      if (this.csm) this.csm.filteringQuality = CascadedShadowGenerator.QUALITY_MEDIUM;
+      if (this.csm) this.csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
     } else {
       this.engine.setHardwareScalingLevel(1 / Math.min(dpr, 1.5));
       if (this.pipeline) {
@@ -499,7 +501,7 @@ export class BattlefieldGame {
         this.pipeline.sharpenEnabled = true;
         this.pipeline.samples = 2;
       }
-      if (this.csm) this.csm.filteringQuality = CascadedShadowGenerator.QUALITY_MEDIUM;
+      if (this.csm) this.csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
     }
   }
 
@@ -746,6 +748,13 @@ export class BattlefieldGame {
         this.onPlayerShakeCb
       );
 
+      const isOverview = this.phase === 'MENU' || this.phase === 'DEPLOY';
+      const focusX = isOverview ? 4 : this.player.position.x;
+      const focusZ = isOverview ? -6 : this.player.position.z;
+      const snapX = Math.round(focusX * 0.25) * 4;
+      const snapZ = Math.round(focusZ * 0.25) * 4;
+      this.sunLight.position.set(snapX + 96, 60, snapZ + 135);
+
       this.vehicles.update(dt, allSoldiers, this.camera.position);
       this.ai.update(
         dt,
@@ -753,7 +762,9 @@ export class BattlefieldGame {
         this.player.position,
         this.player.alive && this.phase === 'PLAYING',
         'US',
-        this.camera.fov < 0.72
+        this.camera.fov < 0.72,
+        this.camera.position,
+        isOverview
       );
 
       if (this.phase === 'PLAYING') {

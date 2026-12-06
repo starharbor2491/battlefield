@@ -2246,7 +2246,11 @@ export class WorldBuilder {
     }
 
     // 4. Dense Fine-Bladed Windswept Coastal Meadow Grass clustered across all 7 islands (6,400 tufts, 1 draw call!)
-    for (let i = 0; i < 26000; i++) {
+    const usPadX = HQ_SPAWNS.US.x - 18;
+    const usPadZ = HQ_SPAWNS.US.z + 16;
+    const ruPadX = HQ_SPAWNS.RU.x + 18;
+    const ruPadZ = HQ_SPAWNS.RU.z - 16;
+    for (let i = 0; i < 28000; i++) {
       const pt = sampleIslandPoint(0.86);
       const x = pt.x;
       const z = pt.z;
@@ -2254,6 +2258,8 @@ export class WorldBuilder {
       if (swath < -0.25 && rand() < 0.70) continue;
       if (this.terrain.getRoadMask(x, z) > 0.17) continue;
       if (isInsideAirfieldApron(x, z)) continue;
+      if (isNearBridge(x, z, 8.5)) continue;
+      if (Math.hypot(x - usPadX, z - usPadZ) < 11.2 || Math.hypot(x - ruPadX, z - ruPadZ) < 11.2) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
       if (y < 2.2 || y > 17.5) continue;
       const isCoastal = y < 4.0;

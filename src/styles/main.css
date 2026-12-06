@@ -997,12 +997,14 @@ html, body {
 }
 
 .heli-avionics {
-  display: flex;
+  display: grid;
+  grid-template-columns: 136px 248px 136px;
   align-items: center;
-  gap: 72px;
+  column-gap: 64px;
 }
 
 .heli-left-tape {
+  justify-self: end;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1070,7 +1072,8 @@ html, body {
 }
 
 .heli-right-tape {
-  min-width: 90px;
+  justify-self: start;
+  min-width: 96px;
   padding: 10px 12px;
   background: rgba(4, 12, 10, 0.46);
   border-left: 2px solid rgba(74, 222, 128, 0.82);
@@ -2694,6 +2697,13 @@ html, body {
 }
 .leg-tank, .leg-jeep, .leg-heli, .leg-jet, .leg-us { color: var(--us-blue); }
 .leg-naval { color: #22d3ee; }
+.leg-svg {
+  width: 11px;
+  height: 11px;
+  fill: currentColor;
+  vertical-align: -1.5px;
+  display: inline-block;
+}
 .leg-ru { color: var(--ru-red); }
 
 .deploy-veh-bar {

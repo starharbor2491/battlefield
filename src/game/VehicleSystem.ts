@@ -30,6 +30,7 @@ import {
   wrapAnglePi,
 } from './Config';
 import { CircleResolveResult, DestructionSystem, SATResult } from './DestructionSystem';
+import { NavalMeshBuilder } from './NavalMeshBuilder';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 import { HitTargetSoldier, HitTargetVehicle, WeaponBallistics } from './WeaponBallistics';
@@ -139,6 +140,7 @@ export class VehicleSystem {
   private afterburnerMat: StandardMaterial;
   private afterburnerCoreMat: StandardMaterial;
   private navalWakeMat: StandardMaterial;
+  private navalBuilder: NavalMeshBuilder;
   private wreckCharMat: PBRMaterial;
   private thermalActive = false;
   private waveClock = 0;
@@ -175,6 +177,7 @@ export class VehicleSystem {
     this.afterburnerCoreMat = this.createAfterburnerMaterial(true);
 
     this.navalWakeMat = this.createNavalWakeMaterial();
+    this.navalBuilder = new NavalMeshBuilder(this.scene, this.assets);
 
     this.wreckCharMat = new PBRMaterial('veh_wreck_char_pbr', this.scene);
     this.wreckCharMat.albedoColor = new Color3(0.055, 0.052, 0.048);
@@ -376,7 +379,17 @@ export class VehicleSystem {
     this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', OBJECTIVES[0].x + 22, OBJECTIVES[0].z - 16, Math.PI * 0.35);
     this.createVehicle('us_jeep_1', 'M1151 HUMVEE', 'jeep', 'US', HQ_SPAWNS.US.x + 4, HQ_SPAWNS.US.z + 18, Math.PI * 0.25);
     this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', HQ_SPAWNS.US.x - 18, HQ_SPAWNS.US.z + 16, Math.PI * 0.25);
-    this.createVehicle('us_jet_1', 'F-15E STRIKE EAGLE', 'jet', 'US', OBJECTIVES[3].x + 14, OBJECTIVES[3].z - 26, 0.28);
+    // Exact Airfield D runway centerline (center = (obj.x+12, obj.z-4), rotY = 0.28, -24m toward takeoff threshold!)
+    const rwRot = 0.28;
+    this.createVehicle(
+      'us_jet_1',
+      'F-16C FIGHTING FALCON',
+      'jet',
+      'US',
+      OBJECTIVES[3].x + 12 + Math.sin(rwRot) * -24,
+      OBJECTIVES[3].z - 4 + Math.cos(rwRot) * -24,
+      rwRot
+    );
     // US Naval Strike Group staged directly off US Naval Base Pier in deep harbor water!
     this.createNavalVehicle('us_boat_1', 'RCB-90 PATROL BOAT', 'patrol_boat', 'US', NAVAL_BERTHS.US.patrolBoat.x, NAVAL_BERTHS.US.patrolBoat.z, NAVAL_BERTHS.US.patrolBoat.yaw);
     this.createNavalVehicle('us_ship_1', 'ARLEIGH BURKE DDG', 'warship', 'US', NAVAL_BERTHS.US.warship.x, NAVAL_BERTHS.US.warship.z, NAVAL_BERTHS.US.warship.yaw);
@@ -1066,10 +1079,12 @@ export class VehicleSystem {
       rotorDisc.parent = root;
       allVehMeshes.push(rotorDisc);
     } else if (modelKey === 'jet_f15') {
-      // Filter interior cockpit instrument submeshes & bake F-15E / Su-35S cleanly with ZERO distance airframe culling!
+      // Filter interior cockpit instrument submeshes (and USAF single tail.0 on RU Su-35S so twin Flanker tails stand out!)
       const cleanJetMeshes = inst.meshes.filter((m) => {
         const mn = (m.material?.name ?? m.name).toLowerCase();
-        return !(mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34'));
+        if (mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34')) return false;
+        if (homeTeam === 'RU' && mn.includes('tail.0')) return false;
+        return true;
       });
       this.bakeAndPartitionMeshes(
         root,
@@ -1085,14 +1100,44 @@ export class VehicleSystem {
       );
       modelWrap.dispose(false, false);
 
-      // Subtle slate-flanker livery tint on RU Su-35S so US vs RU fighter jets read unmistakably at a glance!
+      // Authentic Russian Air Force Flanker sky-blue/slate livery + twin canted vertical stabilizers + canards on RU Su-35S!
       if (homeTeam === 'RU') {
         for (const m of allVehMeshes) {
           if (m.material instanceof PBRMaterial && !(m.material.name ?? '').toLowerCase().includes('glass')) {
             const c = m.material.albedoColor;
-            m.material.albedoColor = new Color3(c.r * 0.72, c.g * 0.80, c.b * 0.94);
+            m.material.albedoColor = new Color3(c.r * 0.64, c.g * 0.78, c.b * 0.96);
           }
         }
+        const flankerMat = new PBRMaterial(`veh_su35_fins_${id}`, this.scene);
+        flankerMat.albedoTexture = this.assets.textures.steelDiff;
+        flankerMat.bumpTexture = this.assets.textures.armorNor;
+        flankerMat.bumpTexture.level = 0.42;
+        flankerMat.albedoColor = new Color3(0.46, 0.58, 0.72);
+        flankerMat.metallic = 0.28;
+        flankerMat.roughness = 0.48;
+        flankerMat.backFaceCulling = false;
+        thermalMatSet.add(flankerMat);
+
+        const finParts: Mesh[] = [];
+        for (const side of [-1, 1]) {
+          // Twin swept canted Su-35S vertical tail stabilizers
+          const vFin = MeshBuilder.CreateBox(`${id}_ru_vfin_${side}`, { width: 0.14, height: 2.65, depth: 2.15 }, this.scene);
+          vFin.position.set(side * 1.18, 4.35, -5.65);
+          vFin.rotation.set(-0.34, 0, -side * 0.18);
+          finParts.push(vFin);
+          // Forward close-coupled Flanker maneuvering canards
+          const canard = MeshBuilder.CreateBox(`${id}_ru_canard_${side}`, { width: 1.55, height: 0.10, depth: 0.95 }, this.scene);
+          canard.position.set(side * 1.38, 3.25, 2.35);
+          canard.rotation.set(0.06, side * 0.36, 0);
+          finParts.push(canard);
+        }
+        const mergedFins = Mesh.MergeMeshes(finParts, true, true, undefined, false, false)!;
+        mergedFins.name = `${id}_su35_aero_merged`;
+        mergedFins.material = flankerMat;
+        mergedFins.parent = root;
+        mergedFins.receiveShadows = true;
+        savedMaterials.set(mergedFins, flankerMat);
+        allVehMeshes.push(mergedFins);
       }
 
       // Dual-layered glowing afterburner plume anchored DEAD-CENTER inside the exact measured circular exhaust nozzle lip!
@@ -1266,307 +1311,15 @@ export class VehicleSystem {
     const minDraft = type === 'patrol_boat' ? 2.5 : 6.0;
     const clearSpot = this.findClearNavalSpawnSpot(x, z, minDraft, hullExt.h, hullExt.hw, hullExt.hl, yaw);
 
-    const savedMaterials = new Map<AbstractMesh, Material | null>();
-    const thermalMatSet = new Set<PBRMaterial>();
-    const allVehMeshes: AbstractMesh[] = [];
+    const built = this.navalBuilder.buildNavalVessel(id, type, homeTeam, root, this.navalWakeMat);
+    const savedMaterials = built.savedMaterials;
+    const thermalMatSet = built.thermalMaterials;
+    const allVehMeshes = built.allMeshes;
     const detailMeshes: AbstractMesh[] = [];
-
-    // Grounded military naval PBR materials (calibrated for steelDiff ~0.36 base luminance -> sunlit Naval Haze Gray!)
-    const hullMat = new PBRMaterial(`naval_hull_${id}`, this.scene);
-    hullMat.albedoTexture = this.assets.textures.steelDiff;
-    hullMat.bumpTexture = this.assets.textures.armorNor;
-    hullMat.bumpTexture.level = 0.62;
-    hullMat.metallic = type === 'submarine' ? 0.28 : 0.24;
-    hullMat.roughness = type === 'submarine' ? 0.56 : 0.48;
-    hullMat.environmentIntensity = 1.05;
-    hullMat.backFaceCulling = false;
-    if (type === 'submarine') {
-      hullMat.albedoColor = homeTeam === 'US' ? new Color3(0.36, 0.40, 0.45) : new Color3(0.40, 0.38, 0.39);
-    } else {
-      hullMat.albedoColor = homeTeam === 'US' ? new Color3(0.88, 0.93, 0.98) : new Color3(0.74, 0.82, 0.90);
-    }
-    thermalMatSet.add(hullMat);
-
-    const accentMat = new PBRMaterial(`naval_accent_${id}`, this.scene);
-    accentMat.albedoTexture = this.assets.textures.steelDiff;
-    accentMat.bumpTexture = this.assets.textures.steelNor;
-    accentMat.bumpTexture.level = 0.52;
-    accentMat.metallic = 0.26;
-    accentMat.roughness = 0.54;
-    accentMat.environmentIntensity = 0.95;
-    accentMat.backFaceCulling = false;
-    accentMat.albedoColor =
-      type === 'submarine'
-        ? homeTeam === 'US'
-          ? new Color3(0.56, 0.62, 0.68)
-          : new Color3(0.84, 0.34, 0.26)
-        : homeTeam === 'US'
-        ? new Color3(0.46, 0.52, 0.58)
-        : new Color3(0.88, 0.36, 0.28);
-    thermalMatSet.add(accentMat);
-
-    const glassMat = new PBRMaterial(`naval_glass_${id}`, this.scene);
-    glassMat.albedoColor = new Color3(0.14, 0.30, 0.42);
-    glassMat.emissiveColor = new Color3(0.06, 0.14, 0.18);
-    glassMat.metallic = 0.85;
-    glassMat.roughness = 0.10;
-    glassMat.environmentIntensity = 1.35;
-    glassMat.backFaceCulling = false;
-    thermalMatSet.add(glassMat);
-
-    const hullParts: Mesh[] = [];
-    const accentParts: Mesh[] = [];
-    const glassParts: Mesh[] = [];
-    let turretNode: TransformNode | null = null;
-    let radarNode: TransformNode | null = null;
-    let periscopeNode: TransformNode | null = null;
-    let wakeMesh: Mesh | null = null;
-
-    if (type === 'patrol_boat') {
-      // === FAST ATTACK PATROL BOAT (12.6m long, 3.6m beam): V-Planing Hull + Armored Wheelhouse + Bow 25mm Turret ===
-      const mainHull = MeshBuilder.CreateBox(`${id}_mhull`, { width: 3.3, height: 1.35, depth: 8.8 }, this.scene);
-      mainHull.position.set(0, 0.42, -0.9);
-      hullParts.push(mainHull);
-
-      // Sharp tapered V-bow wave-piercer (+Z forward)
-      const bow = MeshBuilder.CreateCylinder(`${id}_bow`, { diameterTop: 0.32, diameterBottom: 3.35, height: 4.1, tessellation: 4 }, this.scene);
-      bow.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.25);
-      bow.scaling.set(0.82, 1.0, 0.46);
-      bow.position.set(0, 0.48, 5.1);
-      hullParts.push(bow);
-
-      // Dark waterline rubbing strake bumper & transom waterjet guard
-      const strake = MeshBuilder.CreateBox(`${id}_strake`, { width: 3.55, height: 0.28, depth: 9.2 }, this.scene);
-      strake.position.set(0, 0.18, -0.8);
-      accentParts.push(strake);
-
-      // Sloped stealth wheelhouse cabin
-      const cabin = MeshBuilder.CreateBox(`${id}_cabin`, { width: 2.55, height: 1.45, depth: 4.4 }, this.scene);
-      cabin.position.set(0, 1.72, -0.2);
-      hullParts.push(cabin);
-
-      // Tinted armored wrap-around bridge windshield
-      const windshield = MeshBuilder.CreateBox(`${id}_wind`, { width: 2.38, height: 0.62, depth: 0.45 }, this.scene);
-      windshield.position.set(0, 2.02, 1.98);
-      windshield.rotation.x = -0.32;
-      glassParts.push(windshield);
-
-      // Aft radar arch + radome + twin outboard waterjet shrouds
-      const arch = MeshBuilder.CreateBox(`${id}_arch`, { width: 2.5, height: 0.22, depth: 0.35 }, this.scene);
-      arch.position.set(0, 3.05, -1.9);
-      accentParts.push(arch);
-      const radome = MeshBuilder.CreateCylinder(`${id}_radome`, { diameter: 0.72, height: 0.36, tessellation: 12 }, this.scene);
-      radome.position.set(0, 3.28, -1.9);
-      hullParts.push(radome);
-      for (const sx of [-0.95, 0.95]) {
-        const post = MeshBuilder.CreateBox(`${id}_apost_${sx}`, { width: 0.18, height: 1.0, depth: 0.24 }, this.scene);
-        post.position.set(sx, 2.60, -1.9);
-        accentParts.push(post);
-        const jetNoz = MeshBuilder.CreateCylinder(`${id}_wjet_${sx}`, { diameter: 0.44, height: 0.85, tessellation: 10 }, this.scene);
-        jetNoz.rotation.x = Math.PI * 0.5;
-        jetNoz.position.set(sx, 0.14, -5.55);
-        accentParts.push(jetNoz);
-      }
-
-      // Rotating Bow 25mm Mk-38 Autocannon Turret!
-      turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
-      turretNode.position.set(0, 1.18, 3.15);
-      turretNode.parent = root;
-      const tBase = MeshBuilder.CreateCylinder(`${id}_tbase`, { diameterTop: 0.92, diameterBottom: 1.15, height: 0.62, tessellation: 10 }, this.scene);
-      tBase.position.set(0, 0.31, 0);
-      const tGun = MeshBuilder.CreateCylinder(`${id}_tgun`, { diameterTop: 0.11, diameterBottom: 0.16, height: 2.35, tessellation: 8 }, this.scene);
-      tGun.rotation.x = Math.PI * 0.5;
-      tGun.position.set(0, 0.42, 1.25);
-      const tMerged = Mesh.MergeMeshes([tBase, tGun], true, true, undefined, false, false)!;
-      tMerged.name = `${id}_turret_merged`;
-      tMerged.material = accentMat;
-      tMerged.parent = turretNode;
-      tMerged.receiveShadows = true;
-      savedMaterials.set(tMerged, accentMat);
-      allVehMeshes.push(tMerged);
-
-      // Animated frothy white V-wake behind stern
-      wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 5.4, height: 14.0 }, this.scene);
-      wakeMesh.position.set(0, 0.14, -11.5);
-      wakeMesh.material = this.navalWakeMat;
-      wakeMesh.parent = root;
-      wakeMesh.isPickable = false;
-      allVehMeshes.push(wakeMesh);
-    } else if (type === 'warship') {
-      // === GUIDED-MISSILE DESTROYER / CORVETTE (30.0m long, 6.4m beam, 8.6m mast — sails under ALL +11.2m bridges!) ===
-      const mainHull = MeshBuilder.CreateBox(`${id}_dhull`, { width: 6.1, height: 3.1, depth: 21.0 }, this.scene);
-      mainHull.position.set(0, 0.95, -2.0);
-      hullParts.push(mainHull);
-
-      // Sharp flared destroyer clipper bow (+Z forward)
-      const bow = MeshBuilder.CreateCylinder(`${id}_dbow`, { diameterTop: 0.35, diameterBottom: 6.2, height: 9.6, tessellation: 4 }, this.scene);
-      bow.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.25);
-      bow.scaling.set(0.76, 1.0, 0.54);
-      bow.position.set(0, 1.15, 11.4);
-      hullParts.push(bow);
-
-      // Red-oxide / dark anti-fouling boot-top waterline band + rear helipad deck marking
-      const bootBand = MeshBuilder.CreateBox(`${id}_boot`, { width: 6.28, height: 0.85, depth: 22.0 }, this.scene);
-      bootBand.position.set(0, 0.02, -1.8);
-      accentParts.push(bootBand);
-
-      const helipad = MeshBuilder.CreateBox(`${id}_hpad`, { width: 5.2, height: 0.14, depth: 6.4 }, this.scene);
-      helipad.position.set(0, 2.55, -9.2);
-      accentParts.push(helipad);
-
-      // Multi-tier Aegis / stealth tumblehome deckhouse superstructure + octagonal phased-array radar panels
-      const lowerDeckhouse = MeshBuilder.CreateBox(`${id}_deckh1`, { width: 4.8, height: 2.35, depth: 11.2 }, this.scene);
-      lowerDeckhouse.position.set(0, 3.55, -0.4);
-      hullParts.push(lowerDeckhouse);
-
-      const bridgeTower = MeshBuilder.CreateBox(`${id}_bridge`, { width: 4.1, height: 1.95, depth: 5.4 }, this.scene);
-      bridgeTower.position.set(0, 5.45, 1.2);
-      hullParts.push(bridgeTower);
-
-      const bridgeWin = MeshBuilder.CreateBox(`${id}_bwin`, { width: 3.85, height: 0.65, depth: 1.4 }, this.scene);
-      bridgeWin.position.set(0, 5.75, 3.65);
-      glassParts.push(bridgeWin);
-
-      // Stealth funnel stack & aft helicopter hangar block
-      const stack = MeshBuilder.CreateBox(`${id}_stack`, { width: 2.6, height: 1.95, depth: 3.2 }, this.scene);
-      stack.position.set(0, 5.4, -3.6);
-      accentParts.push(stack);
-
-      // Forward Mk-41 VLS missile deck cells + Phalanx / AK-630 CIWS dome
-      const vlsDeck = MeshBuilder.CreateBox(`${id}_vls`, { width: 3.2, height: 0.34, depth: 3.6 }, this.scene);
-      vlsDeck.position.set(0, 2.65, 6.2);
-      accentParts.push(vlsDeck);
-      const ciws = MeshBuilder.CreateCylinder(`${id}_ciws`, { diameter: 0.92, height: 1.35, tessellation: 10 }, this.scene);
-      ciws.position.set(0, 4.95, 4.85);
-      hullParts.push(ciws);
-
-      // Spinning naval radar mast atop bridge (total height = 8.4m -> sails cleanly under +11.2m bridges!)
-      radarNode = new TransformNode(`${id}_radar_mast`, this.scene);
-      radarNode.position.set(0, 6.65, 0.8);
-      radarNode.parent = root;
-      const mastPole = MeshBuilder.CreateCylinder(`${id}_mpole`, { diameterTop: 0.22, diameterBottom: 0.55, height: 1.75, tessellation: 8 }, this.scene);
-      mastPole.position.set(0, 0.82, 0);
-      const radarBar = MeshBuilder.CreateBox(`${id}_rbar`, { width: 3.1, height: 0.34, depth: 0.36 }, this.scene);
-      radarBar.position.set(0, 1.62, 0);
-      const rMerged = Mesh.MergeMeshes([mastPole, radarBar], true, true, undefined, false, false)!;
-      rMerged.name = `${id}_radar_merged`;
-      rMerged.material = accentMat;
-      rMerged.parent = radarNode;
-      savedMaterials.set(rMerged, accentMat);
-      allVehMeshes.push(rMerged);
-
-      // 360° Rotating Bow 127mm Mk-45 / 100mm A-190 Stealth Naval Deck Gun Turret!
-      turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
-      turretNode.position.set(0, 2.55, 9.4);
-      turretNode.parent = root;
-      const gHouse = MeshBuilder.CreateBox(`${id}_ghouse`, { width: 2.1, height: 1.45, depth: 2.65 }, this.scene);
-      gHouse.position.set(0, 0.72, 0);
-      const gBarrel = MeshBuilder.CreateCylinder(`${id}_gbarrel`, { diameterTop: 0.20, diameterBottom: 0.28, height: 5.2, tessellation: 10 }, this.scene);
-      gBarrel.rotation.x = Math.PI * 0.5 - 0.08;
-      gBarrel.position.set(0, 0.92, 3.2);
-      const gMerged = Mesh.MergeMeshes([gHouse, gBarrel], true, true, undefined, false, false)!;
-      gMerged.name = `${id}_gun_merged`;
-      gMerged.material = hullMat;
-      gMerged.parent = turretNode;
-      gMerged.receiveShadows = true;
-      savedMaterials.set(gMerged, hullMat);
-      allVehMeshes.push(gMerged);
-
-      // Wide churning destroyer wake behind stern
-      wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 10.5, height: 24.0 }, this.scene);
-      wakeMesh.position.set(0, 0.14, -22.5);
-      wakeMesh.material = this.navalWakeMat;
-      wakeMesh.parent = root;
-      wakeMesh.isPickable = false;
-      allVehMeshes.push(wakeMesh);
-    } else {
-      // === NUCLEAR ATTACK SUBMARINE (26.0m long, 4.2m beam): Anechoic Teardrop Hull + Sail + Diving Planes + Periscope ===
-      const pressureHull = MeshBuilder.CreateCylinder(`${id}_shull`, { diameter: 3.9, height: 18.0, tessellation: 18 }, this.scene);
-      pressureHull.rotation.x = Math.PI * 0.5;
-      pressureHull.position.set(0, -0.35, -0.5);
-      hullParts.push(pressureHull);
-
-      // Rounded hydro-acoustic sonar dome bow (+Z forward)
-      const bowDome = MeshBuilder.CreateSphere(`${id}_sbow`, { diameterX: 3.9, diameterY: 3.85, diameterZ: 7.4, segments: 14 }, this.scene);
-      bowDome.position.set(0, -0.35, 8.6);
-      hullParts.push(bowDome);
-
-      // Tapered hydrodynamic stern cone + shrouded pump-jet propulsor (-Z aft)
-      const sternCone = MeshBuilder.CreateCylinder(`${id}_sstern`, { diameterTop: 3.85, diameterBottom: 0.72, height: 7.2, tessellation: 16 }, this.scene);
-      sternCone.rotation.x = Math.PI * 0.5;
-      sternCone.position.set(0, -0.35, -12.6);
-      hullParts.push(sternCone);
-
-      const propShroud = MeshBuilder.CreateTorus(`${id}_pshroud`, { diameter: 1.55, thickness: 0.24, tessellation: 14 }, this.scene);
-      propShroud.position.set(0, -0.35, -15.6);
-      accentParts.push(propShroud);
-
-      // Cruciform stern diving planes & vertical rudder fins
-      const sternH = MeshBuilder.CreateBox(`${id}_stfin_h`, { width: 4.5, height: 0.22, depth: 1.8 }, this.scene);
-      sternH.position.set(0, -0.35, -13.6);
-      accentParts.push(sternH);
-      const sternV = MeshBuilder.CreateBox(`${id}_stfin_v`, { width: 0.24, height: 4.2, depth: 2.1 }, this.scene);
-      sternV.position.set(0, -0.15, -13.6);
-      accentParts.push(sternV);
-
-      // Sleek forward Conning Tower / Sail + Fairwater Diving Planes + Flat Casing Deck!
-      const deckCasing = MeshBuilder.CreateBox(`${id}_casing`, { width: 2.35, height: 0.55, depth: 17.6 }, this.scene);
-      deckCasing.position.set(0, 1.48, -0.6);
-      hullParts.push(deckCasing);
-
-      const sail = MeshBuilder.CreateBox(`${id}_sail`, { width: 1.65, height: 3.25, depth: 5.4 }, this.scene);
-      sail.position.set(0, 3.05, 3.2);
-      hullParts.push(sail);
-
-      const sailPlanes = MeshBuilder.CreateBox(`${id}_splanes`, { width: 5.0, height: 0.18, depth: 1.35 }, this.scene);
-      sailPlanes.position.set(0, 3.45, 3.7);
-      accentParts.push(sailPlanes);
-
-      const sailStripe = MeshBuilder.CreateBox(`${id}_sstripe`, { width: 1.72, height: 0.36, depth: 5.48 }, this.scene);
-      sailStripe.position.set(0, 4.35, 3.2);
-      accentParts.push(sailStripe);
-
-      // Retractable Photonic Periscope & Communications Mast atop Conning Tower!
-      periscopeNode = new TransformNode(`${id}_periscope`, this.scene);
-      periscopeNode.position.set(0, 4.65, 4.2);
-      periscopeNode.parent = root;
-      const pTube = MeshBuilder.CreateCylinder(`${id}_ptube`, { diameter: 0.24, height: 2.4, tessellation: 10 }, this.scene);
-      pTube.position.set(0, 1.15, 0);
-      const pHead = MeshBuilder.CreateBox(`${id}_phead`, { width: 0.38, height: 0.34, depth: 0.62 }, this.scene);
-      pHead.position.set(0, 2.35, 0.16);
-      const pMerged = Mesh.MergeMeshes([pTube, pHead], true, true, undefined, false, false)!;
-      pMerged.name = `${id}_periscope_merged`;
-      pMerged.material = accentMat;
-      pMerged.parent = periscopeNode;
-      savedMaterials.set(pMerged, accentMat);
-      allVehMeshes.push(pMerged);
-
-      // Subtle surfaced submarine bow/stern wake (hidden automatically when submerged!)
-      wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 6.4, height: 18.0 }, this.scene);
-      wakeMesh.position.set(0, 0.12, -20.5);
-      wakeMesh.material = this.navalWakeMat;
-      wakeMesh.parent = root;
-      wakeMesh.isPickable = false;
-      allVehMeshes.push(wakeMesh);
-    }
-
-    // Merge hull / accent / glass into at most 3 draw calls!
-    const finishGroup = (parts: Mesh[], mName: string, mat: PBRMaterial, castShadow: boolean) => {
-      if (parts.length === 0) return;
-      const merged = parts.length === 1 ? parts[0] : Mesh.MergeMeshes(parts, true, true, undefined, false, false);
-      if (!merged) return;
-      merged.name = mName;
-      merged.material = mat;
-      merged.parent = root;
-      merged.receiveShadows = true;
-      merged.isPickable = true;
-      if (castShadow) this.shadowCasters.push(merged);
-      savedMaterials.set(merged, mat);
-      allVehMeshes.push(merged);
-    };
-    finishGroup(hullParts, `${id}_hull_merged`, hullMat, false);
-    finishGroup(accentParts, `${id}_accent_merged`, accentMat, false);
-    finishGroup(glassParts, `${id}_glass_merged`, glassMat, false);
+    const turretNode = built.turretNode;
+    const radarNode = built.radarNode;
+    const periscopeNode = built.periscopeNode;
+    const wakeMesh = built.wakeMesh;
 
     root.position.set(clearSpot.x, clearSpot.y, clearSpot.z);
     root.rotation.y = yaw;

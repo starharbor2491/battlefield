@@ -705,9 +705,12 @@ export class AISystem {
     playerPos: Vector3,
     playerAlive: boolean,
     playerTeam: Team,
-    isZoomed = false
+    isZoomed = false,
+    camPos?: Vector3,
+    isOverview = false
   ): void {
-    const botCullDist = isZoomed ? 275 : 145;
+    const cullOrigin = camPos ?? playerPos;
+    const botCullDist = isOverview ? 85 : isZoomed ? 235 : 112;
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {
@@ -727,16 +730,17 @@ export class AISystem {
         continue;
       }
 
-      // Dynamic zoom-aware culling: 145m hip-fire keeps drawCalls < 175, 275m when scoped/optic for island-to-island sniping!
+      // Dynamic camera-relative zoom-aware culling: keeps drawCalls & activeMeshes well below 180 everywhere!
       const distToPlayer = Vector3.Distance(bot.position, playerPos);
-      const showBot = !bot.vehicle && distToPlayer < botCullDist;
+      const distToCam = Vector3.Distance(bot.position, cullOrigin);
+      const showBot = !bot.vehicle && distToCam < botCullDist;
       if (bot.root.isEnabled() !== showBot) bot.root.setEnabled(showBot);
-      const showVisor = showBot && distToPlayer < 20;
+      const showVisor = showBot && distToCam < 18;
       if (bot.visorMesh && bot.visorMesh.isEnabled() !== showVisor) bot.visorMesh.setEnabled(showVisor);
-      const showGun = showBot && distToPlayer < 24;
+      const showGun = showBot && distToCam < 22;
       if (bot.gunMesh && bot.gunMesh.isEnabled() !== showGun) bot.gunMesh.setEnabled(showGun);
 
-      const shouldPauseAnim = distToPlayer > 85 || !showBot;
+      const shouldPauseAnim = distToCam > 75 || !showBot;
       if (shouldPauseAnim !== bot.animPaused) {
         bot.animPaused = shouldPauseAnim;
         if (shouldPauseAnim) {

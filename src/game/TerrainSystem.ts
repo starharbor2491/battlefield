@@ -768,37 +768,51 @@ export class TerrainSystem {
    * Renders in 1 single merged draw call with frozen matrix!
    */
   private createHorizonSkirt(): void {
-    const outerIslets: { x: number; z: number; rx: number; rz: number; h: number }[] = [
-      { x: -780, z: -620, rx: 220, rz: 160, h: 68 },
-      { x: -860, z: 120, rx: 190, rz: 240, h: 58 },
-      { x: -640, z: 760, rx: 250, rz: 170, h: 82 },
-      { x: 140, z: 860, rx: 260, rz: 180, h: 74 },
-      { x: 780, z: 680, rx: 230, rz: 190, h: 88 },
-      { x: 890, z: -80, rx: 200, rz: 240, h: 64 },
-      { x: 690, z: -760, rx: 240, rz: 180, h: 76 },
-      { x: -110, z: -850, rx: 270, rz: 170, h: 62 },
+    const outerIslets: { x: number; z: number; rx: number; rz: number; h: number; rot: number }[] = [
+      { x: -820, z: -640, rx: 320, rz: 175, h: 46, rot: 0.42 },
+      { x: -890, z: 140, rx: 280, rz: 210, h: 38, rot: -0.35 },
+      { x: -660, z: 790, rx: 340, rz: 185, h: 52, rot: 0.18 },
+      { x: 160, z: 890, rx: 350, rz: 190, h: 48, rot: -0.22 },
+      { x: 810, z: 710, rx: 310, rz: 195, h: 54, rot: 0.55 },
+      { x: 920, z: -90, rx: 290, rz: 220, h: 42, rot: -0.48 },
+      { x: 720, z: -790, rx: 330, rz: 185, h: 50, rot: 0.28 },
+      { x: -120, z: -880, rx: 360, rz: 180, h: 40, rot: -0.15 },
     ];
 
     const parts: Mesh[] = [];
-    const segU = 18;
-    const segV = 10;
+    const segU = 32;
+    const segV = 12;
     for (let k = 0; k < outerIslets.length; k++) {
       const isl = outerIslets[k];
+      const cosR = Math.cos(isl.rot);
+      const sinR = Math.sin(isl.rot);
       const pos: number[] = [];
       const uvs: number[] = [];
       const idx: number[] = [];
       for (let iv = 0; iv <= segV; iv++) {
-        const ringT = iv / segV; // 0 = peak center, 1 = submerged base
+        const ringT = iv / segV; // 0 = ridge core, 1 = submerged shelf
         for (let iu = 0; iu <= segU; iu++) {
           const ang = (iu / segU) * Math.PI * 2;
-          const ridge = 0.78 + 0.22 * Math.sin(ang * 3 + k * 1.7) + 0.14 * Math.cos(ang * 5 - k * 2.3);
-          const lx = Math.cos(ang) * isl.rx * ringT * ridge;
-          const lz = Math.sin(ang) * isl.rz * ringT * ridge;
-          const falloff = Math.pow(1 - ringT, 1.55);
-          const crag = (1 - Math.abs(Math.sin(ang * 4 + ringT * 5 + k))) * 14 * (1 - ringT);
-          const ly = -8 + (isl.h + crag) * falloff;
-          pos.push(isl.x + lx, ly, isl.z + lz);
-          uvs.push(lx * 0.015, lz * 0.015);
+          const coastWobble =
+            0.84 +
+            0.14 * Math.sin(ang * 2 + k * 1.4) +
+            0.10 * Math.cos(ang * 3 - k * 2.1) +
+            0.05 * Math.sin(ang * 5 + k * 0.9);
+          const localX = Math.cos(ang) * isl.rx * ringT * coastWobble;
+          const localZ = Math.sin(ang) * isl.rz * ringT * coastWobble;
+          // Smooth broad-shouldered cosine massif + dual asymmetric mountain ridges & central saddleback (zero sharp cones!)
+          const dome = Math.pow(Math.cos(ringT * Math.PI * 0.5), 1.35);
+          const nx = localX / isl.rx;
+          const nz = localZ / isl.rz;
+          const peakA = Math.exp(-((nx + 0.32) * (nx + 0.32) * 3.8 + (nz - 0.08) * (nz - 0.08) * 6.5));
+          const peakB = 0.78 * Math.exp(-((nx - 0.34) * (nx - 0.34) * 4.4 + (nz + 0.12) * (nz + 0.12) * 6.0));
+          const shoulder = 0.42 * dome;
+          const micro = (0.5 + 0.5 * Math.sin(nx * 9 + k * 2.3) * Math.cos(nz * 8 - k)) * 0.12 * dome;
+          const ly = -7.5 + isl.h * Math.min(1.05, shoulder + (peakA + peakB) * 0.68 + micro) * (1 - Math.pow(ringT, 4.0));
+          const wx = isl.x + localX * cosR - localZ * sinR;
+          const wz = isl.z + localX * sinR + localZ * cosR;
+          pos.push(wx, ly, wz);
+          uvs.push(localX * 0.014, localZ * 0.014);
         }
       }
       for (let iv = 0; iv < segV; iv++) {
