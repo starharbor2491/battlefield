@@ -74,7 +74,7 @@
     </div>
   </div>
 
-  <!-- Tank 1st-Person Gunner Optic Overlay -->
+  <!-- Tank 1st-Person Gunner Optic Overlay (Daylight & White-Hot FLIR) -->
   <div id="tank-optic" class="hidden">
     <div class="optic-frame">
       <span class="optic-corner tl"></span>
@@ -82,7 +82,7 @@
       <span class="optic-corner bl"></span>
       <span class="optic-corner br"></span>
       <div class="optic-top-bar">
-        <span>FCS-M1A2 // BALLISTIC OPTIC</span>
+        <span id="tank-optic-title">M1A2 ABRAMS // FCS</span>
         <span id="tank-optic-mode">DAYLIGHT TELEMETRY</span>
         <span id="tank-optic-range">RNG: ---M</span>
       </div>
@@ -97,12 +97,26 @@
       </div>
       <div class="optic-bottom-bar">
         <div class="optic-shell-status">
-          <span class="optic-label">120MM APFSDS-T</span>
+          <div class="optic-bar-head">
+            <span class="optic-label">120MM APFSDS-T</span>
+            <span id="tank-shell-ready">READY</span>
+          </div>
           <div class="optic-reload-track"><div id="tank-reload-fill"></div></div>
-          <span id="tank-shell-ready">READY</span>
+          <div class="optic-bar-head optic-coax-head">
+            <span class="optic-label">7.62 COAX LMG</span>
+            <span id="tank-optic-coax-status">COOL</span>
+          </div>
+          <div class="optic-heat-track"><div id="tank-optic-coax-fill"></div></div>
+        </div>
+        <div class="optic-drive-widget">
+          <div class="optic-drive-val-row">
+            <span id="tank-optic-speed">00</span>
+            <span class="optic-drive-unit">KM/H</span>
+          </div>
+          <span id="tank-optic-gear" class="gear-pill neut">NEUT</span>
         </div>
         <div class="optic-hull-widget">
-          <svg viewBox="0 0 80 80" width="60" height="60">
+          <svg viewBox="0 0 80 80" width="54" height="54">
             <g id="tank-hull-svg" transform="rotate(0 40 40)">
               <rect x="24" y="16" width="32" height="48" rx="3" fill="none" stroke="#4ade80" stroke-width="2" />
               <line x1="20" y1="22" x2="20" y2="58" stroke="#4ade80" stroke-width="3" />
@@ -118,42 +132,191 @@
         </div>
         <div class="optic-controls-hint">
           <span>[LMB] 120MM • [RMB] COAX</span>
-          <span>[C] 1P/3P • [T] FLIR • [X] IR SMOKE</span>
+          <span>[C] 3P • [T] FLIR • [X] SMOKE • [E] EXIT</span>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Attack Helicopter Pilot Avionics HUD -->
-  <div id="heli-hud" class="hidden">
-    <div class="heli-avionics">
-      <div class="heli-left-tape">
-        <div class="heli-tape-label">SPD</div>
-        <div class="heli-tape-val" id="heli-spd">00</div>
-        <div class="heli-tape-unit">M/S</div>
-      </div>
-      <div class="heli-center-reticle">
-        <div id="heli-horizon-bar"></div>
-        <div class="heli-pipper"></div>
-        <div class="heli-status-pills">
-          <span id="heli-hover-badge">HOVER: ON [H]</span>
-          <span id="heli-flare-badge">FLARES: RDY [X]</span>
-        </div>
-      </div>
-      <div class="heli-right-tape">
-        <div class="heli-tape-label">ALT</div>
-        <div class="heli-tape-val" id="heli-alt">00</div>
-        <div class="heli-tape-unit">M</div>
+  <!-- Tank 3rd-Person Commander Ballistic Reticle & Control Strip -->
+  <div id="tank-3p-hud" class="hidden">
+    <div class="tank-3p-reticle">
+      <svg class="tank-3p-reticle-svg" viewBox="0 0 140 140" width="140" height="140">
+        <!-- Outer Reload Progress Ring Track & Live Fill (r=28, C=175.93) -->
+        <circle cx="70" cy="70" r="28" fill="none" stroke="rgba(14, 24, 34, 0.72)" stroke-width="4.5" />
+        <circle cx="70" cy="70" r="28" fill="none" stroke="rgba(203, 218, 236, 0.22)" stroke-width="2.5" />
+        <circle id="tank-3p-reload-ring" cx="70" cy="70" r="28" fill="none" stroke="#4ade80" stroke-width="3"
+          stroke-dasharray="175.93" stroke-dashoffset="0" stroke-linecap="butt" transform="rotate(-90 70 70)" />
+        <!-- Military Ballistic Stadia Bars -->
+        <line x1="12" y1="70" x2="35" y2="70" stroke="rgba(240, 248, 255, 0.92)" stroke-width="2" />
+        <line x1="105" y1="70" x2="128" y2="70" stroke="rgba(240, 248, 255, 0.92)" stroke-width="2" />
+        <line x1="24" y1="66" x2="24" y2="74" stroke="rgba(240, 248, 255, 0.78)" stroke-width="1.5" />
+        <line x1="116" y1="66" x2="116" y2="74" stroke="rgba(240, 248, 255, 0.78)" stroke-width="1.5" />
+        <line x1="70" y1="22" x2="70" y2="36" stroke="rgba(240, 248, 255, 0.85)" stroke-width="1.8" />
+        <!-- Ballistic Drop Ticks -->
+        <line x1="63" y1="106" x2="77" y2="106" stroke="rgba(240, 248, 255, 0.85)" stroke-width="1.6" />
+        <line x1="65" y1="115" x2="75" y2="115" stroke="rgba(240, 248, 255, 0.65)" stroke-width="1.4" />
+        <line x1="67" y1="123" x2="73" y2="123" stroke="rgba(240, 248, 255, 0.50)" stroke-width="1.2" />
+        <!-- Central Ballistic Pipper -->
+        <line x1="62" y1="70" x2="67" y2="70" stroke="#fbbf24" stroke-width="1.8" />
+        <line x1="73" y1="70" x2="78" y2="70" stroke="#fbbf24" stroke-width="1.8" />
+        <line x1="70" y1="62" x2="70" y2="67" stroke="#fbbf24" stroke-width="1.8" />
+        <line x1="70" y1="73" x2="70" y2="78" stroke="#fbbf24" stroke-width="1.8" />
+        <circle cx="70" cy="70" r="2.2" fill="#4ade80" />
+      </svg>
+      <div class="tank-3p-reticle-readout">
+        <span id="tank-3p-reticle-status">120MM RDY</span>
+        <span id="tank-3p-reticle-coax" class="hidden">COAX OVERHEAT</span>
       </div>
     </div>
-    <div class="heli-weapons-bar">
-      <span>[LMB] 30MM</span>
-      <span>[RMB] HYDRA <strong id="heli-rockets">12/12</strong></span>
-      <span>[W/S] THRUST</span>
-      <span>[SPACE/SHIFT] ALT</span>
-      <span>[A/D] YAW</span>
-      <span>[C] CAM</span>
-      <span>[E] EXIT</span>
+    <div class="veh-ctrl-dock">
+      <div class="veh-ctrl-bar tank-bar">
+        <span><b>W/S</b> DRIVE</span>
+        <span><b>A/D</b> TURN</span>
+        <span><b>LMB</b> 120MM</span>
+        <span><b>RMB</b> COAX</span>
+        <span><b>C</b> 1P OPTIC</span>
+        <span><b>T</b> FLIR</span>
+        <span><b>X</b> IR SMOKE</span>
+        <span><b>E</b> EXIT</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tactical Scout Humvee / GAZ Tigr HUD (3P & 1P .50 Cal Gunner Sight) -->
+  <div id="jeep-hud" class="hidden">
+    <div class="jeep-1p-shield"></div>
+    <div id="jeep-1p-badge" class="hidden">1P .50 CAL GUNNER SIGHT</div>
+    <div class="jeep-reticle">
+      <svg class="jeep-reticle-svg" viewBox="0 0 130 100" width="130" height="100">
+        <!-- Tactical Bracketed Frame -->
+        <path d="M 32 32 L 22 32 L 22 68 L 32 68" fill="none" stroke="rgba(56, 189, 248, 0.88)" stroke-width="2" />
+        <path d="M 98 32 L 108 32 L 108 68 L 98 68" fill="none" stroke="rgba(56, 189, 248, 0.88)" stroke-width="2" />
+        <!-- Horizontal Wing Ticks -->
+        <line x1="30" y1="50" x2="46" y2="50" stroke="rgba(240, 248, 255, 0.90)" stroke-width="1.8" />
+        <line x1="84" y1="50" x2="100" y2="50" stroke="rgba(240, 248, 255, 0.90)" stroke-width="1.8" />
+        <!-- .50 Cal Ballistic Chevron & Center Pip -->
+        <polyline points="56,56 65,47 74,56" fill="none" stroke="#fbbf24" stroke-width="2.2" stroke-linejoin="miter" />
+        <circle cx="65" cy="50" r="1.8" fill="#ffffff" />
+        <!-- Lower Ballistic Drop Marks -->
+        <line x1="61" y1="64" x2="69" y2="64" stroke="rgba(240, 248, 255, 0.72)" stroke-width="1.4" />
+        <line x1="63" y1="72" x2="67" y2="72" stroke="rgba(240, 248, 255, 0.52)" stroke-width="1.2" />
+      </svg>
+      <div class="jeep-reticle-heat">
+        <div class="jeep-reticle-heat-track"><div id="jeep-reticle-heat-fill"></div></div>
+        <span id="jeep-reticle-heat-label">.50 CAL COOL</span>
+      </div>
+    </div>
+    <div class="veh-ctrl-dock">
+      <div class="veh-ctrl-bar jeep-bar">
+        <span><b>W/S</b> DRIVE</span>
+        <span><b>A/D</b> STEER</span>
+        <span><b>SHIFT</b> TURBO</span>
+        <span><b>LMB</b> .50 CAL HMG</span>
+        <span><b>C</b> 1P/3P</span>
+        <span><b>X</b> SMOKE</span>
+        <span><b>E</b> EXIT</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Attack Helicopter Pilot Avionics HUD (AH-64D Apache & Mi-28N Havoc) -->
+  <div id="heli-hud" class="hidden">
+    <div class="heli-1p-canopy"></div>
+    <div id="heli-airframe-tag">AH-64D APACHE // IHADSS</div>
+    <div id="heli-low-alt-warn" class="hidden">▲ LOW ALT // PULL UP ▲</div>
+    <div class="heli-avionics">
+      <div class="heli-left-tape">
+        <div class="heli-coll-col">
+          <div class="heli-coll-label">COLL</div>
+          <div class="heli-coll-track">
+            <div class="heli-coll-zero"></div>
+            <div id="heli-coll-fill"></div>
+          </div>
+          <div class="heli-coll-val" id="heli-coll-val">0%</div>
+        </div>
+        <div class="heli-spd-col">
+          <div class="heli-tape-label">SPD</div>
+          <div class="heli-tape-val" id="heli-spd">000</div>
+          <div class="heli-tape-unit">KM/H</div>
+        </div>
+      </div>
+
+      <div class="heli-center-reticle">
+        <div class="heli-horizon-clip">
+          <div id="heli-horizon-bar">
+            <div class="heli-pitch-row pitch-up">
+              <span class="hp-deg">+10</span>
+              <span class="hp-bar solid"></span>
+              <span class="hp-gap"></span>
+              <span class="hp-bar solid"></span>
+              <span class="hp-deg">+10</span>
+            </div>
+            <div class="heli-pitch-row pitch-zero">
+              <span class="hp-wing left"></span>
+              <span class="hp-gap wide"></span>
+              <span class="hp-wing right"></span>
+            </div>
+            <div class="heli-pitch-row pitch-down">
+              <span class="hp-deg">-10</span>
+              <span class="hp-bar dashed"></span>
+              <span class="hp-gap"></span>
+              <span class="hp-bar dashed"></span>
+              <span class="hp-deg">-10</span>
+            </div>
+          </div>
+        </div>
+        <div class="heli-pipper"></div>
+        <div class="heli-gunship-weapons">
+          <div class="heli-hydra-row">
+            <span class="heli-wpn-tag">HYDRA</span>
+            <div id="heli-rocket-rack">
+              <span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span>
+              <span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span>
+              <span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span>
+              <span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span>
+            </div>
+            <strong id="heli-rockets">12/12</strong>
+          </div>
+          <div class="heli-cannon-row">
+            <span class="heli-wpn-tag">30MM</span>
+            <div class="heli-heat-track"><div id="heli-cannon-heat-fill"></div></div>
+            <span id="heli-cannon-heat-status">RDY</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="heli-right-tape">
+        <div class="heli-tape-label">ALT AGL</div>
+        <div class="heli-tape-val" id="heli-alt">00</div>
+        <div class="heli-tape-unit">METERS</div>
+        <div class="heli-vsi-row">
+          <span class="heli-vsi-lbl">VSI</span>
+          <span id="heli-vsi">+0.0</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="heli-status-dock">
+      <div class="heli-status-pills">
+        <span id="heli-cam-badge">3P CHASE [C]</span>
+        <span id="heli-hover-badge">HOVER: ON [H]</span>
+        <span id="heli-flare-badge">FLARES: RDY [X]</span>
+      </div>
+    </div>
+    <div class="veh-ctrl-dock">
+      <div class="veh-ctrl-bar heli-bar">
+        <span><b>W/S</b> THRUST</span>
+        <span><b>A/D</b> STRAFE</span>
+        <span><b>SPACE/SHIFT</b> ALT</span>
+        <span><b>MOUSE</b> AIM/YAW</span>
+        <span><b>LMB</b> 30MM</span>
+        <span><b>RMB</b> HYDRA</span>
+        <span><b>C</b> CAM</span>
+        <span><b>H</b> HOVER</span>
+        <span><b>X</b> FLARES</span>
+        <span><b>E</b> BAIL</span>
+      </div>
     </div>
   </div>
 
@@ -227,6 +390,11 @@
       <div id="damage-indicator-ring"></div>
     </div>
 
+    <div id="aim-lock-banner" class="hidden">
+      <span class="alb-pulse"></span>
+      <span id="aim-lock-text">CLICK SCREEN TO LOCK MOUSE AIM &nbsp;•&nbsp; [V] TOGGLE ADS &nbsp;•&nbsp; [P] PAUSE</span>
+    </div>
+
     <div id="center-banner" class="hidden">
       <div class="cb-kicker" id="cb-kicker">OBJECTIVE SECURED</div>
       <div class="cb-title" id="cb-title">CHARLIE — ARMORED DEPOT</div>
@@ -251,32 +419,115 @@
       </div>
       <div class="quick-controls-strip">
         <span><b>Q</b> SPOT</span>
-        <span><b>E</b> VEHICLE</span>
+        <span><b>V</b> ADS</span>
+        <span><b>E</b> VEH</span>
         <span><b>G</b> FRAG</span>
         <span><b>TAB</b> SCORE</span>
-        <span><b>ESC</b> PAUSE</span>
+        <span><b>P</b> PAUSE</span>
       </div>
     </div>
 
-    <!-- Bottom Right: Vitals, Ammo & Loadout Slots -->
+    <!-- Bottom Right: Vehicle Telemetry Strips, Vitals, Ammo & Loadout Slots -->
     <div class="hud-bottom-right">
+      <!-- Dedicated Tank 3P Commander Telemetry Strip -->
       <div id="tank-3p-compass" class="hidden">
-        <svg viewBox="0 0 80 80" width="44" height="44">
-          <g transform="rotate(0 40 40)">
-            <rect x="25" y="18" width="30" height="44" rx="3" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="2" />
-            <line x1="21" y1="22" x2="21" y2="58" stroke="#38bdf8" stroke-width="2.5" />
-            <line x1="59" y1="22" x2="59" y2="58" stroke="#38bdf8" stroke-width="2.5" />
-            <polygon points="40,10 35,18 45,18" fill="#38bdf8" />
-          </g>
-          <g id="tank-3p-turret-svg" transform="rotate(0 40 40)">
-            <rect x="32" y="29" width="16" height="20" rx="2" fill="rgba(251,191,36,0.22)" stroke="#fbbf24" stroke-width="2" />
-            <line x1="40" y1="29" x2="40" y2="6" stroke="#fbbf24" stroke-width="2.5" />
-          </g>
-        </svg>
-        <div class="t3p-meta">
-          <span class="t3p-title">HULL / TURRET</span>
-          <span id="tank-3p-deg">00° OFFSET</span>
-          <span class="t3p-hint">[C] 1P OPTIC • [T] FLIR</span>
+        <div class="t3p-top-row">
+          <div class="t3p-azimuth">
+            <svg viewBox="0 0 80 80" width="48" height="48">
+              <g transform="rotate(0 40 40)">
+                <rect x="25" y="18" width="30" height="44" rx="3" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="2" />
+                <line x1="21" y1="22" x2="21" y2="58" stroke="#38bdf8" stroke-width="2.5" />
+                <line x1="59" y1="22" x2="59" y2="58" stroke="#38bdf8" stroke-width="2.5" />
+                <polygon points="40,10 35,18 45,18" fill="#38bdf8" />
+              </g>
+              <g id="tank-3p-turret-svg" transform="rotate(0 40 40)">
+                <rect x="32" y="29" width="16" height="20" rx="2" fill="rgba(251,191,36,0.22)" stroke="#fbbf24" stroke-width="2" />
+                <line x1="40" y1="29" x2="40" y2="6" stroke="#fbbf24" stroke-width="2.5" />
+              </g>
+            </svg>
+            <div class="t3p-az-meta">
+              <span class="t3p-title">TURRET AZ</span>
+              <span id="tank-3p-deg">00°</span>
+            </div>
+          </div>
+          <div class="t3p-drive-block">
+            <div class="t3p-spd-row">
+              <span id="tank-3p-speed">00</span>
+              <span class="t3p-unit">KM/H</span>
+            </div>
+            <div class="t3p-gear-row">
+              <span id="tank-3p-gear" class="gear-pill neut">NEUT</span>
+              <span id="tank-3p-water" class="water-pill hidden">WATER</span>
+            </div>
+          </div>
+        </div>
+        <div class="t3p-bars">
+          <div class="t3p-bar-item">
+            <div class="t3p-bar-head">
+              <span>120MM APFSDS-T</span>
+              <span id="tank-3p-shell-status" class="t3p-val ready">READY</span>
+            </div>
+            <div class="t3p-track"><div id="tank-3p-reload-fill"></div></div>
+          </div>
+          <div class="t3p-bar-item">
+            <div class="t3p-bar-head">
+              <span>7.62 COAX</span>
+              <span id="tank-3p-coax-status" class="t3p-val">COOL</span>
+            </div>
+            <div class="t3p-track"><div id="tank-3p-coax-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Dedicated Tactical Scout Humvee / GAZ Tigr Dash Cluster -->
+      <div id="jeep-dash" class="hidden">
+        <div class="jd-top-row">
+          <div class="jd-azimuth">
+            <svg viewBox="0 0 80 80" width="46" height="46">
+              <!-- Armored Scout Chassis + 4 Wheels -->
+              <rect x="25" y="16" width="30" height="48" rx="5" fill="rgba(56,189,248,0.12)" stroke="#38bdf8" stroke-width="2" />
+              <rect x="20" y="20" width="5" height="12" rx="1" fill="#38bdf8" />
+              <rect x="55" y="20" width="5" height="12" rx="1" fill="#38bdf8" />
+              <rect x="20" y="48" width="5" height="12" rx="1" fill="#38bdf8" />
+              <rect x="55" y="48" width="5" height="12" rx="1" fill="#38bdf8" />
+              <polygon points="40,8 35,15 45,15" fill="#38bdf8" />
+              <!-- Roof .50 Cal Turret Ring & Barrel -->
+              <g id="jeep-turret-svg" transform="rotate(0 40 40)">
+                <circle cx="40" cy="40" r="9" fill="rgba(251,191,36,0.20)" stroke="#fbbf24" stroke-width="1.8" />
+                <line x1="40" y1="31" x2="40" y2="8" stroke="#fbbf24" stroke-width="2.4" />
+              </g>
+            </svg>
+            <div class="jd-az-meta">
+              <span class="t3p-title">.50 TURRET</span>
+              <span id="jeep-turret-deg">00°</span>
+            </div>
+          </div>
+          <div class="jd-drive-block">
+            <div class="jd-spd-row">
+              <span id="jeep-speed">00</span>
+              <span class="t3p-unit">KM/H</span>
+            </div>
+            <div class="jd-gear-row">
+              <span id="jeep-gear" class="gear-pill neut">N</span>
+              <span id="jeep-smoke-status" class="smoke-pill ready">[X] SMOKE</span>
+            </div>
+          </div>
+        </div>
+        <div class="jd-bars">
+          <div class="t3p-bar-item">
+            <div class="t3p-bar-head">
+              <span>TURBO BOOST [SHIFT]</span>
+              <span id="jeep-boost-status" class="t3p-val boost">100%</span>
+            </div>
+            <div class="t3p-track"><div id="jeep-boost-fill"></div></div>
+          </div>
+          <div class="t3p-bar-item">
+            <div class="t3p-bar-head">
+              <span>.50 CAL HEAT</span>
+              <span id="jeep-heat-status" class="t3p-val">COOL</span>
+            </div>
+            <div class="t3p-track"><div id="jeep-heat-fill"></div></div>
+          </div>
         </div>
       </div>
 
@@ -340,7 +591,7 @@
       </div>
       <div class="loading-briefing">
         <div class="brief-item"><span>OBJECTIVES</span>Capture & hold A–E across Caspian Valley to bleed enemy tickets.</div>
-        <div class="brief-item"><span>COMBINED ARMS</span>Command M1A2/T-90 Tanks, Armed Jeeps & AH-1Z Attack Helicopters.</div>
+        <div class="brief-item"><span>COMBINED ARMS</span>Command M1A2/T-90AM Tanks, Humvee/Tigr Scouts & AH-64D/Mi-28N Helicopters.</div>
         <div class="brief-item"><span>LEVOLUTION</span>Destroy the 45m Comm Tower supports at Objective E to topple it live.</div>
       </div>
     </div>
@@ -384,11 +635,11 @@
         <div class="controls-title">FIELD CONTROLS</div>
         <div class="controls-columns">
           <div><span>WASD / SHIFT / CTRL</span> Move / Sprint / Crouch</div>
-          <div><span>LMB / RMB / R</span> Fire / Aim Scope / Reload</div>
+          <div><span>LMB / RMB or V / R</span> Fire / Aim (or Toggle ADS) / Reload</div>
           <div><span>1 / 2 / 3 / G / F</span> Loadout / Gadget / Frag / Detonate C4</div>
-          <div><span>Q / E / C / T / X</span> Spot / Vehicle / Cam / FLIR / Smoke</div>
-          <div><span>HELI: SPACE / SHIFT</span> Climb / Descend • <span>H</span> Hover Assist</div>
-          <div><span>TAB / ESC</span> Scoreboard / Tactical Pause</div>
+          <div><span>Q / E / TAB / P</span> Spot / Vehicle / Scoreboard / Pause</div>
+          <div class="ctrl-wide"><span>VEHICLES</span> [C] 1P/3P Cam • [T] FLIR (Tank) • [SHIFT] Turbo (Humvee) • [X] Smoke/Flares</div>
+          <div class="ctrl-wide"><span>HELI</span> W/S Thrust • A/D Strafe • SPACE/SHIFT Alt • MOUSE Yaw/Aim • H Hover</div>
         </div>
       </div>
     </div>
@@ -432,8 +683,8 @@
           <div class="deploy-veh-bar" id="deploy-veh-bar">
             <span class="dvb-label">DIRECT HQ DEPLOY:</span>
             <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank">■ M1A2 ABRAMS <b id="veh-cnt-tank">2</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep">▲ GROWLER <b id="veh-cnt-jeep">2</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli">✕ AH-1Z VIPER <b id="veh-cnt-heli">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep">▲ M1151 HUMVEE <b id="veh-cnt-jeep">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli">✕ AH-64D APACHE <b id="veh-cnt-heli">1</b></button>
           </div>
         </div>
       </div>

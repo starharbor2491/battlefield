@@ -52,7 +52,10 @@ export interface HitTargetVehicle {
   team: Team | null;
   position: Vector3;
   forward: Vector3;
+  yaw: number;
   radius: number;
+  halfWidth?: number;
+  halfLength?: number;
   height: number;
   alive: boolean;
   onHit: (damage: number, attackerId: string, weaponName: string, hitPos: Vector3, isRearHit: boolean) => void;
@@ -83,7 +86,7 @@ export interface ActiveC4Pack {
   mesh: TransformNode;
   pos: Vector3;
   attachedVehicleId?: string;
-  attachedOffset?: Vector3;
+  attachedLocalOffset?: Vector3;
   ownerId: string;
   team: Team;
 }
@@ -94,9 +97,8 @@ const MAX_TRACER_INSTANCES = 160;
  * True Ballistic Projectile Engine:
  * - Zero-GC Fixed Pre-Allocated Projectile Pool (ZERO new Vector3 / object allocation / splice() per bullet!)
  * - Hardware Thin-Instanced Bullet Tracers (ALL 160 US/RU bullets rendered in 2 GPU draw calls!)
- * - Swept-segment bullet drop, real GLB RPG-7 rockets & M67 frag grenades, 120mm tank shells,
- *   sticky remote-detonated C4 charges, F-15 airstrike bombs, headshot hitboxes, directional tank armor,
- *   and supersonic near-miss cracks!
+ * - Swept-segment bullet drop, true vertical-capsule + head-sphere soldier hitboxes, OBB world & vehicle hits,
+ *   bouncing grenades, sticky rotating C4 charges, F-15 bombs, directional tank armor, and supersonic near-miss cracks!
  */
 export class WeaponBallistics {
   private pool: ActiveProjectile[] = [];
@@ -122,6 +124,7 @@ export class WeaponBallistics {
   private tmpAB = new Vector3();
   private tmpAP = new Vector3();
   private tmpClosest = new Vector3();
+  private tmpColRes = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
 
   private rocketMat: StandardMaterial;
   private grenadeMat: PBRMaterial;
@@ -333,17 +336,23 @@ export class WeaponBallistics {
 
   public throwC4(origin: Vector3, dir: Vector3, ownerId: string, team: Team, vehicles: HitTargetVehicle[]): void {
     const targetPos = origin.add(dir.scale(4.5));
-    const groundY = this.terrain.getHeightAt(targetPos.x, targetPos.z) + 0.12;
+    const groundY = this.terrain.getWalkableHeightAt(targetPos.x, origin.y, targetPos.z).y + 0.12;
     if (targetPos.y < groundY) targetPos.y = groundY;
 
     // Check if stuck onto a nearby vehicle (classic Battlefield Jihad-Jeep / C4 tank kill!)
     let attachedVehicleId: string | undefined;
-    let attachedOffset: Vector3 | undefined;
+    let attachedLocalOffset: Vector3 | undefined;
     for (const v of vehicles) {
       if (!v.alive) continue;
       if (Vector3.Distance(targetPos, v.position) < v.radius + 2.5) {
         attachedVehicleId = v.id;
-        attachedOffset = targetPos.subtract(v.position);
+        // Convert world offset into vehicle-local coordinates so C4 rotates WITH the vehicle!
+        const dx = targetPos.x - v.position.x;
+        const dy = Math.max(0.4, Math.min(v.height, targetPos.y - v.position.y));
+        const dz = targetPos.z - v.position.z;
+        const cosY = Math.cos(v.yaw);
+        const sinY = Math.sin(v.yaw);
+        attachedLocalOffset = new Vector3(dx * cosY - dz * sinY, dy, dx * sinY + dz * cosY);
         break;
       }
     }
@@ -363,7 +372,7 @@ export class WeaponBallistics {
       mesh: packRoot,
       pos: targetPos,
       attachedVehicleId,
-      attachedOffset,
+      attachedLocalOffset,
       ownerId,
       team,
     });
@@ -461,15 +470,25 @@ export class WeaponBallistics {
     onPlayerSuppressed: (intensity: number) => void,
     onShake: (amt: number) => void
   ): void {
-    // Keep stuck C4 packs attached to moving vehicles
+    // Keep stuck C4 packs attached AND rotated cleanly with moving vehicles!
     for (let ci = 0; ci < this.c4Packs.length; ci++) {
       const pack = this.c4Packs[ci];
-      if (pack.attachedVehicleId && pack.attachedOffset) {
+      if (pack.attachedVehicleId && pack.attachedLocalOffset) {
         for (let vi = 0; vi < vehicles.length; vi++) {
           const veh = vehicles[vi];
           if (veh.id === pack.attachedVehicleId && veh.alive) {
-            pack.pos.copyFrom(veh.position).addInPlace(pack.attachedOffset);
+            const cosY = Math.cos(veh.yaw);
+            const sinY = Math.sin(veh.yaw);
+            const lx = pack.attachedLocalOffset.x;
+            const ly = pack.attachedLocalOffset.y;
+            const lz = pack.attachedLocalOffset.z;
+            pack.pos.set(
+              veh.position.x + lx * cosY + lz * sinY,
+              veh.position.y + ly,
+              veh.position.z - lx * sinY + lz * cosY
+            );
             pack.mesh.position.copyFrom(pack.pos);
+            pack.mesh.rotation.y = veh.yaw;
             break;
           }
         }
@@ -490,8 +509,29 @@ export class WeaponBallistics {
       p.pos.z += p.vel.z * dt;
 
       if (p.kind === 'grenade') {
-        // Bouncing frag grenade physics!
-        const floor = this.terrain.getHeightAt(p.pos.x, p.pos.z) + 0.14;
+        // Bouncing frag grenade physics with OBB wall/parapet reflections & context-aware floor!
+        const colRes = this.destruction.resolveCircleCollisions(
+          p.pos.x,
+          p.pos.y - 0.14,
+          p.pos.z,
+          0.28,
+          0.16,
+          this.tmpColRes,
+          false,
+          true
+        );
+        if (colRes.hit) {
+          p.pos.x = colRes.x;
+          p.pos.z = colRes.z;
+          const vn = p.vel.x * colRes.normalX + p.vel.z * colRes.normalZ;
+          if (vn < 0) {
+            p.vel.x -= 1.48 * vn * colRes.normalX;
+            p.vel.z -= 1.48 * vn * colRes.normalZ;
+            p.vel.x *= 0.65;
+            p.vel.z *= 0.65;
+          }
+        }
+        const floor = this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z).y + 0.14;
         if (p.pos.y < floor) {
           p.pos.y = floor;
           p.vel.y = Math.abs(p.vel.y) * 0.42;
@@ -541,19 +581,28 @@ export class WeaponBallistics {
 
       let hit = false;
 
-      // 1. Check soldier cylinder + headshot hitboxes along swept segment (zero-GC!)
+      // 1. True Vertical-Capsule Soldier Body + Precision Head-Sphere Hitbox along swept segment (zero-GC!)
       for (let si = 0; si < soldiers.length; si++) {
         const s = soldiers[si];
         if (!s.alive || s.id === p.ownerId || s.team === p.team) continue;
-        this.tmpCenter.set(s.position.x, s.position.y + s.height * 0.5, s.position.z);
-        const distBody = this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos);
-        if (distBody <= s.radius + 0.35) {
-          this.tmpHead.set(s.position.x, s.position.y + s.height - 0.16, s.position.z);
-          const distHead = this.pointToSegmentDist(this.tmpHead, p.prevPos, p.pos);
-          const isHeadshot = distHead <= 0.23;
+        this.tmpHead.set(s.position.x, s.position.y + s.height - 0.16, s.position.z);
+        const distHead = this.pointToSegmentDist(this.tmpHead, p.prevPos, p.pos);
+        const isHeadshot = distHead <= 0.24;
+        const distBody = isHeadshot
+          ? distHead
+          : this.segmentToVerticalSegmentDist(
+              p.prevPos,
+              p.pos,
+              s.position.x,
+              s.position.y + 0.22,
+              s.position.y + s.height - 0.20,
+              s.position.z
+            );
+        if (isHeadshot || distBody <= 0.44) {
           const dmg = p.damage * (isHeadshot ? p.headshotMult : 1.0);
           this.tmpHitDir.copyFrom(p.vel).normalize();
           this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
+          this.tmpCenter.set(s.position.x, isHeadshot ? s.position.y + s.height - 0.16 : s.position.y + s.height * 0.55, s.position.z);
           s.onHit(dmg, isHeadshot, p.ownerId, p.weaponName, this.tmpHitDir);
           this.vfx.spawnImpact(this.tmpCenter, this.tmpNegDir, 'blood');
           hit = true;
@@ -561,13 +610,15 @@ export class WeaponBallistics {
         }
       }
 
-      // 2. Check Vehicle hitboxes (with authentic Battlefield rear-armor critical damage!)
+      // 2. Oriented Vehicle Hull Hitbox (exact local OBB slab test + authentic rear-armor critical damage!)
       if (!hit) {
         for (let vi = 0; vi < vehicles.length; vi++) {
           const v = vehicles[vi];
           if (!v.alive || (v.team !== null && v.team === p.team)) continue;
-          this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.45, v.position.z);
-          if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= v.radius) {
+          const tVeh = this.segmentIntersectsVehicleOBB(p.prevPos, p.pos, v);
+          if (tVeh >= 0) {
+            Vector3.LerpToRef(p.prevPos, p.pos, tVeh, this.tmpImpactPt);
+            p.pos.copyFrom(this.tmpImpactPt);
             this.tmpHitDir.copyFrom(p.vel).normalize();
             this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
             const isRear = Vector3.Dot(this.tmpHitDir, v.forward) > 0.45;
@@ -594,28 +645,22 @@ export class WeaponBallistics {
         }
       }
 
-      // 4. Swept Segment-vs-AABB Check against Static Building & Destructible Wall Colliders (zero sniper tunneling!)
+      // 4. Swept Segment-vs-OBB Check against all Static Building, Hangar, Parapet, Barrier & Wreck Colliders!
       if (!hit) {
-        const cols = this.destruction.colliders;
-        for (let ci = 0; ci < cols.length; ci++) {
-          const col = cols[ci];
-          if (!col.active) continue;
-          const tHit = this.segmentIntersectsAABB(p.prevPos, p.pos, col);
-          if (tHit >= 0) {
-            Vector3.LerpToRef(p.prevPos, p.pos, tHit, this.tmpImpactPt);
-            p.pos.copyFrom(this.tmpImpactPt);
-            this.tmpHitDir.copyFrom(p.vel).normalize();
-            this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
-            this.vfx.spawnImpact(this.tmpImpactPt, this.tmpNegDir, 'concrete');
-            hit = true;
-            break;
-          }
+        const tHit = this.destruction.raycastColliders(p.prevPos, p.pos);
+        if (tHit >= 0) {
+          Vector3.LerpToRef(p.prevPos, p.pos, tHit, this.tmpImpactPt);
+          p.pos.copyFrom(this.tmpImpactPt);
+          this.tmpHitDir.copyFrom(p.vel).normalize();
+          this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
+          this.vfx.spawnImpact(this.tmpImpactPt, this.tmpNegDir, 'concrete');
+          hit = true;
         }
       }
 
-      // 5. Check Terrain / Bridge impact
+      // 5. Check Terrain / Bridge impact (context-aware so shots under Bridge C fly cleanly underneath!)
       if (!hit) {
-        const groundY = this.terrain.getHeightAt(p.pos.x, p.pos.z);
+        const groundY = this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z).y;
         if (p.pos.y <= groundY) {
           p.pos.y = groundY;
           if (p.kind === 'bullet') {
@@ -645,10 +690,10 @@ export class WeaponBallistics {
         continue;
       }
 
-      // Zero-GC Hardware Thin-Instanced Bullet Tracer Matrix Population!
+      // Zero-GC Hardware Thin-Instanced Bullet Tracer Matrix Population (visible from > 1.5m out!)
       if (!p.mesh && p.vel.lengthSquared() > 0.25) {
         const camPos = this.scene.activeCamera?.globalPosition;
-        if (!camPos || Vector3.DistanceSquared(p.pos, camPos) > 20.25) {
+        if (!camPos || Vector3.DistanceSquared(p.pos, camPos) > 2.25) {
           this.tmpDir.copyFrom(p.vel).normalize();
           const refUp = Math.abs(this.tmpDir.y) > 0.992 ? Vector3.RightReadOnly : Vector3.UpReadOnly;
           Quaternion.FromLookDirectionLHToRef(this.tmpDir, refUp, this.tmpQuat);
@@ -675,19 +720,34 @@ export class WeaponBallistics {
     if (hasRu) this.ruTracerMaster.thinInstanceBufferUpdated('matrix');
   }
 
-  private segmentIntersectsAABB(
-    a: Vector3,
-    b: Vector3,
-    col: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number }
-  ): number {
+  /** Exact zero-GC 3D OBB slab test against a vehicle's real hull dimensions & yaw */
+  private segmentIntersectsVehicleOBB(a: Vector3, b: Vector3, v: HitTargetVehicle): number {
+    const hw = v.halfWidth ?? v.radius * 0.58;
+    const hl = v.halfLength ?? v.radius * 0.96;
+    const minY = v.position.y - 0.1;
+    const maxY = v.position.y + v.height + 0.15;
+    if ((a.y < minY && b.y < minY) || (a.y > maxY && b.y > maxY)) return -1;
+
+    const cosY = Math.cos(v.yaw);
+    const sinY = Math.sin(v.yaw);
+    const adx = a.x - v.position.x;
+    const adz = a.z - v.position.z;
+    const lax = adx * cosY - adz * sinY;
+    const laz = adx * sinY + adz * cosY;
+
+    const bdx = b.x - v.position.x;
+    const bdz = b.z - v.position.z;
+    const lbx = bdx * cosY - bdz * sinY;
+    const lbz = bdx * sinY + bdz * cosY;
+
     let tMin = 0;
     let tMax = 1;
-    const dx = b.x - a.x;
+    const dx = lbx - lax;
     if (Math.abs(dx) < 1e-6) {
-      if (a.x < col.minX || a.x > col.maxX) return -1;
+      if (lax < -hw || lax > hw) return -1;
     } else {
-      let t1 = (col.minX - a.x) / dx;
-      let t2 = (col.maxX - a.x) / dx;
+      let t1 = (-hw - lax) / dx;
+      let t2 = (hw - lax) / dx;
       if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
       if (t1 > tMin) tMin = t1;
       if (t2 < tMax) tMax = t2;
@@ -695,27 +755,71 @@ export class WeaponBallistics {
     }
     const dy = b.y - a.y;
     if (Math.abs(dy) < 1e-6) {
-      if (a.y < col.minY || a.y > col.maxY) return -1;
+      if (a.y < minY || a.y > maxY) return -1;
     } else {
-      let t1 = (col.minY - a.y) / dy;
-      let t2 = (col.maxY - a.y) / dy;
+      let t1 = (minY - a.y) / dy;
+      let t2 = (maxY - a.y) / dy;
       if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
       if (t1 > tMin) tMin = t1;
       if (t2 < tMax) tMax = t2;
       if (tMin > tMax) return -1;
     }
-    const dz = b.z - a.z;
+    const dz = lbz - laz;
     if (Math.abs(dz) < 1e-6) {
-      if (a.z < col.minZ || a.z > col.maxZ) return -1;
+      if (laz < -hl || laz > hl) return -1;
     } else {
-      let t1 = (col.minZ - a.z) / dz;
-      let t2 = (col.maxZ - a.z) / dz;
+      let t1 = (-hl - laz) / dz;
+      let t2 = (hl - laz) / dz;
       if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
       if (t1 > tMin) tMin = t1;
       if (t2 < tMax) tMax = t2;
       if (tMin > tMax) return -1;
     }
     return tMin;
+  }
+
+  /** Zero-GC exact distance between 3D segment [a, b] and a vertical segment [(sx, sy0, sz), (sx, sy1, sz)] */
+  private segmentToVerticalSegmentDist(
+    a: Vector3,
+    b: Vector3,
+    sx: number,
+    sy0: number,
+    sy1: number,
+    sz: number
+  ): number {
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const hLenSq = dx * dx + dz * dz;
+    let t = 0;
+    if (hLenSq > 1e-7) {
+      t = ((sx - a.x) * dx + (sz - a.z) * dz) / hLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+    }
+    const px = a.x + dx * t;
+    const py = a.y + dy * t;
+    const pz = a.z + dz * t;
+    const cy = py < sy0 ? sy0 : py > sy1 ? sy1 : py;
+    // Also check if segment crosses sy0 or sy1 closer than horizontal closest t
+    let bestSq = (px - sx) * (px - sx) + (py - cy) * (py - cy) + (pz - sz) * (pz - sz);
+    if (Math.abs(dy) > 1e-6) {
+      const t0 = (sy0 - a.y) / dy;
+      if (t0 >= 0 && t0 <= 1) {
+        const qx = a.x + dx * t0 - sx;
+        const qz = a.z + dz * t0 - sz;
+        const dSq = qx * qx + qz * qz;
+        if (dSq < bestSq) bestSq = dSq;
+      }
+      const t1 = (sy1 - a.y) / dy;
+      if (t1 >= 0 && t1 <= 1) {
+        const qx = a.x + dx * t1 - sx;
+        const qz = a.z + dz * t1 - sz;
+        const dSq = qx * qx + qz * qz;
+        if (dSq < bestSq) bestSq = dSq;
+      }
+    }
+    return Math.sqrt(bestSq);
   }
 
   /** Clears all in-flight projectiles, tracers, and planted C4 packs cleanly on match reset. */

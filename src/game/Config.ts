@@ -139,8 +139,8 @@ export const WEAPONS: Record<string, WeaponDef> = {
   },
   mp7: {
     id: 'mp7',
-    name: 'MP7A2 PDW',
-    shortName: 'MP7',
+    name: 'MP5SD TACTICAL',
+    shortName: 'MP5',
     modelKey: 'weapon_smg',
     opticModelKey: 'weapon_holo',
     category: 'smg',

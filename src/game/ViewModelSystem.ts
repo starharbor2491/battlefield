@@ -301,9 +301,9 @@ export class ViewModelSystem {
     this.alignLimbBetween(this.lWristMesh, lWristStart, lGrip.subtract(lDir.scale(0.008)), 1.08, 0.96);
 
     // Matte black tactical field watch & band seated flush on left Velcro wrist cuff
-    const watchPos = lGrip.subtract(lDir.scale(0.066));
-    this.lWatchMesh.position.copyFrom(watchPos).addInPlace(new Vector3(-0.020, 0.022, -0.006));
-    this.lWatchMesh.rotation.set(0.32, 0.42, -0.28);
+    const watchPos = lGrip.subtract(lDir.scale(0.068));
+    this.lWatchMesh.position.copyFrom(watchPos).addInPlace(new Vector3(-0.014, 0.015, -0.004));
+    this.lWatchMesh.rotation.set(0.26, 0.36, -0.22);
 
     // Right trigger hand wrapped tightly around the pistol grip -> exiting smoothly lower-right!
     const rGrip = rig.rightGrip;
@@ -608,10 +608,15 @@ export class ViewModelSystem {
   }
 
   /**
-   * Measures the weapon GLB's EXACT barrel bore tip (maxZ cluster) and exact underside forend height
-   * in weapon-root local space so muzzle flashes sit dead-center inside the flash hider and hands press 100% flush!
+   * Measures the weapon GLB's EXACT barrel bore tip (maxZ cluster), top Picatinny rail height (z in [-0.06, 0.04]),
+   * and underside forend height in weapon-root local space so muzzle flashes sit dead-center inside the flash hider,
+   * EOTech holo sights sit flush on top of the rail, and hands press 100% flush!
    */
-  private measureWeaponAnchors(root: TransformNode, targetLen: number, handguardZ: number): { muzzle: Vector3; forendMinY: number } {
+  private measureWeaponAnchors(
+    root: TransformNode,
+    targetLen: number,
+    handguardZ: number
+  ): { muzzle: Vector3; forendMinY: number; railTopY: number } {
     this.assets.forceUpdateHierarchy(root);
     const invRoot = root.getWorldMatrix().clone().invert();
     const tmp = new Vector3();
@@ -623,7 +628,7 @@ export class ViewModelSystem {
       const pos = m.getVerticesData('position');
       if (!pos) continue;
       const toLocal = m.getWorldMatrix().multiply(invRoot);
-      const step = Math.max(1, Math.floor(pos.length / 3 / 600));
+      const step = Math.max(1, Math.floor(pos.length / 3 / 900));
       for (let i = 0; i < pos.length; i += 3 * step) {
         Vector3.TransformCoordinatesFromFloatsToRef(pos[i], pos[i + 1], pos[i + 2], toLocal, tmp);
         if (tmp.z > maxZ) maxZ = tmp.z;
@@ -636,24 +641,33 @@ export class ViewModelSystem {
     let cnt = 0;
     let forendMinY = -0.028;
     let foundForend = false;
+    let railTopY = -Infinity;
     for (const p of pts) {
       if (p.z >= maxZ - 0.038) {
         sumX += p.x;
         sumY += p.y;
         cnt++;
       }
-      if (Math.abs(p.z - handguardZ) < 0.055 && p.y < 0.035 && p.y > -0.11) {
+      if (Math.abs(p.z - handguardZ) < 0.055 && p.y < 0.065 && p.y > -0.12) {
         if (!foundForend || p.y < forendMinY) {
           forendMinY = p.y;
           foundForend = true;
         }
       }
+      if (p.z >= -0.055 && p.z <= 0.045 && Math.abs(p.x) < 0.024) {
+        if (p.y > railTopY) railTopY = p.y;
+      }
     }
 
-    const muzzle = cnt > 0
-      ? new Vector3(sumX / cnt, sumY / cnt, maxZ + 0.025)
-      : new Vector3(0, 0.028, targetLen * 0.51);
-    return { muzzle, forendMinY: foundForend ? forendMinY : -0.028 };
+    const muzzle =
+      cnt > 0
+        ? new Vector3(sumX / cnt, sumY / cnt, maxZ + 0.025)
+        : new Vector3(0, 0.028, targetLen * 0.51);
+    return {
+      muzzle,
+      forendMinY: foundForend ? forendMinY : -0.028,
+      railTopY: Number.isFinite(railTopY) ? railTopY : 0.065,
+    };
   }
 
   private ensureWeaponLoaded(def: WeaponDef): LoadedWeaponRig | null {
@@ -676,11 +690,12 @@ export class ViewModelSystem {
         ? 0.84
         : 0.72;
 
-    // Auto-detect exact forward barrel axis (+Z) from sight_front/sight_rear nodes or bounds!
-    const rotY = this.assets.detectWeaponForwardRotY(inst.root);
+    // Use verified modelKey forward rotation (+Z muzzle downrange; Beretta M9 verified -PI/2 in Babylon LH!)
+    const detectedRotY = this.assets.detectWeaponForwardRotY(inst.root, def.modelKey);
+    const rotY = def.modelKey === 'weapon_pistol' ? -Math.PI * 0.5 : detectedRotY;
     const norm = this.assets.normalizeTransform(inst.root, { targetLength: targetLen, rotY, groundAtZero: false });
 
-    // Measure true barrel muzzle tip & exact handguard underside height before mounting optic!
+    // Measure true barrel muzzle tip, top Picatinny rail height & handguard underside before mounting optic!
     const targetHandguardZ =
       def.category === 'pistol'
         ? -0.045
@@ -692,11 +707,11 @@ export class ViewModelSystem {
         ? 0.160
         : def.category === 'launcher'
         ? 0.140
-        : 0.162;
+        : 0.145;
     const measured = this.measureWeaponAnchors(inst.root, targetLen, targetHandguardZ);
 
     const collectedMeshes: AbstractMesh[] = [];
-    // Merge static weapon GLB submeshes by material (e.g. M416 7->2 draw calls, M98B 6->1 draw call!)
+    // Merge static weapon GLB submeshes by material while PRESERVING genuine Sketchfab PBR textures & UVs!
     this.assets.forceUpdateHierarchy(inst.root);
     const invWepRoot = inst.root.getWorldMatrix().clone().invert();
     const byMat = new Map<any, Mesh[]>();
@@ -738,6 +753,20 @@ export class ViewModelSystem {
       cleanVd.normals = nrm;
       cleanVd.uvs = uvs;
       cleanVd.transform(relMat);
+      // Re-normalize transformed normals after uniform scaling so Sketchfab PBR/bump maps shade accurately!
+      const tNrm = cleanVd.normals as Float32Array;
+      for (let ni = 0; ni < tNrm.length; ni += 3) {
+        const nx = tNrm[ni];
+        const ny = tNrm[ni + 1];
+        const nz = tNrm[ni + 2];
+        const nl = Math.hypot(nx, ny, nz);
+        if (nl > 1e-6) {
+          const inv = 1 / nl;
+          tNrm[ni] = nx * inv;
+          tNrm[ni + 1] = ny * inv;
+          tNrm[ni + 2] = nz * inv;
+        }
+      }
       const part = new Mesh(`fp_wep_part_${def.id}_${wepPartIdx++}`, this.scene);
       cleanVd.applyToMesh(part, false);
       const matKey = m.material ?? null;
@@ -759,17 +788,19 @@ export class ViewModelSystem {
       }
     }
 
-    // Mount real EOTech holographic sight GLB flush onto top Picatinny rail (merged 40 submeshes -> 2 draw calls!)
+    // Mount real EOTech holographic sight GLB flush on measured top Picatinny rail for HK416 & MP5SD!
+    let opticReticleLocalY: number | null = null;
     if (def.opticModelKey && this.assets.has(def.opticModelKey)) {
       const optic = this.assets.instantiate(def.opticModelKey, `fp_opt_${def.id}`, true);
       if (optic) {
-        const optRotY = this.assets.detectWeaponForwardRotY(optic.root);
+        const optRotY = this.assets.detectWeaponForwardRotY(optic.root, def.opticModelKey);
         const optNorm = this.assets.normalizeTransform(optic.root, { targetLength: 0.092, rotY: optRotY, groundAtZero: true });
         this.assets.forceUpdateHierarchy(optic.root);
 
+        const railSeatY = Math.max(norm.size.y * 0.25, measured.railTopY - 0.004);
         const holoMount = new TransformNode(`fp_opt_mount_${def.id}`, this.scene);
         holoMount.parent = inst.root;
-        holoMount.position.set(0, norm.size.y * 0.27, -0.015);
+        holoMount.position.set(0, railSeatY, -0.015);
         // Sleek compact 3D EOTech EXPS3 / BF4 Coyote holo hood (crisp low-profile silhouette!)
         holoMount.scaling.set(1.06, 0.84, 0.50);
 
@@ -780,12 +811,10 @@ export class ViewModelSystem {
           if (!(om instanceof Mesh) || om.getTotalVertices() === 0) continue;
           const meshName = om.name.toLowerCase();
           const matName = (om.material?.name ?? '').toLowerCase();
-          // Skip GLB static opaque reticle meshes (replaced by our razor-sharp additive laser holo reticle!)
           if (meshName.includes('reticle') || matName.includes('reticle')) {
             continue;
           }
           if (meshName.includes('glass') || matName.includes('lens') || matName.includes('glass')) {
-            // Keep ultra-clear anti-reflective coated optic glass cleanly separate
             om.computeWorldMatrix(true);
             const relMat = om.getWorldMatrix().multiply(invOptRoot);
             const srcVd = VertexData.ExtractFromMesh(om, true, true);
@@ -833,13 +862,12 @@ export class ViewModelSystem {
             opaqueParts.push(part);
           }
         }
-        optic.root.dispose();
+        optic.root.dispose(false, false);
 
         if (opaqueParts.length > 0) {
           const holoMerged = Mesh.MergeMeshes(opaqueParts, true, true, undefined, false, false);
           if (holoMerged) {
             holoMerged.name = `fp_opt_body_${def.id}`;
-            // Dedicated matte anodized black aluminum housing (eliminates flat grey-green inner hood walls!)
             const holoBodyMat = new PBRMaterial(`fp_opt_mat_${def.id}`, this.scene);
             holoBodyMat.albedoColor = new Color3(0.045, 0.048, 0.052);
             holoBodyMat.metallic = 0.24;
@@ -860,7 +888,6 @@ export class ViewModelSystem {
         const retPlane = MeshBuilder.CreatePlane(`fp_holo_reticle_${def.id}`, { size: 0.024 }, this.scene);
         retPlane.parent = holoMount;
         retPlane.position.set(0, optNorm.size.y * 0.62, -0.004);
-        // Counter-scale X/Y so reticle ring stays a crisp true circle inside the EOTech window!
         retPlane.scaling.set(1 / 1.06, 1 / 0.84, 1);
         retPlane.material = this.holoReticleMat;
         retPlane.renderingGroupId = 2;
@@ -868,6 +895,8 @@ export class ViewModelSystem {
         retPlane.isPickable = false;
         retPlane.alwaysSelectAsActiveMesh = true;
         collectedMeshes.push(retPlane);
+
+        opticReticleLocalY = railSeatY + optNorm.size.y * 0.62 * 0.84;
       }
     }
 
@@ -887,38 +916,47 @@ export class ViewModelSystem {
     inst.root.parent = this.weaponPivot;
     inst.root.setEnabled(false);
 
-    // Classic Battlefield 4 crisp right-shoulder framing (barrel, optic & both gloved hands framed cleanly!)
+    // Classic Battlefield 4 crisp right-shoulder framing (zero near-plane clipping across all 6 Sketchfab weapons!)
     const hipPos =
       def.category === 'pistol'
-        ? new Vector3(0.175, -0.150, 0.39)
+        ? new Vector3(0.175, -0.155, 0.39)
         : def.category === 'launcher'
-        ? new Vector3(0.215, -0.170, 0.43)
+        ? new Vector3(0.220, -0.180, 0.46)
+        : def.category === 'lmg'
+        ? new Vector3(0.205, -0.215, 0.47)
         : def.category === 'sniper'
         ? new Vector3(0.195, -0.165, 0.46)
-        : new Vector3(0.190, -0.160, 0.44);
+        : new Vector3(0.190, -0.170, 0.44);
 
+    // Exact ADS alignment: EOTech 1-MOA red dot lands dead-center (0, 0) on HK416 & MP5SD; clean iron-sight alignment on others!
     const adsPos =
-      def.category === 'pistol'
-        ? new Vector3(0.0, -0.088, 0.34)
+      opticReticleLocalY !== null
+        ? new Vector3(0.0, -opticReticleLocalY, 0.34)
+        : def.category === 'pistol'
+        ? new Vector3(0.0, -0.090, 0.34)
         : def.category === 'launcher'
-        ? new Vector3(0.04, -0.105, 0.36)
-        : new Vector3(0.0, -0.100, 0.34);
+        ? new Vector3(0.035, -0.120, 0.38)
+        : def.category === 'lmg'
+        ? new Vector3(0.0, -Math.min(0.195, Math.max(0.11, measured.railTopY + 0.004)), 0.40)
+        : new Vector3(0.0, -0.096, 0.34);
 
-    // Press left support glove FLUSH into the weapon's exact measured handguard underside (ZERO floating gap!)
+    // Press left support glove FLUSH into each Sketchfab weapon's measured handguard underside (zero floating air gap!)
     const leftGrip = new Vector3(
       def.category === 'pistol' ? -0.008 : -0.002,
-      Math.max(-0.068, Math.min(-0.012, measured.forendMinY - 0.006)),
+      Math.max(-0.068, Math.min(0.042, measured.forendMinY - 0.008)),
       targetHandguardZ
     );
 
     const rightGrip =
       def.category === 'pistol'
-        ? new Vector3(0.006, -0.056, -0.052)
+        ? new Vector3(0.006, -0.056, -0.068)
         : def.category === 'sniper'
         ? new Vector3(0.006, -0.052, -0.135)
         : def.category === 'smg'
         ? new Vector3(0.006, -0.056, -0.085)
-        : new Vector3(0.005, -0.060, -0.108);
+        : def.category === 'lmg'
+        ? new Vector3(0.006, -0.052, -0.145)
+        : new Vector3(0.005, -0.060, -0.115);
 
     const rig: LoadedWeaponRig = {
       root: inst.root,

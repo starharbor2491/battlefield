@@ -63,6 +63,9 @@ export interface BotAgent {
   hasCachedEnemy: boolean;
   cachedEnemyDist: number;
   cachedEnemyPos: Vector3;
+  vehStuckTimer: number;
+  vehRecoverTimer: number;
+  vehRecoverSteer: number;
 }
 
 /**
@@ -96,6 +99,8 @@ export class AISystem {
   private tmpMove = new Vector3();
   private tmpNav = new Vector3();
   private tmpObjDest = new Vector3();
+  private tmpProbeStart = new Vector3();
+  private tmpProbeEnd = new Vector3();
   private cachedHitTargets: HitTargetSoldier[] = [];
   private activeOnBotKilled:
     | ((victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => void)
@@ -185,7 +190,7 @@ export class AISystem {
     for (const [wKey, len] of specs) {
       const inst = this.assets.instantiate(wKey, `bot_tpl_${wKey}`, true);
       if (!inst) continue;
-      const rotY = this.assets.detectWeaponForwardRotY(inst.root);
+      const rotY = this.assets.detectWeaponForwardRotY(inst.root, wKey);
       this.assets.normalizeTransform(inst.root, { targetLength: len, rotY, groundAtZero: false });
       this.assets.forceUpdateHierarchy(inst.root);
 
@@ -419,6 +424,9 @@ export class AISystem {
       hasCachedEnemy: false,
       cachedEnemyDist: 999,
       cachedEnemyPos: new Vector3(),
+      vehStuckTimer: 0,
+      vehRecoverTimer: 0,
+      vehRecoverSteer: idx % 2 === 0 ? 1 : -1,
     };
 
     this.assignInitialMidfieldPosition(bot, idx);
@@ -466,20 +474,45 @@ export class AISystem {
   }
 
   /**
-   * Routes infantry squads & AI vehicles across the Armored Bridge at Objective C (4, -4)
-   * via exact West (-26, 3) and East (34, -11) bridgeheads whenever target lies on the opposite bank!
+   * Routes infantry squads & AI vehicles cleanly across Armored Bridge C (4, -4, rotY=+0.22)
+   * using two-stage collinear lead-in waypoints (-46.5, 7.6) -> (-31, 4) -> (4, -4) -> (39, -12) -> (54.5, -15.6)
+   * so AI tanks and Humvees line up squarely parallel to the concrete parapets BEFORE climbing the ramp!
    */
-  private getRiverSafeTarget(pos: Vector3, dest: Vector3, out: Vector3): Vector3 {
+  private getRiverSafeTarget(pos: Vector3, dest: Vector3, out: Vector3, isVehicle = false): Vector3 {
     const sideHere = pos.x - this.terrain.getRiverCenterX(pos.z);
     const sideDest = dest.x - this.terrain.getRiverCenterX(dest.z);
-    if (sideHere * sideDest < 0) {
-      const distBridge = Math.hypot(pos.x - 4, pos.z + 4);
-      if (distBridge > 9) {
-        if (Math.abs(pos.z + 4) > 18 && Math.abs(sideHere) > 20) {
-          return sideHere < 0 ? out.set(-26, 0, 3) : out.set(34, 0, -11);
+    const destNearBridge = Math.hypot(dest.x - 4, dest.z + 4) < 30;
+    const bCos = Math.cos(0.22);
+    const bSin = Math.sin(0.22);
+    const lx = (pos.x - 4) * bCos - (pos.z + 4) * bSin;
+    const lz = (pos.x - 4) * bSin + (pos.z + 4) * bCos;
+    const onBridgeCorridor = Math.abs(lz) < 5.0 && Math.abs(lx) < 37;
+
+    if ((sideHere * sideDest < 0 || (isVehicle && destNearBridge)) && !onBridgeCorridor) {
+      if (isVehicle) {
+        const leadX = sideHere < 0 ? -46.5 : 54.5;
+        const leadZ = sideHere < 0 ? 7.6 : -15.6;
+        const rampX = sideHere < 0 ? -31.0 : 39.0;
+        const rampZ = sideHere < 0 ? 4.0 : -12.0;
+        const alignedWithAxis = Math.abs(lz) < 4.5 && (sideHere < 0 ? lx < -28 : lx > 28);
+        if (!alignedWithAxis && Math.hypot(pos.x - leadX, pos.z - leadZ) > 9.5) {
+          return out.set(leadX, 0, leadZ);
+        }
+        if (Math.hypot(pos.x - rampX, pos.z - rampZ) > 7.5) {
+          return out.set(rampX, 0, rampZ);
         }
         return out.set(4, 0, -4);
       }
+      const entryX = sideHere < 0 ? -31 : 39;
+      const entryZ = sideHere < 0 ? 4 : -12;
+      if (Math.hypot(pos.x - entryX, pos.z - entryZ) > 8.5) {
+        return out.set(entryX, 0, entryZ);
+      }
+      return out.set(4, 0, -4);
+    }
+    if (onBridgeCorridor && sideHere * sideDest < 0) {
+      // Already aligned on the bridge deck: steer straight down the bridge centerline toward the far lead-out!
+      return sideHere < 0 ? out.set(50, 0, -14.5) : out.set(-42, 0, 6.5);
     }
     return out.copyFrom(dest);
   }
@@ -614,7 +647,7 @@ export class AISystem {
     playerTeam: Team,
     isZoomed = false
   ): void {
-    const botCullDist = isZoomed ? 235 : 132;
+    const botCullDist = isZoomed ? 235 : 112;
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {
@@ -634,13 +667,13 @@ export class AISystem {
         continue;
       }
 
-      // Dynamic zoom-aware culling: 132m hip-fire keeps drawCalls < 170 on Apple Silicon, 235m when scoped/optic for valley sniping!
+      // Dynamic zoom-aware culling: 112m hip-fire keeps drawCalls < 170 on Apple Silicon, 235m when scoped/optic for valley sniping!
       const distToPlayer = Vector3.Distance(bot.position, playerPos);
       const showBot = !bot.vehicle && distToPlayer < botCullDist;
       if (bot.root.isEnabled() !== showBot) bot.root.setEnabled(showBot);
-      const showVisor = showBot && distToPlayer < 22;
+      const showVisor = showBot && distToPlayer < 20;
       if (bot.visorMesh && bot.visorMesh.isEnabled() !== showVisor) bot.visorMesh.setEnabled(showVisor);
-      const showGun = showBot && distToPlayer < 28;
+      const showGun = showBot && distToPlayer < 24;
       if (bot.gunMesh && bot.gunMesh.isEnabled() !== showGun) bot.gunMesh.setEnabled(showGun);
 
       const shouldPauseAnim = distToPlayer > 85 || !showBot;
@@ -830,9 +863,7 @@ export class AISystem {
             hasNearestEnemy && nearestEnemyDist < 120
               ? Math.atan2(this.tmpNearestPos.x - v.position.x, this.tmpNearestPos.z - v.position.z)
               : Math.atan2(dxH, dzH);
-          let diffH = desiredYaw - v.yaw;
-          while (diffH > Math.PI) diffH -= Math.PI * 2;
-          while (diffH < -Math.PI) diffH += Math.PI * 2;
+          const diffH = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
           const yawIn = Math.max(-1, Math.min(1, diffH * 1.4));
           this.vehicles.flyHelicopter(v, dt, 0.72, yawIn, climb, 0.12);
           if (hasNearestEnemy && nearestEnemyDist < 145 && Math.abs(diffH) < 0.45 && v.primaryCooldown <= 0) {
@@ -853,15 +884,81 @@ export class AISystem {
         const distObj = Math.hypot(this.tmpObjDest.x - v.position.x, this.tmpObjDest.z - v.position.z);
         if (distObj < 20) this.pickNextObjective(bot);
 
-        this.getRiverSafeTarget(v.position, this.tmpObjDest, this.tmpNav);
+        this.getRiverSafeTarget(v.position, this.tmpObjDest, this.tmpNav, true);
+        // Riverbank guardrail: if NOT on the bridge deck and 9m ahead drops into water, steer cleanly to the near bridgehead!
+        const walkNow = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z);
+        if (!walkNow.onBridge) {
+          const lookX = v.position.x + Math.sin(v.yaw) * 9.5;
+          const lookZ = v.position.z + Math.cos(v.yaw) * 9.5;
+          const lookY = this.terrain.getWalkableHeightAt(lookX, v.position.y, lookZ);
+          if (!lookY.onBridge && this.terrain.getWaterDepthAt(lookX, lookY.y, lookZ) > 0.30) {
+            const side = v.position.x - this.terrain.getRiverCenterX(v.position.z);
+            this.tmpNav.set(side < 0 ? -36 : 44, 0, side < 0 ? 5 : -13);
+          }
+        }
         const navDx = this.tmpNav.x - v.position.x;
         const navDz = this.tmpNav.z - v.position.z;
         const desiredYaw = Math.atan2(navDx, navDz);
-        let diff = desiredYaw - v.yaw;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        const steer = Math.max(-1, Math.min(1, diff * 1.8));
-        const throttle = distObj > 16 ? (Math.abs(diff) > 1.1 ? 0.25 : 0.85) : 0;
+        const diff = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
+        let steer = Math.max(-1, Math.min(1, diff * 1.8));
+        let throttle = distObj > 16 ? (Math.abs(diff) > 1.1 ? 0.25 : 0.85) : 0;
+
+        // Forward OBB obstacle avoidance feeler probes + automatic reverse-out stuck recovery (never wedge on bunkers/parapets!)
+        if (throttle > 0.1) {
+          this.tmpProbeStart.set(v.position.x, v.position.y + 1.3, v.position.z);
+          const probeLen = v.type === 'tank' ? 8.5 : 7.0;
+          this.tmpProbeEnd.set(
+            v.position.x + Math.sin(v.yaw) * probeLen,
+            v.position.y + 1.3,
+            v.position.z + Math.cos(v.yaw) * probeLen
+          );
+          const tFront = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd);
+          if (tFront >= 0 && tFront < 0.95) {
+            const leftYaw = v.yaw - 0.58;
+            const rightYaw = v.yaw + 0.58;
+            this.tmpProbeEnd.set(
+              v.position.x + Math.sin(leftYaw) * probeLen,
+              v.position.y + 1.3,
+              v.position.z + Math.cos(leftYaw) * probeLen
+            );
+            const tLeft = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd);
+            this.tmpProbeEnd.set(
+              v.position.x + Math.sin(rightYaw) * probeLen,
+              v.position.y + 1.3,
+              v.position.z + Math.cos(rightYaw) * probeLen
+            );
+            const tRight = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd);
+            const leftScore = tLeft < 0 ? 2 : tLeft;
+            const rightScore = tRight < 0 ? 2 : tRight;
+            steer = rightScore >= leftScore ? 0.95 : -0.95;
+            if (tFront < 0.42) {
+              throttle = -0.75;
+              steer = -steer;
+            } else {
+              throttle = 0.45;
+            }
+          }
+
+          if (Math.abs(v.speedKmh) < 4.5) {
+            bot.vehStuckTimer += dt;
+            if (bot.vehStuckTimer > 1.35) {
+              bot.vehStuckTimer = 0;
+              bot.vehRecoverTimer = 1.45;
+              bot.vehRecoverSteer = steer >= 0 ? -1 : 1;
+            }
+          } else {
+            bot.vehStuckTimer = Math.max(0, bot.vehStuckTimer - dt * 1.5);
+          }
+        } else {
+          bot.vehStuckTimer = 0;
+        }
+
+        if (bot.vehRecoverTimer > 0) {
+          bot.vehRecoverTimer -= dt;
+          throttle = -0.85;
+          steer = bot.vehRecoverSteer;
+        }
+
         this.vehicles.driveGroundVehicle(v, dt, throttle, steer, false);
 
         if (hasNearestEnemy) {
@@ -989,22 +1086,18 @@ export class AISystem {
         this.tmpMove.normalize();
         const nx = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, bot.position.x + this.tmpMove.x * moveSpeed * dt));
         const nz = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, bot.position.z + this.tmpMove.z * moveSpeed * dt));
-
-        let blocked = false;
-        for (const col of this.destruction.colliders) {
-          if (!col.active) continue;
-          if (nx + 0.6 > col.minX && nx - 0.6 < col.maxX && nz + 0.6 > col.minZ && nz - 0.6 < col.maxZ) {
-            blocked = true;
-            break;
-          }
-        }
-        if (!blocked) {
-          bot.position.x = nx;
-          bot.position.z = nz;
-        } else {
-          bot.position.x += -this.tmpMove.z * moveSpeed * dt;
-          bot.position.z += this.tmpMove.x * moveSpeed * dt;
-        }
+        const res = this.destruction.resolveCircleCollisions(
+          nx,
+          bot.position.y,
+          nz,
+          bot.isCrouching ? 1.3 : 1.8,
+          0.52,
+          this.tmpBotCol,
+          false,
+          true
+        );
+        bot.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, res.x));
+        bot.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, res.z));
       }
 
       // Lightweight zero-GC squad separation repulsion (minSep = 2.0m -> eliminates double-stacked overlapping bots!)
@@ -1031,7 +1124,16 @@ export class AISystem {
         }
       }
 
-      bot.position.y = this.terrain.getHeightAt(bot.position.x, bot.position.z);
+      // Context-aware floor height & river swimming buoyancy (bots swim at waterline instead of walking submerged on riverbed!)
+      const walkSurf = this.terrain.getWalkableHeightAt(bot.position.x, bot.position.y, bot.position.z);
+      const waterDepth = this.terrain.getWaterDepthAt(bot.position.x, walkSurf.y, bot.position.z);
+      if (waterDepth > 0.95 && !walkSurf.onBridge) {
+        const targetSwimY = this.terrain.waterLevel - 1.12;
+        bot.position.y += (targetSwimY - bot.position.y) * Math.min(1, dt * 8);
+        bot.isCrouching = false;
+      } else {
+        bot.position.y = walkSurf.y;
+      }
       bot.root.position.copyFrom(bot.position);
       bot.root.rotation.y = bot.yaw;
       const targetScaleY = bot.isCrouching ? 0.78 : 1.0;
@@ -1039,7 +1141,9 @@ export class AISystem {
     }
   }
 
-  /** Zero-GC scalar terrain & AABB slab occlusion check (zero per-call array allocations!) */
+  private tmpBotCol = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
+
+  /** Zero-GC scalar terrain & exact OBB occlusion check (zero per-call array allocations!) */
   private hasLineOfSight(from: Vector3, to: Vector3): boolean {
     const dx = to.x - from.x;
     const dy = to.y - from.y;
@@ -1053,45 +1157,7 @@ export class AISystem {
       }
     }
 
-    // 2. Zero-allocation flat scalar slab test against active building/wall AABBs
-    const cols = this.destruction.colliders;
-    for (let i = 0; i < cols.length; i++) {
-      const col = cols[i];
-      if (!col.active) continue;
-      let tMin = 0;
-      let tMax = 1;
-      if (Math.abs(dx) < 1e-6) {
-        if (from.x < col.minX || from.x > col.maxX) continue;
-      } else {
-        let t1 = (col.minX - from.x) / dx;
-        let t2 = (col.maxX - from.x) / dx;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tMin) tMin = t1;
-        if (t2 < tMax) tMax = t2;
-        if (tMin > tMax) continue;
-      }
-      if (Math.abs(dy) < 1e-6) {
-        if (from.y < col.minY || from.y > col.maxY) continue;
-      } else {
-        let t1 = (col.minY - from.y) / dy;
-        let t2 = (col.maxY - from.y) / dy;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tMin) tMin = t1;
-        if (t2 < tMax) tMax = t2;
-        if (tMin > tMax) continue;
-      }
-      if (Math.abs(dz) < 1e-6) {
-        if (from.z < col.minZ || from.z > col.maxZ) continue;
-      } else {
-        let t1 = (col.minZ - from.z) / dz;
-        let t2 = (col.maxZ - from.z) / dz;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tMin) tMin = t1;
-        if (t2 < tMax) tMax = t2;
-        if (tMin > tMax) continue;
-      }
-      return false;
-    }
-    return true;
+    // 2. Exact OBB raycast against all active building/wall/parapet/barrier colliders
+    return this.destruction.raycastColliders(from, to) < 0;
   }
 }

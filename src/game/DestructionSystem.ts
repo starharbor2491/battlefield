@@ -15,13 +15,41 @@ import { VFXSystem } from './VFXSystem';
 
 export interface ColliderBox {
   id: string;
-  minX: number;
-  maxX: number;
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfD: number;
+  rotY: number;
+  cosR: number;
+  sinR: number;
   minY: number;
   maxY: number;
+  // Precomputed world-space broadphase AABB for fast O(1) rejection
+  minX: number;
+  maxX: number;
   minZ: number;
   maxZ: number;
   active: boolean;
+  destructibleId?: string;
+  destructibleKind?: 'wall' | 'barrel' | 'crate' | 'tower_leg';
+}
+
+export interface CylinderCollider {
+  id: string;
+  cx: number;
+  cz: number;
+  radius: number;
+  minY: number;
+  maxY: number;
+  active: boolean;
+}
+
+export interface CircleResolveResult {
+  x: number;
+  z: number;
+  hit: boolean;
+  normalX: number;
+  normalZ: number;
 }
 
 export interface DestructibleItem {
@@ -37,14 +65,15 @@ export interface DestructibleItem {
 }
 
 /**
- * Battlefield Micro-Destruction & Signature Caspian Valley 45m Comm Tower Levolution!
- * - Destructible village brick walls, cover barricades, crates, and chain-reacting red fuel barrels
- * - Destructible 45-meter Red/White Steel Lattice Radio Tower with blinking aviation beacons,
- *   tension guy-wires, 4 destructible base legs, and dramatic real-time physics collapse!
+ * Battlefield Micro-Destruction, True Oriented Bounding Box (OBB) Physics & 45m Comm Tower Levolution!
+ * - True rotated OBB + cylinder colliders with smooth normal-based sliding (zero inflated AABB invisible walls!)
+ * - Destructible village brick walls, sandbags, crates, and chain-reacting fuel barrels
+ * - Destructible 45-meter Red/White Steel Lattice Radio Tower with real-time physics collapse!
  */
 export class DestructionSystem {
   public items: DestructibleItem[] = [];
   public colliders: ColliderBox[] = [];
+  public cylinders: CylinderCollider[] = [];
 
   // Levolution Comm Tower state
   public towerPivot!: TransformNode;
@@ -75,24 +104,312 @@ export class DestructionSystem {
     this.onScreenShakeCallback = onShake;
   }
 
-  public addStaticCollider(id: string, cx: number, cy: number, cz: number, sx: number, sy: number, sz: number): ColliderBox {
+  /**
+   * Registers a true 2D Oriented Bounding Box (OBB) matching Babylon.js LH `rotation.y = rotY`.
+   * Pass exact un-inflated local `sx` (width) and `sz` (depth) plus `rotY`!
+   */
+  public addStaticCollider(
+    id: string,
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    rotY = 0
+  ): ColliderBox {
+    const halfW = Math.max(0.05, sx * 0.5);
+    const halfD = Math.max(0.05, sz * 0.5);
+    const cosR = Math.cos(rotY);
+    const sinR = Math.sin(rotY);
+    const extX = Math.abs(cosR) * halfW + Math.abs(sinR) * halfD;
+    const extZ = Math.abs(sinR) * halfW + Math.abs(cosR) * halfD;
     const box: ColliderBox = {
       id,
-      minX: cx - sx * 0.5,
-      maxX: cx + sx * 0.5,
+      cx,
+      cz,
+      halfW,
+      halfD,
+      rotY,
+      cosR,
+      sinR,
       minY: cy - sy * 0.5,
       maxY: cy + sy * 0.5,
-      minZ: cz - sz * 0.5,
-      maxZ: cz + sz * 0.5,
+      minX: cx - extX,
+      maxX: cx + extX,
+      minZ: cz - extZ,
+      maxZ: cz + extZ,
       active: true,
     };
     this.colliders.push(box);
     return box;
   }
 
+  /** Registers a solid vertical cylinder collider (tree trunks, boulders, flagpoles, radar mast). */
+  public addCylinderCollider(
+    id: string,
+    cx: number,
+    cz: number,
+    radius: number,
+    minY: number,
+    maxY: number
+  ): CylinderCollider {
+    const cyl: CylinderCollider = { id, cx, cz, radius, minY, maxY, active: true };
+    this.cylinders.push(cyl);
+    return cyl;
+  }
+
   public registerDestructible(item: DestructibleItem): void {
     item.mesh.metadata = { destructibleId: item.id };
+    if (item.collider) {
+      item.collider.destructibleId = item.id;
+      item.collider.destructibleKind = item.kind;
+    }
     this.items.push(item);
+  }
+
+  /**
+   * Resolves a horizontal circle against all active OBBs and static cylinders with exact penetration pushout
+   * and smooth multi-iteration wall sliding (zero corner trapping, zero inflated AABB air walls!).
+   */
+  public resolveCircleCollisions(
+    x: number,
+    y: number,
+    z: number,
+    entityHeight: number,
+    radius: number,
+    out: CircleResolveResult,
+    crushWalls = false,
+    includeCylinders = true
+  ): CircleResolveResult {
+    let px = x;
+    let pz = z;
+    let hit = false;
+    let nSumX = 0;
+    let nSumZ = 0;
+    const entMinY = y + 0.18;
+    const entMaxY = y + entityHeight;
+
+    const skin = 0.004;
+    for (let iter = 0; iter < 4; iter++) {
+      let movedThisPass = false;
+
+      // 1. Exact OBB collisions
+      for (let i = 0; i < this.colliders.length; i++) {
+        const col = this.colliders[i];
+        if (!col.active) continue;
+        if (entMaxY < col.minY || entMinY > col.maxY) continue;
+        if (px + radius < col.minX || px - radius > col.maxX || pz + radius < col.minZ || pz - radius > col.maxZ) {
+          continue;
+        }
+
+        // World -> OBB local space (inverse of Babylon LH Matrix.RotationY(rotY))
+        const dx = px - col.cx;
+        const dz = pz - col.cz;
+        const lx = dx * col.cosR - dz * col.sinR;
+        const lz = dx * col.sinR + dz * col.cosR;
+
+        const clx = lx < -col.halfW ? -col.halfW : lx > col.halfW ? col.halfW : lx;
+        const clz = lz < -col.halfD ? -col.halfD : lz > col.halfD ? col.halfD : lz;
+        const dlx = lx - clx;
+        const dlz = lz - clz;
+        const distSq = dlx * dlx + dlz * dlz;
+
+        if (distSq >= radius * radius) continue;
+
+        // Heavy tanks moving fast smash straight through destructible brick/sandbag cover walls!
+        if (crushWalls && col.destructibleKind === 'wall' && col.destructibleId) {
+          const item = this.items.find((it) => !it.destroyed && it.id === col.destructibleId);
+          if (item) {
+            this.applyDamage(item.id, 999, item.position);
+            continue;
+          }
+        }
+
+        let plx = 0;
+        let plz = 0;
+        if (distSq > 1e-8) {
+          const d = Math.sqrt(distSq);
+          const pen = radius - d + skin;
+          plx = (dlx / d) * pen;
+          plz = (dlz / d) * pen;
+        } else {
+          // Center inside OBB: push out along shallowest local axis
+          const penX = col.halfW - Math.abs(lx) + radius + skin;
+          const penZ = col.halfD - Math.abs(lz) + radius + skin;
+          if (penX < penZ) {
+            plx = lx >= 0 ? penX : -penX;
+          } else {
+            plz = lz >= 0 ? penZ : -penZ;
+          }
+        }
+
+        // Local push -> World push
+        const wx = plx * col.cosR + plz * col.sinR;
+        const wz = -plx * col.sinR + plz * col.cosR;
+        px += wx;
+        pz += wz;
+        const wLen = Math.hypot(wx, wz) || 1;
+        nSumX += wx / wLen;
+        nSumZ += wz / wLen;
+        hit = true;
+        movedThisPass = true;
+      }
+
+      // 2. Exact vertical cylinder collisions (tree trunks, boulders, flagpoles)
+      if (includeCylinders) {
+        for (let i = 0; i < this.cylinders.length; i++) {
+          const cyl = this.cylinders[i];
+          if (!cyl.active) continue;
+          if (entMaxY < cyl.minY || entMinY > cyl.maxY) continue;
+          const minR = radius + cyl.radius;
+          const dx = px - cyl.cx;
+          const dz = pz - cyl.cz;
+          const dSq = dx * dx + dz * dz;
+          if (dSq >= minR * minR) continue;
+          const d = Math.sqrt(dSq);
+          let nx = 1;
+          let nz = 0;
+          if (d > 1e-5) {
+            nx = dx / d;
+            nz = dz / d;
+          }
+          const pen = minR - d + skin;
+          px += nx * pen;
+          pz += nz * pen;
+          nSumX += nx;
+          nSumZ += nz;
+          hit = true;
+          movedThisPass = true;
+        }
+      }
+
+      if (!movedThisPass) break;
+    }
+
+    const nLen = Math.hypot(nSumX, nSumZ);
+    out.x = px;
+    out.z = pz;
+    out.hit = hit;
+    out.normalX = nLen > 1e-5 ? nSumX / nLen : 0;
+    out.normalZ = nLen > 1e-5 ? nSumZ / nLen : 0;
+    return out;
+  }
+
+  /** Fast check whether a circle at (x, y, z) overlaps ANY active static OBB or cylinder collider. */
+  public isCircleClear(x: number, y: number, z: number, entityHeight: number, radius: number, includeCylinders = true): boolean {
+    const entMinY = y + 0.18;
+    const entMaxY = y + entityHeight;
+    for (let i = 0; i < this.colliders.length; i++) {
+      const col = this.colliders[i];
+      if (!col.active) continue;
+      if (entMaxY < col.minY || entMinY > col.maxY) continue;
+      if (x + radius < col.minX || x - radius > col.maxX || z + radius < col.minZ || z - radius > col.maxZ) continue;
+      const dx = x - col.cx;
+      const dz = z - col.cz;
+      const lx = dx * col.cosR - dz * col.sinR;
+      const lz = dx * col.sinR + dz * col.cosR;
+      const clx = lx < -col.halfW ? -col.halfW : lx > col.halfW ? col.halfW : lx;
+      const clz = lz < -col.halfD ? -col.halfD : lz > col.halfD ? col.halfD : lz;
+      const dlx = lx - clx;
+      const dlz = lz - clz;
+      if (dlx * dlx + dlz * dlz < radius * radius) return false;
+    }
+    if (includeCylinders) {
+      for (let i = 0; i < this.cylinders.length; i++) {
+        const cyl = this.cylinders[i];
+        if (!cyl.active) continue;
+        if (entMaxY < cyl.minY || entMinY > cyl.maxY) continue;
+        const minR = radius + cyl.radius;
+        const dx = x - cyl.cx;
+        const dz = z - cyl.cz;
+        if (dx * dx + dz * dz < minR * minR) return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Exact swept 3D line segment intersection against all active OBB colliders (zero-GC!).
+   * Returns closest hit fraction `t` in [0, 1], or -1 if clear.
+   */
+  public raycastColliders(a: Vector3, b: Vector3): number {
+    let bestT = 2.0;
+    const segMinX = a.x < b.x ? a.x : b.x;
+    const segMaxX = a.x > b.x ? a.x : b.x;
+    const segMinY = a.y < b.y ? a.y : b.y;
+    const segMaxY = a.y > b.y ? a.y : b.y;
+    const segMinZ = a.z < b.z ? a.z : b.z;
+    const segMaxZ = a.z > b.z ? a.z : b.z;
+
+    for (let i = 0; i < this.colliders.length; i++) {
+      const col = this.colliders[i];
+      if (!col.active) continue;
+      if (
+        segMaxX < col.minX ||
+        segMinX > col.maxX ||
+        segMaxY < col.minY ||
+        segMinY > col.maxY ||
+        segMaxZ < col.minZ ||
+        segMinZ > col.maxZ
+      ) {
+        continue;
+      }
+
+      // Transform endpoints into OBB local space
+      const adx = a.x - col.cx;
+      const adz = a.z - col.cz;
+      const lax = adx * col.cosR - adz * col.sinR;
+      const laz = adx * col.sinR + adz * col.cosR;
+
+      const bdx = b.x - col.cx;
+      const bdz = b.z - col.cz;
+      const lbx = bdx * col.cosR - bdz * col.sinR;
+      const lbz = bdx * col.sinR + bdz * col.cosR;
+
+      let tMin = 0;
+      let tMax = 1;
+
+      const dX = lbx - lax;
+      if (Math.abs(dX) < 1e-6) {
+        if (lax < -col.halfW || lax > col.halfW) continue;
+      } else {
+        let t1 = (-col.halfW - lax) / dX;
+        let t2 = (col.halfW - lax) / dX;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+
+      const dY = b.y - a.y;
+      if (Math.abs(dY) < 1e-6) {
+        if (a.y < col.minY || a.y > col.maxY) continue;
+      } else {
+        let t1 = (col.minY - a.y) / dY;
+        let t2 = (col.maxY - a.y) / dY;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+
+      const dZ = lbz - laz;
+      if (Math.abs(dZ) < 1e-6) {
+        if (laz < -col.halfD || laz > col.halfD) continue;
+      } else {
+        let t1 = (-col.halfD - laz) / dZ;
+        let t2 = (col.halfD - laz) / dZ;
+        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+        if (t1 > tMin) tMin = t1;
+        if (t2 < tMax) tMax = t2;
+        if (tMin > tMax) continue;
+      }
+
+      if (tMin < bestT) bestT = tMin;
+    }
+
+    return bestT <= 1.0 ? bestT : -1;
   }
 
   /**

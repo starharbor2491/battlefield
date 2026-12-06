@@ -82,25 +82,52 @@ export class AudioManager {
 
   private async preloadSamples(): Promise<void> {
     if (!this.ctx) return;
-    await Promise.all(
-      Object.entries(this.SAMPLE_FILES).map(async ([key, url]) => {
-        try {
-          const resp = await fetch(url);
-          if (!resp.ok) return;
-          const arr = await resp.arrayBuffer();
-          if (this.ctx) {
-            const decoded = await this.ctx.decodeAudioData(arr);
-            this.buffers.set(key, decoded);
-          }
-        } catch {
-          // Fallback procedural audio covers any unavailable sample seamlessly
+    for (const [key, url] of Object.entries(this.SAMPLE_FILES)) {
+      if (!this.ctx) return;
+      try {
+        const resp = await fetch(url);
+        if (!resp.ok) continue;
+        const arr = await resp.arrayBuffer();
+        if (this.ctx) {
+          const decoded = await this.ctx.decodeAudioData(arr);
+          this.buffers.set(key, decoded);
         }
-      })
-    );
+      } catch {
+        // Fallback procedural audio covers any unavailable sample seamlessly
+      }
+    }
+  }
+
+  private activeVoices = 0;
+  private readonly maxVoices = 24;
+  private lastChannelMs = new Map<string, number>();
+
+  private canEmitVoice(channel: string, minIntervalMs: number, priority = false): boolean {
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return false;
+    if (this.activeVoices >= (priority ? this.maxVoices + 8 : this.maxVoices)) return false;
+    const nowMs = performance.now();
+    const prev = this.lastChannelMs.get(channel) ?? 0;
+    if (nowMs - prev < minIntervalMs) return false;
+    this.lastChannelMs.set(channel, nowMs);
+    return true;
+  }
+
+  private trackVoice(node: AudioScheduledSourceNode, tailNode?: AudioNode): void {
+    this.activeVoices++;
+    node.onended = () => {
+      this.activeVoices = Math.max(0, this.activeVoices - 1);
+      try {
+        node.disconnect();
+        tailNode?.disconnect();
+      } catch {
+        // Already disconnected
+      }
+    };
   }
 
   private playSample(key: string, gainVal: number, rate = 1.0, pan = 0, delay = 0): boolean {
     if (!this.ctx || !this.masterGain) return false;
+    if (this.activeVoices >= this.maxVoices + 8) return false;
     const buf = this.buffers.get(key);
     if (!buf) return false;
     const src = this.ctx.createBufferSource();
@@ -113,6 +140,7 @@ export class AudioManager {
     src.connect(g);
     g.connect(panner);
     panner.connect(this.masterGain);
+    this.trackVoice(src, panner);
     src.start(this.ctx.currentTime + delay);
     return true;
   }
@@ -122,6 +150,8 @@ export class AudioManager {
     distance = 0,
     pan = 0
   ): void {
+    const isPlayer = distance <= 2;
+    if (!this.canEmitVoice(isPlayer ? `p_gun_${type}` : 'ai_gun', isPlayer ? 22 : 55, isPlayer)) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const atten = distance <= 3 ? 1.0 : Math.max(0.03, 1 / (1 + distance * 0.045));
     if (atten < 0.04) return;
@@ -160,7 +190,7 @@ export class AudioManager {
   }
 
   private playSynthPunch(freq: number, gain: number, dur: number): void {
-    if (!this.ctx || !this.masterGain) return;
+    if (!this.ctx || !this.masterGain || this.activeVoices >= this.maxVoices + 8) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
@@ -171,6 +201,7 @@ export class AudioManager {
     g.gain.exponentialRampToValueAtTime(0.001, now + dur);
     osc.connect(g);
     g.connect(this.masterGain);
+    this.trackVoice(osc, g);
     osc.start(now);
     osc.stop(now + dur + 0.01);
   }
@@ -194,12 +225,15 @@ export class AudioManager {
     bp.connect(g);
     g.connect(p);
     p.connect(this.masterGain);
+    this.trackVoice(src, p);
     src.start(now);
     src.stop(now + 0.75);
     this.playSynthPunch(70, atten * 0.75, 0.24);
   }
 
   public playTankCannon(distance = 0, pan = 0): void {
+    const isNear = distance <= 8;
+    if (!this.canEmitVoice(isNear ? 'p_tank' : 'ai_tank', isNear ? 60 : 120, isNear)) return;
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
     const atten = distance <= 6 ? 1.0 : Math.max(0.06, 1 / (1 + distance * 0.018));
     const now = this.ctx.currentTime;
@@ -213,6 +247,7 @@ export class AudioManager {
     og.gain.exponentialRampToValueAtTime(0.001, now + 0.65);
     osc.connect(og);
     og.connect(this.masterGain);
+    this.trackVoice(osc, og);
     osc.start(now);
     osc.stop(now + 0.7);
 
@@ -232,11 +267,14 @@ export class AudioManager {
     lp.connect(ng);
     ng.connect(p);
     p.connect(this.masterGain);
+    this.trackVoice(noise, p);
     noise.start(now);
     noise.stop(now + 1.25);
   }
 
   public playExplosion(distance = 0, scale = 1.0, pan = 0): void {
+    const isNear = distance <= 12;
+    if (!this.canEmitVoice(isNear ? 'p_boom' : 'ai_boom', isNear ? 55 : 110, isNear)) return;
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
     const atten = Math.min(1, (distance <= 8 ? 1.0 : 1 / (1 + distance * 0.016)) * scale);
     if (atten < 0.04) return;

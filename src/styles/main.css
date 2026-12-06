@@ -243,7 +243,144 @@ html, body {
   margin-left: 6px;
 }
 
-/* ==================== TANK GUNNER OPTIC (AAA Armored Periscope Viewport) ==================== */
+/* ==================== SHARED VEHICLE MICRO-COMPONENTS ==================== */
+@keyframes heatPulse {
+  from { opacity: 1; filter: brightness(1.15); }
+  to { opacity: 0.42; filter: brightness(0.85); }
+}
+
+@keyframes pullUpFlash {
+  from { opacity: 1; box-shadow: 0 0 18px rgba(255, 59, 47, 0.72); border-color: #ff4d3d; }
+  to { opacity: 0.36; box-shadow: 0 0 4px rgba(251, 191, 36, 0.3); border-color: var(--amber-bright); }
+}
+
+@keyframes boostGlow {
+  from { box-shadow: 0 0 8px rgba(56, 189, 248, 0.75); filter: brightness(1.1); }
+  to { box-shadow: 0 0 16px rgba(103, 232, 249, 1); filter: brightness(1.3); }
+}
+
+.gear-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  padding: 1px 7px;
+  border-radius: 2px;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(15, 23, 36, 0.8);
+  color: var(--text-muted);
+}
+.gear-pill.fwd {
+  border-color: rgba(74, 222, 128, 0.65);
+  background: rgba(20, 83, 45, 0.55);
+  color: #86efac;
+}
+.gear-pill.rev {
+  border-color: rgba(245, 158, 11, 0.72);
+  background: rgba(120, 53, 15, 0.6);
+  color: #fde68a;
+}
+.gear-pill.turbo {
+  border-color: #67e8f9;
+  background: rgba(8, 145, 178, 0.55);
+  color: #ecfeff;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.7);
+}
+
+.water-pill {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  padding: 1px 5px;
+  border: 1px solid rgba(56, 189, 248, 0.78);
+  background: rgba(12, 74, 110, 0.75);
+  color: #bae6fd;
+  animation: heatPulse 0.6s infinite alternate;
+}
+
+.smoke-pill {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 1px 5px;
+  border: 1px solid rgba(148, 163, 184, 0.32);
+  background: rgba(15, 23, 36, 0.72);
+  color: var(--text-muted);
+}
+.smoke-pill.ready {
+  border-color: rgba(74, 222, 128, 0.52);
+  color: #bbf7d0;
+}
+.smoke-pill.cooling {
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+/* Shared bottom-center vehicle control bar dock — strictly bounded between Minimap (245px) and Vitals (320px)! */
+.veh-ctrl-dock {
+  position: fixed;
+  bottom: 14px;
+  left: 245px;
+  right: 320px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.veh-ctrl-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 5px 10px;
+  max-width: 100%;
+  background: rgba(7, 13, 21, 0.76);
+  border: 1px solid rgba(203, 218, 236, 0.18);
+  border-top: 1.5px solid rgba(56, 189, 248, 0.48);
+  padding: 4px 12px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  color: rgba(214, 228, 244, 0.88);
+  backdrop-filter: blur(5px);
+}
+
+.veh-ctrl-bar b {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.11);
+  padding: 0 4px;
+  margin-right: 3px;
+  font-weight: 700;
+}
+
+.veh-ctrl-bar.tank-bar {
+  border-top-color: rgba(251, 191, 36, 0.62);
+}
+
+.veh-ctrl-bar.jeep-bar {
+  border-top-color: rgba(56, 189, 248, 0.68);
+}
+
+.veh-ctrl-bar.heli-bar {
+  border-top-color: rgba(74, 222, 128, 0.58);
+  background: rgba(5, 13, 10, 0.72);
+  color: rgba(187, 247, 208, 0.92);
+  font-size: 9px;
+  gap: 4px 8px;
+  padding: 4px 10px;
+}
+
+.veh-ctrl-bar.heli-bar b {
+  color: #dcfce7;
+  background: rgba(74, 222, 128, 0.16);
+}
+
+/* ==================== TANK GUNNER OPTIC (1P Daylight & White-Hot FLIR) ==================== */
 #tank-optic {
   position: fixed;
   inset: 0;
@@ -271,14 +408,14 @@ html, body {
 
 .optic-frame {
   position: absolute;
-  top: 112px;
-  bottom: 22px;
-  left: 252px;
-  right: 324px;
+  top: 132px;
+  bottom: 20px;
+  left: 245px;
+  right: 320px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 12px 18px;
+  padding: 10px 16px;
   font-family: var(--font-mono);
   color: var(--green-hud);
   text-shadow: 0 1px 5px rgba(0, 0, 0, 0.96);
@@ -286,8 +423,8 @@ html, body {
 
 .optic-corner {
   position: absolute;
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   border-color: rgba(74, 222, 128, 0.72);
   border-style: solid;
   border-width: 0;
@@ -300,9 +437,10 @@ html, body {
 .optic-top-bar {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   font-size: 11px;
-  letter-spacing: 0.14em;
-  background: rgba(4, 14, 8, 0.64);
+  letter-spacing: 0.12em;
+  background: rgba(4, 14, 8, 0.68);
   padding: 5px 12px;
   border-bottom: 1px solid rgba(74, 222, 128, 0.30);
 }
@@ -362,21 +500,37 @@ html, body {
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
+  background: rgba(4, 14, 8, 0.62);
+  border-top: 1px solid rgba(74, 222, 128, 0.28);
+  padding: 7px 12px;
 }
 
 .optic-shell-status {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  min-width: 155px;
-  font-size: 11px;
+  min-width: 172px;
+  font-size: 10px;
 }
 
-.optic-reload-track {
-  width: 148px;
+.optic-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.optic-coax-head {
+  margin-top: 3px;
+}
+
+.optic-reload-track,
+.optic-heat-track {
+  width: 172px;
   height: 5px;
   background: rgba(74, 222, 128, 0.16);
-  border: 1px solid rgba(74, 222, 128, 0.42);
+  border: 1px solid rgba(74, 222, 128, 0.40);
+  overflow: hidden;
 }
 
 #tank-reload-fill {
@@ -384,30 +538,250 @@ html, body {
   width: 100%;
   background: var(--green-hud);
 }
+#tank-reload-fill.reloading {
+  background: var(--amber-bright);
+}
+
+#tank-optic-coax-fill {
+  height: 100%;
+  width: 0%;
+  background: #4ade80;
+}
+#tank-optic-coax-fill.warm { background: #f59e0b; }
+#tank-optic-coax-fill.overheat {
+  background: #ff3b2f;
+  animation: heatPulse 0.3s infinite alternate;
+}
+
+#tank-optic-coax-status.warm { color: var(--amber-bright); }
+#tank-optic-coax-status.overheat {
+  color: #ff5a36;
+  font-weight: 700;
+  animation: heatPulse 0.3s infinite alternate;
+}
+
+.optic-drive-widget {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  background: rgba(3, 11, 7, 0.68);
+  border: 1px solid rgba(74, 222, 128, 0.30);
+  padding: 5px 12px;
+  min-width: 88px;
+}
+
+.optic-drive-val-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+#tank-optic-speed {
+  font-family: var(--font-display);
+  font-size: 28px;
+  font-weight: 800;
+  line-height: 0.95;
+  color: #dcfce7;
+}
+
+.optic-drive-unit {
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  color: rgba(134, 239, 172, 0.8);
+}
 
 .optic-hull-widget {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  background: rgba(4, 14, 8, 0.56);
+  background: rgba(4, 14, 8, 0.64);
   border: 1px solid rgba(74, 222, 128, 0.30);
-  padding: 5px 10px;
+  padding: 4px 9px;
 }
 
-.optic-sub { font-size: 9px; letter-spacing: 0.12em; }
+.optic-sub { font-size: 8.5px; letter-spacing: 0.12em; }
 
 .optic-controls-hint {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
   gap: 3px;
-  font-size: 10px;
-  letter-spacing: 0.06em;
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
   color: rgba(187, 247, 208, 0.88);
+  white-space: nowrap;
 }
 
-/* ==================== HELICOPTER AVIONICS HUD (Frameless BF4 Vector Glass) ==================== */
+/* ==================== TANK 3RD-PERSON COMMANDER HUD ==================== */
+#tank-3p-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 21;
+  pointer-events: none;
+}
+
+.tank-3p-reticle {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.tank-3p-reticle-svg {
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.95));
+}
+
+#tank-3p-reload-ring.reloading {
+  stroke: #fbbf24;
+}
+
+#tank-3p-reload-ring.ready {
+  stroke: #4ade80;
+}
+
+.tank-3p-reticle-readout {
+  margin-top: -12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.98);
+}
+
+#tank-3p-reticle-status {
+  color: #86efac;
+  background: rgba(6, 12, 20, 0.65);
+  padding: 1px 6px;
+  border-radius: 2px;
+}
+#tank-3p-reticle-status.reloading {
+  color: var(--amber-bright);
+}
+
+#tank-3p-reticle-coax {
+  color: #ff5a36;
+  background: rgba(45, 10, 8, 0.84);
+  border: 1px solid rgba(255, 90, 54, 0.65);
+  padding: 1px 6px;
+  font-size: 9px;
+  animation: heatPulse 0.3s infinite alternate;
+}
+
+/* ==================== TACTICAL SCOUT HUMVEE / GAZ TIGR HUD ==================== */
+#jeep-hud {
+  position: fixed;
+  inset: 0;
+  z-index: 21;
+  pointer-events: none;
+}
+
+.jeep-1p-shield {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background:
+    linear-gradient(90deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 16% 18% / 24px 24px no-repeat,
+    linear-gradient(180deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 16% 18% / 24px 24px no-repeat,
+    linear-gradient(270deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 84% 18% / 24px 24px no-repeat,
+    linear-gradient(180deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 84% 18% / 24px 24px no-repeat,
+    linear-gradient(90deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 16% 80% / 24px 24px no-repeat,
+    linear-gradient(0deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 16% 80% / 24px 24px no-repeat,
+    linear-gradient(270deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 84% 80% / 24px 24px no-repeat,
+    linear-gradient(0deg, rgba(56, 189, 248, 0.48) 0 2px, transparent 2px) 84% 80% / 24px 24px no-repeat,
+    radial-gradient(ellipse 74% 72% at 50% 48%, transparent 56%, rgba(4, 10, 18, 0.48) 82%, rgba(2, 6, 12, 0.88) 100%);
+  box-shadow: inset 0 0 88px rgba(8, 22, 36, 0.68);
+}
+
+#jeep-hud.jeep-1p .jeep-1p-shield {
+  display: block;
+}
+
+#jeep-1p-badge {
+  position: fixed;
+  top: 132px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: #bae6fd;
+  background: rgba(7, 15, 24, 0.82);
+  border: 1px solid rgba(56, 189, 248, 0.52);
+  border-bottom: 2px solid var(--amber-bright);
+  padding: 3px 14px;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+  white-space: nowrap;
+}
+
+.jeep-reticle {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.jeep-reticle-svg {
+  filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.96));
+}
+
+.jeep-reticle-heat {
+  margin-top: -12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.jeep-reticle-heat-track {
+  width: 68px;
+  height: 4px;
+  background: rgba(8, 14, 24, 0.78);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  overflow: hidden;
+  border-radius: 2px;
+}
+
+#jeep-reticle-heat-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #4ade80);
+}
+#jeep-reticle-heat-fill.warm {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+#jeep-reticle-heat-fill.overheat {
+  background: #ff3b2f;
+  animation: heatPulse 0.28s infinite alternate;
+}
+
+#jeep-reticle-heat-label {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: rgba(186, 230, 253, 0.86);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
+}
+#jeep-reticle-heat-label.warm { color: var(--amber-bright); }
+#jeep-reticle-heat-label.overheat {
+  color: #ff5a36;
+  animation: heatPulse 0.28s infinite alternate;
+}
+
+/* ==================== HELICOPTER AVIONICS HUD (AH-64D Apache & Mi-28N Havoc) ==================== */
 #heli-hud {
   position: fixed;
   inset: 0;
@@ -419,61 +793,252 @@ html, body {
   justify-content: center;
   font-family: var(--font-mono);
   color: var(--green-hud);
-  text-shadow: 0 0 8px rgba(74, 222, 128, 0.35), 0 1px 4px rgba(0, 0, 0, 0.95);
+  text-shadow: 0 0 8px rgba(74, 222, 128, 0.35), 0 1px 4px rgba(0, 0, 0, 0.96);
+}
+
+.heli-1p-canopy {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background:
+    radial-gradient(ellipse 76% 74% at 50% 48%, transparent 58%, rgba(4, 14, 9, 0.38) 84%, rgba(2, 7, 5, 0.82) 100%);
+}
+
+#heli-hud.heli-1p .heli-1p-canopy {
+  display: block;
+}
+
+#heli-airframe-tag {
+  position: fixed;
+  top: 132px;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.18em;
+  color: rgba(167, 243, 208, 0.95);
+  background: rgba(5, 14, 11, 0.74);
+  border: 1px solid rgba(74, 222, 128, 0.42);
+  padding: 3px 12px;
+  white-space: nowrap;
+}
+
+#heli-low-alt-warn {
+  position: fixed;
+  top: calc(50% - 132px);
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: var(--font-display);
+  font-size: 20px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: #fecaca;
+  background: rgba(127, 29, 29, 0.88);
+  border: 2px solid #ff4d3d;
+  padding: 3px 18px;
+  text-shadow: 0 0 10px rgba(255, 59, 47, 0.85);
+  animation: pullUpFlash 0.32s infinite alternate;
+  white-space: nowrap;
+  z-index: 2;
 }
 
 .heli-avionics {
   display: flex;
   align-items: center;
-  gap: 96px;
-}
-
-.heli-left-tape, .heli-right-tape {
-  width: 82px;
-  padding: 14px 10px;
-  background: rgba(4, 12, 10, 0.38);
-  text-align: center;
+  gap: 72px;
 }
 
 .heli-left-tape {
-  border-right: 2px solid rgba(74, 222, 128, 0.78);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 11px;
+  background: rgba(4, 12, 10, 0.46);
+  border-right: 2px solid rgba(74, 222, 128, 0.82);
   border-top: 1px solid rgba(74, 222, 128, 0.35);
   border-bottom: 1px solid rgba(74, 222, 128, 0.35);
+}
+
+.heli-coll-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+}
+
+.heli-coll-label {
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+  opacity: 0.82;
+}
+
+.heli-coll-track {
+  position: relative;
+  width: 10px;
+  height: 62px;
+  background: rgba(74, 222, 128, 0.12);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  overflow: hidden;
+}
+
+.heli-coll-zero {
+  position: absolute;
+  left: -1px;
+  right: -1px;
+  top: 50%;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.72);
+  z-index: 2;
+}
+
+#heli-coll-fill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 50%;
+  height: 0%;
+  background: #4ade80;
+}
+#heli-coll-fill.descend {
+  background: #f59e0b;
+}
+
+.heli-coll-val {
+  font-size: 8.5px;
+  font-weight: 700;
+  min-width: 28px;
+  text-align: center;
+}
+
+.heli-spd-col {
+  min-width: 58px;
   text-align: right;
 }
 
 .heli-right-tape {
-  border-left: 2px solid rgba(74, 222, 128, 0.78);
+  min-width: 90px;
+  padding: 10px 12px;
+  background: rgba(4, 12, 10, 0.46);
+  border-left: 2px solid rgba(74, 222, 128, 0.82);
   border-top: 1px solid rgba(74, 222, 128, 0.35);
   border-bottom: 1px solid rgba(74, 222, 128, 0.35);
   text-align: left;
 }
 
-.heli-tape-label { font-size: 10px; letter-spacing: 0.18em; opacity: 0.85; }
-.heli-tape-val { font-size: 28px; font-weight: 700; line-height: 1.08; }
-.heli-tape-unit { font-size: 9px; opacity: 0.75; }
+.heli-tape-label { font-size: 9.5px; letter-spacing: 0.16em; opacity: 0.85; }
+.heli-tape-val { font-size: 28px; font-weight: 700; line-height: 1.05; }
+.heli-tape-unit { font-size: 8.5px; opacity: 0.76; letter-spacing: 0.1em; }
+
+.heli-vsi-row {
+  margin-top: 5px;
+  padding-top: 4px;
+  border-top: 1px solid rgba(74, 222, 128, 0.25);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 10px;
+}
+
+.heli-vsi-lbl {
+  font-size: 8.5px;
+  opacity: 0.75;
+}
+
+#heli-vsi {
+  font-weight: 700;
+  color: #86efac;
+}
+#heli-vsi.sink { color: var(--amber-bright); }
+#heli-vsi.danger { color: #ff5a36; }
 
 .heli-center-reticle {
   position: relative;
-  width: 240px;
-  height: 160px;
+  width: 248px;
+  height: 152px;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
 }
 
-#heli-horizon-bar {
-  width: 176px;
-  height: 2px;
-  border-left: 56px solid rgba(74, 222, 128, 0.85);
-  border-right: 56px solid rgba(74, 222, 128, 0.85);
-  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.95));
-  transition: transform 0.05s linear;
+.heli-horizon-clip {
+  position: relative;
+  width: 248px;
+  height: 146px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  -webkit-mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
+  mask-image: linear-gradient(180deg, transparent 0%, #000 18%, #000 82%, transparent 100%);
 }
+
+#heli-horizon-bar {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  will-change: transform;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.96));
+}
+
+.heli-pitch-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.hp-deg {
+  font-size: 9px;
+  font-weight: 700;
+  opacity: 0.82;
+  min-width: 20px;
+  text-align: center;
+}
+
+.hp-bar {
+  width: 34px;
+  height: 2px;
+}
+.hp-bar.solid {
+  background: rgba(74, 222, 128, 0.82);
+}
+.hp-bar.dashed {
+  background: repeating-linear-gradient(90deg, rgba(74, 222, 128, 0.82) 0 7px, transparent 7px 12px);
+}
+
+.hp-gap {
+  width: 44px;
+}
+.hp-gap.wide {
+  width: 58px;
+}
+
+.hp-wing {
+  position: relative;
+  width: 64px;
+  height: 2px;
+  background: rgba(74, 222, 128, 0.94);
+}
+.hp-wing.left::after,
+.hp-wing.right::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  width: 2px;
+  height: 7px;
+  background: rgba(74, 222, 128, 0.94);
+}
+.hp-wing.left::after { right: 0; }
+.hp-wing.right::after { left: 0; }
 
 .heli-pipper {
   position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
   width: 22px;
   height: 22px;
   border: 2px solid var(--amber-bright);
@@ -484,45 +1049,133 @@ html, body {
 .heli-pipper::after {
   content: '';
   position: absolute;
-  inset: 8px;
+  inset: 7px;
   background: var(--amber-bright);
   border-radius: 50%;
 }
 
-.heli-status-pills {
+.heli-gunship-weapons {
   position: fixed;
-  bottom: 48px;
+  bottom: 82px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
-  gap: 12px;
+  flex-direction: column;
+  gap: 5px;
+  width: 244px;
+  background: rgba(4, 13, 10, 0.78);
+  border: 1px solid rgba(74, 222, 128, 0.38);
+  padding: 6px 10px;
+}
+
+.heli-hydra-row,
+.heli-cannon-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 9.5px;
+}
+
+.heli-wpn-tag {
+  min-width: 36px;
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  opacity: 0.86;
+}
+
+#heli-rocket-rack {
+  flex: 1;
+  display: grid;
+  grid-template-columns: repeat(12, 1fr);
+  gap: 3px;
+  align-items: center;
+}
+
+.hydra-pip {
+  height: 9px;
+  border-radius: 1px;
+  border: 1px solid rgba(74, 222, 128, 0.28);
+  background: rgba(74, 222, 128, 0.07);
+}
+.hydra-pip.loaded {
+  background: #4ade80;
+  border-color: #86efac;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.75);
+}
+
+#heli-rockets {
+  min-width: 32px;
+  text-align: right;
   font-size: 10px;
-  letter-spacing: 0.10em;
+  color: #dcfce7;
+}
+
+.heli-heat-track {
+  flex: 1;
+  height: 6px;
+  background: rgba(74, 222, 128, 0.14);
+  border: 1px solid rgba(74, 222, 128, 0.38);
+  overflow: hidden;
+}
+
+#heli-cannon-heat-fill {
+  height: 100%;
+  width: 0%;
+  background: #4ade80;
+}
+#heli-cannon-heat-fill.warm { background: #f59e0b; }
+#heli-cannon-heat-fill.overheat {
+  background: #ff3b2f;
+  animation: heatPulse 0.28s infinite alternate;
+}
+
+#heli-cannon-heat-status {
+  min-width: 32px;
+  text-align: right;
+  font-size: 9px;
+  font-weight: 700;
+}
+#heli-cannon-heat-status.warm { color: var(--amber-bright); }
+#heli-cannon-heat-status.overheat {
+  color: #ff5a36;
+  animation: heatPulse 0.28s infinite alternate;
+}
+
+.heli-status-dock {
+  position: fixed;
+  bottom: 46px;
+  left: 245px;
+  right: 320px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.heli-status-pills {
+  display: flex;
+  gap: 8px;
+  font-size: 9.5px;
+  letter-spacing: 0.09em;
   white-space: nowrap;
 }
 
 .heli-status-pills span {
-  background: rgba(5, 14, 11, 0.78);
+  background: rgba(5, 14, 11, 0.80);
   border: 1px solid rgba(74, 222, 128, 0.44);
-  padding: 3px 10px;
+  padding: 2px 9px;
   border-radius: 2px;
   color: rgba(167, 243, 208, 0.98);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.55);
 }
 
-.heli-weapons-bar {
-  position: fixed;
-  bottom: 16px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: flex;
-  gap: 14px;
-  background: rgba(6, 12, 10, 0.62);
-  border-top: 1px solid rgba(74, 222, 128, 0.35);
-  padding: 4px 14px;
-  font-size: 10px;
-  letter-spacing: 0.06em;
-  white-space: nowrap;
+.heli-status-pills span.warn {
+  border-color: rgba(245, 158, 11, 0.72);
+  color: #fde68a;
+}
+
+.heli-status-pills span.active-mode {
+  border-color: rgba(56, 189, 248, 0.72);
+  color: #bae6fd;
 }
 
 /* ==================== COMBAT HUD ==================== */
@@ -702,6 +1355,14 @@ html, body {
   padding: 7px 12px;
 }
 
+#capture-banner.below-aim-banner {
+  margin-top: 38px;
+}
+
+#capture-banner.in-optic {
+  margin-top: 86px;
+}
+
 .cap-header {
   display: flex;
   align-items: center;
@@ -878,6 +1539,46 @@ html, body {
   filter: drop-shadow(0 0 8px rgba(255, 45, 25, 0.85));
 }
 
+/* Pointer-Lock / Mouse Aim Tactical Pill (below Conquest Bar cleanly above vehicle optics) */
+#aim-lock-banner {
+  position: absolute;
+  top: 96px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 16px;
+  background: rgba(7, 15, 26, 0.88);
+  border: 1px solid rgba(56, 189, 248, 0.78);
+  box-shadow: 0 0 16px rgba(56, 189, 248, 0.30), 0 3px 12px rgba(0, 0, 0, 0.65);
+  border-radius: 2px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  color: #e0f2fe;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 26;
+  backdrop-filter: blur(6px);
+}
+
+#aim-lock-banner.in-optic {
+  top: 86px;
+  padding: 3px 13px;
+  font-size: 9.5px;
+}
+
+.alb-pulse {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #38bdf8;
+  box-shadow: 0 0 8px #38bdf8;
+  animation: pulseDot 0.9s infinite alternate;
+}
+
 /* Center Banner (Objective Captured / Levolution) */
 #center-banner {
   position: absolute;
@@ -1052,19 +1753,43 @@ html, body {
   gap: 8px;
 }
 
-#tank-3p-compass {
+#tank-3p-compass,
+#jeep-dash {
   width: 286px;
   display: flex;
-  align-items: center;
-  gap: 12px;
-  background: rgba(8, 14, 22, 0.84);
-  border: 1px solid rgba(56, 189, 248, 0.38);
-  border-right: 3px solid var(--amber-bright);
-  padding: 5px 12px;
-  backdrop-filter: blur(6px);
+  flex-direction: column;
+  gap: 6px;
+  background: rgba(8, 14, 22, 0.86);
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  padding: 7px 12px 8px;
+  backdrop-filter: blur(8px);
 }
 
-.t3p-meta {
+#tank-3p-compass {
+  border-right: 3px solid var(--amber-bright);
+}
+
+#jeep-dash {
+  border-right: 3px solid var(--us-blue);
+}
+
+.t3p-top-row,
+.jd-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.t3p-azimuth,
+.jd-azimuth {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.t3p-az-meta,
+.jd-az-meta {
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -1072,20 +1797,140 @@ html, body {
 }
 
 .t3p-title {
-  font-size: 9px;
+  font-size: 8.5px;
   letter-spacing: 0.14em;
   color: var(--us-blue);
 }
 
-#tank-3p-deg {
-  font-size: 12px;
+#tank-3p-deg,
+#jeep-turret-deg {
+  font-size: 14px;
   font-weight: 700;
   color: var(--amber-bright);
+  line-height: 1.1;
 }
 
-.t3p-hint {
+.t3p-drive-block,
+.jd-drive-block {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 2px;
+}
+
+.t3p-spd-row,
+.jd-spd-row {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+#tank-3p-speed,
+#jeep-speed {
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 800;
+  line-height: 0.9;
+  color: #f8fafc;
+}
+
+.t3p-unit {
+  font-family: var(--font-mono);
   font-size: 9px;
   color: var(--text-muted);
+  letter-spacing: 0.08em;
+}
+
+.t3p-gear-row,
+.jd-gear-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.t3p-bars,
+.jd-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 5px;
+  border-top: 1px solid rgba(203, 218, 236, 0.14);
+}
+
+.t3p-bar-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.t3p-bar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.09em;
+  color: var(--text-muted);
+}
+
+.t3p-val {
+  font-weight: 700;
+  color: #cbd5e1;
+}
+.t3p-val.ready { color: #4ade80; }
+.t3p-val.reloading { color: var(--amber-bright); }
+.t3p-val.warm { color: var(--amber-bright); }
+.t3p-val.boost { color: #38bdf8; }
+.t3p-val.boosting { color: #67e8f9; text-shadow: 0 0 8px rgba(56, 189, 248, 0.8); }
+.t3p-val.overheat {
+  color: #ff5a36;
+  animation: heatPulse 0.28s infinite alternate;
+}
+
+.t3p-track {
+  width: 100%;
+  height: 5px;
+  background: rgba(255, 255, 255, 0.10);
+  border: 1px solid rgba(203, 218, 236, 0.18);
+  overflow: hidden;
+}
+
+#tank-3p-reload-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #22c55e, #4ade80);
+}
+#tank-3p-reload-fill.reloading {
+  background: linear-gradient(90deg, #d97706, #fbbf24);
+}
+
+#tank-3p-coax-fill,
+#jeep-heat-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #38bdf8, #4ade80);
+}
+#tank-3p-coax-fill.warm,
+#jeep-heat-fill.warm {
+  background: linear-gradient(90deg, #f59e0b, #fbbf24);
+}
+#tank-3p-coax-fill.overheat,
+#jeep-heat-fill.overheat {
+  background: #ff3b2f;
+  animation: heatPulse 0.28s infinite alternate;
+}
+
+#jeep-boost-fill {
+  height: 100%;
+  width: 100%;
+  background: linear-gradient(90deg, #0284c7, #38bdf8);
+}
+#jeep-boost-fill.boosting {
+  background: linear-gradient(90deg, #22d3ee, #a5f3fc);
+  animation: boostGlow 0.35s infinite alternate;
+}
+#jeep-boost-fill.low {
+  background: linear-gradient(90deg, #b45309, #f59e0b);
 }
 
 #infantry-vitals-panel,
@@ -1235,6 +2080,8 @@ html, body {
 #veh-hud-seat { font-size: 11px; color: var(--amber-bright); font-family: var(--font-mono); }
 .vital-label { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
 #veh-armor-fill { height: 100%; background: var(--us-blue); transition: width 0.15s; }
+#veh-armor-fill.damaged { background: var(--amber); }
+#veh-armor-fill.critical { background: var(--ru-red); animation: heatPulse 0.45s infinite alternate; }
 .veh-extra-row {
   display: flex;
   justify-content: space-between;
@@ -1352,7 +2199,7 @@ html, body {
 .menu-panel {
   position: relative;
   z-index: 2;
-  width: min(490px, 92vw);
+  width: min(640px, 94vw);
   display: flex;
   flex-direction: column;
   gap: 18px;
@@ -1387,7 +2234,7 @@ html, body {
   font-size: 15px;
   line-height: 1.45;
   color: #cbd5e1;
-  max-width: 440px;
+  max-width: 520px;
 }
 
 .btn-primary-bf {
@@ -1488,10 +2335,11 @@ html, body {
 }
 
 .menu-controls-card {
-  background: rgba(9, 15, 23, 0.78);
+  background: rgba(9, 15, 23, 0.82);
   border: 1px solid var(--border-dim);
   border-left: 2px solid var(--amber);
-  padding: 11px 15px;
+  padding: 11px 16px;
+  overflow: hidden;
 }
 
 .controls-title {
@@ -1504,14 +2352,23 @@ html, body {
 
 .controls-columns {
   display: grid;
-  grid-template-columns: max-content max-content;
-  gap: 5px 18px;
-  font-size: 11.5px;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 18px;
+  font-size: 11px;
   color: #cbd5e1;
 }
 
 .controls-columns > div {
-  white-space: nowrap;
+  white-space: normal;
+  line-height: 1.45;
+}
+
+.controls-columns > .ctrl-wide {
+  grid-column: 1 / -1;
+  padding-top: 4px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  white-space: normal;
+  font-size: 11px;
 }
 
 .controls-columns span {
@@ -1681,19 +2538,21 @@ html, body {
   letter-spacing: 0.12em;
   color: var(--amber-bright);
   margin-right: 2px;
+  white-space: nowrap;
 }
 
 .veh-deploy-btn {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 4px 9px;
+  padding: 4px 8px;
   background: rgba(16, 28, 44, 0.9);
   border: 1px solid rgba(56, 189, 248, 0.36);
   color: #e2e8f0;
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: 9.5px;
   font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
   transition: border-color 0.12s, background 0.12s, box-shadow 0.12s;
 }
@@ -2122,4 +2981,118 @@ html, body {
   font-family: var(--font-mono);
   font-size: 9px;
   color: var(--text-muted);
+}
+
+/* ==================== BESPOKE ARCHITECTURAL FADERS, FOCUS RINGS & ZERO-CLS POLISH ==================== */
+.setting-block input[type="range"],
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+  margin: -6px 0;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.55), rgba(56, 189, 248, 0.22));
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 18px;
+  margin-top: -8px;
+  background: #38bdf8;
+  border: 1px solid #e0f2fe;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+  transition: transform 110ms cubic-bezier(0.22, 1, 0.36, 1), background-color 110ms ease;
+}
+
+input[type="range"]:active::-webkit-slider-thumb {
+  transform: scale(1.12);
+  background: #7dd3fc;
+}
+
+input[type="range"]::-moz-range-track {
+  height: 4px;
+  background: linear-gradient(90deg, rgba(56, 189, 248, 0.55), rgba(56, 189, 248, 0.22));
+  border: 1px solid rgba(148, 163, 184, 0.28);
+}
+
+input[type="range"]::-moz-range-thumb {
+  width: 12px;
+  height: 18px;
+  border-radius: 0;
+  background: #38bdf8;
+  border: 1px solid #e0f2fe;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.55);
+}
+
+button:focus-visible,
+input[type="range"]:focus-visible,
+.class-card:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
+}
+
+.btn-primary-bf:active,
+.btn-secondary-bf:active,
+.veh-deploy-btn:active,
+.seg-group button:active,
+#btn-deploy-now:active {
+  transform: scale(0.97);
+}
+
+/* Enforce zero-jitter tabular numerals across all live telemetry readouts */
+#hud-us-tickets,
+#hud-ru-tickets,
+#hud-timer,
+#hud-fps,
+#compass-deg,
+#hud-ammo-mag,
+#hud-ammo-res,
+#hud-hp-num,
+#hud-veh-hp-num,
+#tank-3p-speed,
+#tank-3p-turret-deg,
+#tank-optic-speed,
+#tank-optic-range,
+#jeep-speed,
+#jeep-turret-deg,
+#heli-spd,
+#heli-alt,
+#heli-vsi,
+#heli-coll-val,
+#heli-rockets,
+#deploy-tickets-us,
+#deploy-tickets-ru,
+#scope-range,
+.sb-table {
+  font-variant-numeric: tabular-nums;
+}
+
+#hud-bottom-right,
+#hud-bottom-left,
+#hud-top-center,
+#tank-3p-compass,
+#jeep-dash,
+.heli-left-tape,
+.heli-right-tape,
+.heli-gunship-weapons {
+  contain: layout style;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

@@ -55,9 +55,11 @@ const MODEL_MANIFEST: Record<string, string> = {
   soldier_us: './models/soldier_us.glb',
   tank_us: './models/tank_us.glb',
   tank_ru: './models/tank_ru.glb',
-  jeep: './models/jeep.glb',
+  jeep_us: './models/jeep_us.glb',
+  jeep_ru: './models/jeep_ru.glb',
   truck: './models/truck.glb',
-  helicopter: './models/helicopter.glb',
+  heli_us: './models/heli_us.glb',
+  heli_ru: './models/heli_ru.glb',
   jet_f15: './models/jet_f15.glb',
   weapon_ar: './models/weapon_ar.glb',
   weapon_smg: './models/weapon_smg.glb',
@@ -78,6 +80,24 @@ const MODEL_MANIFEST: Record<string, string> = {
   ph_boulder: './models/ph/rock_09/rock_09_1k.gltf',
   ph_rock: './models/ph/rock_07/rock_07_1k.gltf',
   ph_shrub: './models/ph/shrub_03/shrub_03_1k.gltf',
+};
+
+/** Exact verified rotY aligning each Sketchfab weapon/vehicle nose/muzzle cleanly down +Z */
+export const VERIFIED_MODEL_ROTY: Record<string, number> = {
+  tank_us: 0,
+  tank_ru: Math.PI * 0.5,
+  jeep_us: 0,
+  jeep_ru: 0,
+  heli_us: Math.PI * 0.5,
+  heli_ru: 0,
+  jet_f15: Math.PI,
+  truck: 0,
+  weapon_ar: Math.PI,
+  weapon_smg: 0,
+  weapon_lmg: 0,
+  weapon_sniper: 0,
+  weapon_pistol: -Math.PI * 0.5,
+  weapon_rpg: Math.PI,
 };
 
 export class AssetManager {
@@ -181,6 +201,11 @@ export class AssetManager {
             const rootUrl = url.slice(0, lastSlash + 1);
             const filename = url.slice(lastSlash + 1);
             const container = await SceneLoader.LoadAssetContainerAsync(rootUrl, filename, this.scene);
+            // Strip any stray embedded glTF cameras or lights so Sketchfab assets never pollute scene lighting!
+            for (const cam of container.cameras.slice()) cam.dispose();
+            container.cameras.length = 0;
+            for (const lgt of container.lights.slice()) lgt.dispose();
+            container.lights.length = 0;
             this.upgradeMaterials(key, container);
             this.containers.set(key, container);
             this.loadedCount++;
@@ -204,21 +229,23 @@ export class AssetManager {
   }
 
   /**
-   * Upgrades weapon, vehicle, and village building materials into cohesive, war-torn Battlefield PBR:
-   * - Weapons: weathered tactical gunmetal & polymer with HDRI specular readability (never pitch-black!)
-   * - EOTech Holo Sight: crystal-clear AR-coated translucent lens_glass + glowing crimson reticle_glass!
-   * - Village Buildings: desaturated war-torn Eastern European plaster/concrete (no cartoon mint-green!)
+   * Calibrates Sketchfab & Poly Haven PBR materials into cohesive, war-torn Battlefield lighting
+   * while PRESERVING genuine Sketchfab PBR albedo/normal/roughness textures!
    */
   private upgradeMaterials(key: string, container: AssetContainer): void {
     const isWeapon = key.startsWith('weapon_') || key === 'prop_ammo_box';
-    const isVehicle = key.startsWith('tank_') || key === 'jeep' || key === 'truck' || key === 'helicopter' || key === 'jet_f15';
+    const isVehicle =
+      key.startsWith('tank_') ||
+      key.startsWith('jeep_') ||
+      key.startsWith('heli_') ||
+      key === 'truck' ||
+      key === 'jet_f15';
     const isBuilding = key.startsWith('env_building');
 
     for (const mat of container.materials) {
       if (mat instanceof PBRMaterial) {
         const mName = (mat.name ?? '').toLowerCase();
         if (key === 'weapon_holo' && mName.includes('lens')) {
-          // Crystal-clear anti-reflective tinted holographic optic window (unlit so muzzle light NEVER causes whiteout!)
           mat.unlit = true;
           mat.albedoColor = new Color3(0.05, 0.14, 0.17);
           mat.emissiveColor = Color3.Black();
@@ -233,7 +260,6 @@ export class AssetManager {
           continue;
         }
         if (key === 'weapon_holo' && mName.includes('reticle')) {
-          // Crisp illuminated crimson EOTech 65-MOA ring & 1-MOA center dot!
           mat.unlit = true;
           mat.albedoColor = new Color3(1.0, 0.14, 0.06);
           mat.emissiveColor = new Color3(1.0, 0.16, 0.06);
@@ -244,39 +270,33 @@ export class AssetManager {
         }
 
         if (isWeapon) {
-          const emMag = mat.emissiveColor ? mat.emissiveColor.r + mat.emissiveColor.g + mat.emissiveColor.b : 0;
-          const alMag = mat.albedoColor ? mat.albedoColor.r + mat.albedoColor.g + mat.albedoColor.b : 0;
-          if (mat.unlit || (emMag > 0.05 && alMag < 0.05)) {
-            const baseCol = emMag > 0.05 ? mat.emissiveColor.clone() : mat.albedoColor.clone();
-            mat.unlit = false;
-            mat.albedoColor = baseCol;
-            mat.emissiveColor = Color3.Black();
-          }
-          if (mat.emissiveTexture && !mat.albedoTexture) {
-            mat.albedoTexture = mat.emissiveTexture;
-            mat.emissiveTexture = null;
-          }
-          mat.emissiveColor = Color3.Black();
           mat.unlit = false;
-          // Matte parkerized cool tactical gunmetal & dark anodized aluminum (eliminates warm champagne specular glare!)
-          const c = mat.albedoColor ?? new Color3(0.15, 0.16, 0.18);
-          const lum = c.r * 0.30 + c.g * 0.59 + c.b * 0.11;
-          mat.albedoColor = new Color3(
-            Math.max(0.08, Math.min(0.22, lum * 0.74 + c.r * 0.12)),
-            Math.max(0.085, Math.min(0.23, lum * 0.76 + c.g * 0.12)),
-            Math.max(0.095, Math.min(0.25, lum * 0.80 + c.b * 0.12))
-          );
-          if (!mat.bumpTexture && this.textures?.steelNor) {
-            mat.bumpTexture = this.textures.steelNor;
-            mat.bumpTexture.level = 0.30;
+          mat.emissiveColor = Color3.Black();
+          if (mat.albedoTexture) {
+            // Preserve genuine Sketchfab PBR weapon textures! Calibrate exposure so dark steel reads crisply.
+            mat.albedoColor = new Color3(1.0, 1.0, 1.0);
+            mat.metallic = Math.min(mat.metallic ?? 0.35, 0.52);
+            mat.roughness = Math.max(mat.roughness ?? 0.55, 0.38);
+            mat.environmentIntensity = 0.72;
+          } else {
+            const c = mat.albedoColor ?? new Color3(0.15, 0.16, 0.18);
+            const lum = c.r * 0.30 + c.g * 0.59 + c.b * 0.11;
+            mat.albedoColor = new Color3(
+              Math.max(0.08, Math.min(0.24, lum * 0.74 + c.r * 0.14)),
+              Math.max(0.085, Math.min(0.25, lum * 0.76 + c.g * 0.14)),
+              Math.max(0.095, Math.min(0.27, lum * 0.80 + c.b * 0.14))
+            );
+            if (!mat.bumpTexture && this.textures?.steelNor) {
+              mat.bumpTexture = this.textures.steelNor;
+              mat.bumpTexture.level = 0.30;
+            }
+            mat.metallic = 0.24;
+            mat.roughness = 0.68;
+            mat.specularIntensity = 0.26;
+            mat.environmentIntensity = 0.48;
           }
-          mat.metallic = 0.20;
-          mat.roughness = 0.74;
-          mat.specularIntensity = 0.22;
-          mat.environmentIntensity = 0.40;
           mat.backFaceCulling = false;
         } else if (isBuilding) {
-          // Heavily weathered war-torn Eastern European concrete, brick & scorched stucco (never clean dollhouse grey!)
           const c = mat.albedoColor ?? new Color3(0.56, 0.53, 0.48);
           const lum = c.r * 0.299 + c.g * 0.587 + c.b * 0.114;
           const desat = new Color3(
@@ -293,11 +313,28 @@ export class AssetManager {
           mat.roughness = 0.94;
           mat.environmentIntensity = 0.62;
         } else if (isVehicle) {
-          mat.metallic = Math.max(mat.metallic ?? 0.32, 0.36);
-          mat.roughness = Math.min(mat.roughness ?? 0.54, 0.52);
-          mat.environmentIntensity = 1.05;
+          // Preserve genuine Sketchfab CC-BY vehicle textures & decals with balanced CARC military PBR response!
+          mat.backFaceCulling = false;
+          mat.unlit = false;
+          const isGlass = mName.includes('glass') || mName.includes('mirror') || mName.includes('window');
+          if (isGlass) {
+            mat.metallic = 0.22;
+            mat.roughness = 0.18;
+            mat.environmentIntensity = 0.92;
+          } else {
+            mat.metallic = Math.min(mat.metallic ?? 0.28, 0.48);
+            mat.roughness = Math.max(mat.roughness ?? 0.64, 0.46);
+            mat.environmentIntensity = key === 'heli_ru' ? 1.15 : 0.86;
+            if (key === 'heli_ru' && mat.albedoColor) {
+              // Lift Mi-28N dark charcoal hull slightly so panel lines read crisply against golden sky
+              mat.albedoColor = new Color3(
+                Math.min(1, mat.albedoColor.r * 1.45 + 0.08),
+                Math.min(1, mat.albedoColor.g * 1.48 + 0.09),
+                Math.min(1, mat.albedoColor.b * 1.42 + 0.07)
+              );
+            }
+          }
         } else if (key === 'ph_shrub') {
-          // Ground-matched matte Caucasus olive-sage shrub (kills pale yellow glowing weed tufts!)
           mat.metallicTexture = null;
           mat.microSurfaceTexture = null;
           mat.albedoColor = new Color3(0.52, 0.60, 0.42);
@@ -308,8 +345,6 @@ export class AssetManager {
           mat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
           mat.environmentIntensity = 0.40;
         } else if (key === 'ph_boulder' || key === 'ph_rock') {
-          // Neutralize orange sandstone / dark-chocolate contrast with weathered grey Caucasus granite albedo
-          // while preserving genuine CC0 Poly Haven 1K photogrammetry rock normal maps!
           mat.metallicTexture = null;
           mat.microSurfaceTexture = null;
           mat.albedoTexture = this.getGraniteRockTexture();
@@ -367,10 +402,12 @@ export class AssetManager {
   }
 
   /**
-   * Inspects a weapon root's `sight_front` / `sight_rear` nodes (or asymmetric bounds) in Babylon's
-   * coordinate system and returns the exact `rotY` needed so the barrel ALWAYS points straight down +Z!
+   * Returns the verified `rotY` aligning any loaded weapon's muzzle cleanly down +Z!
    */
-  public detectWeaponForwardRotY(root: TransformNode): number {
+  public detectWeaponForwardRotY(root: TransformNode, modelKey?: string): number {
+    if (modelKey && modelKey in VERIFIED_MODEL_ROTY) {
+      return VERIFIED_MODEL_ROTY[modelKey];
+    }
     this.forceUpdateHierarchy(root);
     let front: TransformNode | null = null;
     let rear: TransformNode | null = null;
@@ -386,7 +423,6 @@ export class AssetManager {
       }
       return dir.z >= 0 ? 0 : Math.PI;
     }
-    // Fallback for weapon_sniper (AWP): long muzzle extends further from center than stock!
     const meshes = root.getChildMeshes(false).filter((m) => m.getTotalVertices() > 0);
     let min = new Vector3(Infinity, Infinity, Infinity);
     let max = new Vector3(-Infinity, -Infinity, -Infinity);
@@ -397,7 +433,6 @@ export class AssetManager {
     }
     const ext = max.subtract(min);
     if (ext.x > ext.z) {
-      // Longer end from origin is the barrel
       return Math.abs(max.x) >= Math.abs(min.x) ? -Math.PI * 0.5 : Math.PI * 0.5;
     }
     return Math.abs(max.z) >= Math.abs(min.z) ? 0 : Math.PI;

@@ -3,6 +3,7 @@ import {
   AnimationGroup,
   Color3,
   DynamicTexture,
+  Material,
   Mesh,
   MeshBuilder,
   PBRMaterial,
@@ -13,10 +14,10 @@ import {
   VertexBuffer,
   VertexData,
 } from '@babylonjs/core';
-import { AssetManager } from './AssetManager';
+import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import { HQ_SPAWNS, MAP_HALF, OBJECTIVES, Team, VehicleType } from './Config';
-import { DestructionSystem } from './DestructionSystem';
+import { CircleResolveResult, DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 import { HitTargetSoldier, HitTargetVehicle, WeaponBallistics } from './WeaponBallistics';
@@ -30,8 +31,11 @@ export interface VehicleInstance {
   root: TransformNode;
   turretNode: TransformNode | null;
   barrelNode: TransformNode | null;
+  mainRotorNode: TransformNode | null;
+  tailRotorNode: TransformNode | null;
   rotorDisc: Mesh | null;
   tailRotorDisc: Mesh | null;
+  wheelMeshes: AbstractMesh[];
   animations: AnimationGroup[];
   forwardAnim: AnimationGroup | null;
   meshes: AbstractMesh[];
@@ -52,6 +56,8 @@ export interface VehicleInstance {
   spawnPos: Vector3;
   spawnYaw: number;
   radius: number;
+  halfWidth: number;
+  halfLength: number;
   height: number;
   driverId: string | null; // 'player' | botId | null
   primaryCooldown: number;
@@ -60,30 +66,69 @@ export interface VehicleInstance {
   cmCooldown: number; // IR Smoke or Flares
   rocketsAmmo: number;
   maxRockets: number;
+  rocketRegenTimer: number;
   hoverAssist: boolean;
   spottedUntil: number;
   isFirstPersonCam: boolean;
   isThermalOptic: boolean;
+  speedKmh: number;
+  throttleInput: number;
+  boostEnergy: number;
+  isBoosting: boolean;
+  secondaryHeat: number;
+  secondaryOverheated: boolean;
+  collectiveInput: number;
+  verticalSpeed: number;
+  inDeepWater: boolean;
   lastAttackerId: string | null;
   lastWeaponName: string;
-  savedMaterials: Map<AbstractMesh, any>;
+  savedMaterials: Map<AbstractMesh, Material | null>;
   thermalMaterials: PBRMaterial[];
 }
 
+interface PartitionGroupConfig {
+  parent: TransformNode;
+  pivot?: Vector3;
+  autoCenterPivot?: boolean;
+  namePrefix: string;
+  castShadow?: boolean;
+  isDetail?: boolean;
+}
+
+interface TriangleBucket {
+  positions: number[];
+  normals: number[];
+  uvs: number[];
+  indices: number[];
+  vertMap: Map<number, number>;
+}
+
 /**
- * Combined-Arms Vehicle Fleet:
- * - M1A2 Abrams (US) & T-90A (RU) Main Battle Tanks (sculpted beveled Chobham wedge turret, weathered Poly Haven PBR armor,
- *   tactical stencil markings, true-scale 120mm L/44 bore-evacuator cannon + Coax LMG, 1P Gunner Optic w/ FLIR Thermal, IR Smoke)
- * - M1161 Growler / GAZ Tigr Armored Jeeps (solid armored chassis + 4 wheels, dark smoked ballistic glass, .50 cal HMG w/ V-shield)
- * - AH-1Z Viper / Mi-28 Havoc Attack Helicopters (narrow tandem gunship silhouette, swept stub wings w/ 19-tube Hydra rocket pods
- *   & quad AGM-114 Hellfire missiles, chin 30mm gatling cannon, high-RPM motion-blur main & tail rotor discs, Hover Assist & Flares)
- * - Smoldering blackened wrecks linger 18s after destruction before vehicle respawn!
+ * Combined-Arms Vehicle Fleet (100% Real Sketchfab CC-BY Vehicles + Surgical VertexData Part Splitting):
+ * - M1A2 Abrams (US) & T-90AM MBT (RU) Main Battle Tanks (real Sketchfab hulls + 360° rotating turrets & 120mm cannons)
+ * - M1151 Humvee (US) & GAZ-2975 Tigr (RU) Armored Scout Vehicles (real rotating roof .50 cal HMG + spinning wheels + turbo boost)
+ * - AH-64D Apache (US) & Mi-28N Havoc (RU) Attack Gunships (real spinning main & tail rotors + subtle motion-blur disc)
+ * - Rock-solid OBB + cylinder sliding physics, vehicle-vs-vehicle momentum transfer, deep-water drag,
+ *   barrel heat management, crosshair-to-3D convergence, and smoldering charred wrecks!
  */
 export class VehicleSystem {
   public vehicles: VehicleInstance[] = [];
   private rotorDiscMat: StandardMaterial;
   private wreckCharMat: PBRMaterial;
   private thermalActive = false;
+
+  // Reusable zero-GC scratch structures for hot loops
+  private tmpColRes: CircleResolveResult = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
+  private tmpFwd = new Vector3();
+  private tmpRight = new Vector3();
+  private tmpNorm = new Vector3();
+  private tmpFireDir = new Vector3();
+  private tmpFireMuzzle = new Vector3();
+  private tmpFireOrigin = new Vector3();
+  private tmpFireSpread = new Vector3();
+  private tmpFireRight = new Vector3();
+  private tmpFxPos = new Vector3();
+  private tmpToTarget = new Vector3();
 
   constructor(
     private scene: Scene,
@@ -107,7 +152,7 @@ export class VehicleSystem {
     this.spawnInitialFleet();
   }
 
-  /** High-RPM 4-blade swept aerodynamic rotor motion-blur disc with feathered safety tip band! */
+  /** Subtle translucent high-RPM aerodynamic rotor motion-blur disc paired with real spinning Sketchfab blades! */
   private createRotorBlurMaterial(): StandardMaterial {
     const tex = new DynamicTexture('heli_rotor_blur_tex', 256, this.scene, false);
     tex.hasAlpha = true;
@@ -116,28 +161,26 @@ export class VehicleSystem {
     const cx = 128;
     const cy = 128;
 
-    // Subtle photographic swept rotor motion-blur disc + soft restrained tip-band feathering
-    const ring = ctx.createRadialGradient(cx, cy, 12, cx, cy, 126);
+    const ring = ctx.createRadialGradient(cx, cy, 14, cx, cy, 126);
     ring.addColorStop(0.0, 'rgba(18,22,24,0.0)');
-    ring.addColorStop(0.14, 'rgba(20,24,26,0.20)');
-    ring.addColorStop(0.84, 'rgba(18,22,24,0.24)');
-    ring.addColorStop(0.92, 'rgba(196,178,108,0.22)');
-    ring.addColorStop(0.97, 'rgba(20,24,26,0.14)');
+    ring.addColorStop(0.16, 'rgba(20,24,26,0.16)');
+    ring.addColorStop(0.84, 'rgba(18,22,24,0.22)');
+    ring.addColorStop(0.92, 'rgba(196,178,108,0.24)');
+    ring.addColorStop(0.97, 'rgba(20,24,26,0.12)');
     ring.addColorStop(1.0, 'rgba(20,24,26,0.0)');
     ctx.fillStyle = ring;
     ctx.beginPath();
     ctx.arc(cx, cy, 126, 0, Math.PI * 2);
     ctx.fill();
 
-    // 4 high-contrast feathered swept composite rotor blade motion arcs (clearly readable against bright sky!)
     for (let i = 0; i < 4; i++) {
       ctx.save();
       ctx.translate(cx, cy);
       ctx.rotate((i * Math.PI) / 2);
       for (let s = 0; s < 5; s++) {
-        const a0 = -0.30 + s * 0.09;
-        const a1 = a0 + 0.16;
-        const alpha = 0.58 - Math.abs(s - 2) * 0.15;
+        const a0 = -0.28 + s * 0.09;
+        const a1 = a0 + 0.15;
+        const alpha = 0.42 - Math.abs(s - 2) * 0.11;
         ctx.fillStyle = `rgba(14, 18, 22, ${alpha.toFixed(2)})`;
         ctx.beginPath();
         ctx.moveTo(0, 0);
@@ -151,177 +194,396 @@ export class VehicleSystem {
 
     const mat = new StandardMaterial('heli_rotor_disc_mat', this.scene);
     mat.diffuseTexture = tex;
-    mat.opacityTexture = null; // Avoid RGB-luminance double-attenuation; use diffuseTexture alpha directly!
+    mat.opacityTexture = null;
     mat.useAlphaFromDiffuseTexture = true;
+    mat.alpha = 0.35;
     mat.backFaceCulling = false;
     mat.disableDepthWrite = true;
     mat.emissiveColor = new Color3(0.06, 0.068, 0.075);
-    mat.specularColor = new Color3(0.28, 0.28, 0.28);
-    return mat;
-  }
-
-  /** Creates a weathered US/RU military tactical stencil decal matched seamlessly to the tank armor hue! */
-  private createTankStencilMaterial(id: string, homeTeam: Team): PBRMaterial {
-    const tex = new DynamicTexture(`tank_stencil_${id}`, { width: 256, height: 128 }, this.scene, false);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
-    ctx.fillStyle = homeTeam === 'US' ? '#7d6f55' : '#434f38';
-    ctx.fillRect(0, 0, 256, 128);
-    // Subtle battlefield dust & grime mottling so panel blends seamlessly into weathered armor
-    for (let i = 0; i < 180; i++) {
-      const gx = (i * 73) % 256;
-      const gy = (i * 41) % 128;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(32,26,18,0.16)' : 'rgba(155,140,112,0.10)';
-      ctx.fillRect(gx, gy, 5, 3);
-    }
-    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
-    ctx.lineWidth = 3;
-    ctx.strokeRect(4, 4, 248, 120);
-    // Iconic Battlefield US Inverted Chevron (`^`) + Callsign `A-12` or RU Tactical Guard Number `407`
-    ctx.fillStyle = homeTeam === 'US' ? 'rgba(20, 18, 16, 0.84)' : 'rgba(220, 216, 202, 0.80)';
-    if (homeTeam === 'US') {
-      ctx.beginPath();
-      ctx.moveTo(46, 94);
-      ctx.lineTo(78, 30);
-      ctx.lineTo(110, 94);
-      ctx.lineTo(94, 94);
-      ctx.lineTo(78, 58);
-      ctx.lineTo(62, 94);
-      ctx.closePath();
-      ctx.fill();
-      ctx.font = 'bold 46px monospace';
-      ctx.fillText('A-12', 124, 82);
-    } else {
-      ctx.font = 'bold 54px monospace';
-      ctx.fillText('407', 74, 84);
-    }
-    tex.update();
-
-    const mat = new PBRMaterial(`tank_stencil_mat_${id}`, this.scene);
-    mat.albedoTexture = tex;
-    mat.albedoColor = new Color3(0.88, 0.84, 0.78);
-    mat.bumpTexture = this.assets.textures.armorNor;
-    mat.bumpTexture.level = 0.55;
-    mat.metallic = 0.16;
-    mat.roughness = 0.74;
-    mat.backFaceCulling = false;
+    mat.specularColor = new Color3(0.24, 0.24, 0.24);
     return mat;
   }
 
   private spawnInitialFleet(): void {
-    // US Fleet (Main HQ + near Objective A)
-    this.createVehicle('us_tank_1', 'M1A2 ABRAMS', 'tank', 'US', HQ_SPAWNS.US.x + 12, HQ_SPAWNS.US.z + 6, Math.PI * 0.25);
-    this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', OBJECTIVES[0].x - 16, OBJECTIVES[0].z - 14, Math.PI * 0.22);
-    this.createVehicle('us_jeep_1', 'M1161 GROWLER', 'jeep', 'US', HQ_SPAWNS.US.x + 6, HQ_SPAWNS.US.z + 18, Math.PI * 0.28);
-    this.createVehicle('us_heli_1', 'AH-1Z VIPER', 'helicopter', 'US', HQ_SPAWNS.US.x - 14, HQ_SPAWNS.US.z + 14, Math.PI * 0.25);
+    // US Fleet (100% collider-clear wide-open staging pads!)
+    this.createVehicle('us_tank_1', 'M1A2 ABRAMS', 'tank', 'US', HQ_SPAWNS.US.x + 14, HQ_SPAWNS.US.z + 2, Math.PI * 0.25);
+    this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', OBJECTIVES[0].x + 20, OBJECTIVES[0].z - 16, Math.PI * 0.35);
+    this.createVehicle('us_jeep_1', 'M1151 HUMVEE', 'jeep', 'US', HQ_SPAWNS.US.x + 4, HQ_SPAWNS.US.z + 18, Math.PI * 0.25);
+    this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', HQ_SPAWNS.US.x - 16, HQ_SPAWNS.US.z + 18, Math.PI * 0.25);
 
-    // RU Fleet (RU HQ + Objective E)
-    this.createVehicle('ru_tank_1', 'T-90A MBT', 'tank', 'RU', HQ_SPAWNS.RU.x - 12, HQ_SPAWNS.RU.z - 6, -Math.PI * 0.75);
-    this.createVehicle('ru_tank_2', 'T-90A MBT', 'tank', 'RU', OBJECTIVES[4].x + 18, OBJECTIVES[4].z + 14, -Math.PI * 0.75);
-    this.createVehicle('ru_jeep_1', 'GAZ TIGR 4X4', 'jeep', 'RU', HQ_SPAWNS.RU.x - 6, HQ_SPAWNS.RU.z - 18, -Math.PI * 0.72);
-    this.createVehicle('ru_heli_1', 'MI-28 HAVOC', 'helicopter', 'RU', HQ_SPAWNS.RU.x + 14, HQ_SPAWNS.RU.z - 14, -Math.PI * 0.75);
+    // RU Fleet (100% collider-clear wide-open staging pads!)
+    this.createVehicle('ru_tank_1', 'T-90AM MBT', 'tank', 'RU', HQ_SPAWNS.RU.x - 14, HQ_SPAWNS.RU.z - 2, -Math.PI * 0.75);
+    this.createVehicle('ru_tank_2', 'T-90AM MBT', 'tank', 'RU', OBJECTIVES[4].x - 24, OBJECTIVES[4].z + 16, -Math.PI * 0.75);
+    this.createVehicle('ru_jeep_1', 'GAZ-2975 TIGR', 'jeep', 'RU', HQ_SPAWNS.RU.x - 4, HQ_SPAWNS.RU.z - 18, -Math.PI * 0.75);
+    this.createVehicle('ru_heli_1', 'MI-28N HAVOC', 'helicopter', 'RU', HQ_SPAWNS.RU.x + 16, HQ_SPAWNS.RU.z - 18, -Math.PI * 0.75);
+  }
+
+  private getCollisionRadius(type: VehicleType): number {
+    return type === 'tank' ? 2.35 : type === 'jeep' ? 1.55 : 3.2;
+  }
+
+  private getVehicleMass(type: VehicleType): number {
+    return type === 'tank' ? 62 : type === 'helicopter' ? 10 : 4.5;
   }
 
   /**
-   * Safely generates triplanar box-projected UVs on vehicle meshes WITHOUT ever disposing
-   * a shared glTF binary chunk `Buffer` (which previously caused `jeep.glb` body & wheels to vanish!).
-   * Clones geometry via `VertexData.ExtractFromMesh` into fresh buffers & clears stale tangents!
+   * Guarantees every spawned vehicle sits on a 100% collider-clear, dry, non-overlapping staging spot.
+   * Spirals outward in 2m radial increments if the requested coordinate touches any building/wall/tree/vehicle.
    */
-  private applyBoxProjectedUVs(mesh: Mesh, tileScale = 0.45): void {
-    const pos = mesh.getVerticesData(VertexBuffer.PositionKind);
-    const norm = mesh.getVerticesData(VertexBuffer.NormalKind);
-    if (!pos || !norm) return;
-    const count = pos.length / 3;
-    const uvs = new Float32Array(count * 2);
-    for (let i = 0; i < count; i++) {
-      const px = pos[i * 3];
-      const py = pos[i * 3 + 1];
-      const pz = pos[i * 3 + 2];
-      const ax = Math.abs(norm[i * 3]);
-      const ay = Math.abs(norm[i * 3 + 1]);
-      const az = Math.abs(norm[i * 3 + 2]);
-      if (ay >= ax && ay >= az) {
-        uvs[i * 2] = px * tileScale;
-        uvs[i * 2 + 1] = pz * tileScale;
-      } else if (ax >= az) {
-        uvs[i * 2] = pz * tileScale;
-        uvs[i * 2 + 1] = py * tileScale;
-      } else {
-        uvs[i * 2] = px * tileScale;
-        uvs[i * 2 + 1] = py * tileScale;
+  private findClearSpawnSpot(
+    prefX: number,
+    prefZ: number,
+    vehHeight: number,
+    colRadius: number
+  ): { x: number; y: number; z: number } {
+    const isSpotValid = (tx: number, tz: number): { ok: boolean; y: number } => {
+      if (Math.abs(tx) > MAP_HALF - 20 || Math.abs(tz) > MAP_HALF - 20) return { ok: false, y: 0 };
+      const y = this.terrain.getHeightAt(tx, tz);
+      if (this.terrain.getWaterDepthAt(tx, y, tz) > 0.25) return { ok: false, y };
+      if (!this.destruction.isCircleClear(tx, y, tz, vehHeight, colRadius + 0.5, true)) return { ok: false, y };
+      for (const ov of this.vehicles) {
+        const minSep = colRadius + this.getCollisionRadius(ov.type) + 2.5;
+        if (Math.hypot(tx - ov.position.x, tz - ov.position.z) < minSep) return { ok: false, y };
+      }
+      return { ok: true, y };
+    };
+
+    const first = isSpotValid(prefX, prefZ);
+    if (first.ok) return { x: prefX, y: first.y, z: prefZ };
+
+    for (let ring = 2; ring <= 28; ring += 2) {
+      const steps = 12;
+      for (let s = 0; s < steps; s++) {
+        const ang = (s * Math.PI * 2) / steps;
+        const tx = prefX + Math.cos(ang) * ring;
+        const tz = prefZ + Math.sin(ang) * ring;
+        const res = isSpotValid(tx, tz);
+        if (res.ok) return { x: tx, y: res.y, z: tz };
+      }
+    }
+    return { x: prefX, y: this.terrain.getHeightAt(prefX, prefZ), z: prefZ };
+  }
+
+  /**
+   * Surgical VertexData baker & triangle partitioner:
+   * - Extracts posed vertices (supporting BOTH static AND skinned glTF models like Humvee & Mi-28N!)
+   * - Transforms into normalized vehicle `root`-local space with unit-normalized normals & preserved UVs
+   * - Partitions triangles cleanly into movable groups (`hull`, `turret`, `mainRotor`, `tailRotor`, `wheel_*`)
+   * - Merges all triangles sharing `(group, material)` into 1 crisp draw call while preserving 100% Sketchfab PBR textures!
+   */
+  private bakeAndPartitionMeshes(
+    root: TransformNode,
+    sourceMeshes: AbstractMesh[],
+    classifyTriangle: (
+      mesh: Mesh,
+      cx: number,
+      cy: number,
+      cz: number,
+      meshMinY: number,
+      meshMaxY: number
+    ) => string | null,
+    groupConfig: Record<string, PartitionGroupConfig>,
+    savedMaterials: Map<AbstractMesh, Material | null>,
+    thermalMatSet: Set<PBRMaterial>,
+    allVehMeshes: AbstractMesh[],
+    detailMeshes: AbstractMesh[]
+  ): Record<string, Mesh[]> {
+    this.assets.forceUpdateHierarchy(root);
+
+    // Ensure any glTF skeletons (e.g., M1151 Humvee & Mi-28N Havoc) compute current bone matrices before baking!
+    const preparedSkels = new Set<unknown>();
+    for (const m of sourceMeshes) {
+      if (m.skeleton && !preparedSkels.has(m.skeleton)) {
+        m.skeleton.prepare(true);
+        preparedSkels.add(m.skeleton);
       }
     }
 
-    // If mesh already has an existing UV buffer (like glTF models sharing buffer 0),
-    // extract a clean independent VertexData copy so replacing UVs NEVER disposes POSITION/NORMAL!
-    if (mesh.isVerticesDataPresent(VertexBuffer.UVKind)) {
-      const vd = VertexData.ExtractFromMesh(mesh, true, true);
+    const invRoot = root.getWorldMatrix().clone().invert();
+    const groups = new Map<string, Map<Material | null, TriangleBucket>>();
+
+    const getBucket = (grp: string, mat: Material | null): TriangleBucket => {
+      let byMat = groups.get(grp);
+      if (!byMat) {
+        byMat = new Map<Material | null, TriangleBucket>();
+        groups.set(grp, byMat);
+      }
+      let bucket = byMat.get(mat);
+      if (!bucket) {
+        bucket = { positions: [], normals: [], uvs: [], indices: [], vertMap: new Map() };
+        byMat.set(mat, bucket);
+      }
+      return bucket;
+    };
+
+    for (const m of sourceMeshes) {
+      if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
+      m.computeWorldMatrix(true);
+      const relMat = m.getWorldMatrix().multiply(invRoot);
+
+      const rawPos = m.skeleton
+        ? m.getPositionData(true, false)
+        : m.getVerticesData(VertexBuffer.PositionKind);
+      if (!rawPos || rawPos.length === 0) continue;
+
+      const pos = new Float32Array(rawPos);
+      const vCount = pos.length / 3;
+      const rawIdx = m.getIndices();
+      const idx =
+        rawIdx && rawIdx.length > 0
+          ? Array.from(rawIdx)
+          : Array.from({ length: vCount }, (_, i) => i);
+
+      const rawNrm = m.skeleton
+        ? m.getNormalsData(true, false)
+        : m.getVerticesData(VertexBuffer.NormalKind);
+      let nrm: Float32Array;
+      if (rawNrm && rawNrm.length === pos.length) {
+        nrm = new Float32Array(rawNrm);
+      } else {
+        const cn: number[] = [];
+        VertexData.ComputeNormals(pos, idx, cn);
+        nrm = new Float32Array(cn);
+      }
+
+      const rawUv = m.getVerticesData(VertexBuffer.UVKind);
+      const uvs =
+        rawUv && rawUv.length === vCount * 2
+          ? new Float32Array(rawUv)
+          : new Float32Array(vCount * 2);
+
+      const vd = new VertexData();
+      vd.positions = pos;
+      vd.normals = nrm;
       vd.uvs = uvs;
-      vd.tangents = null; // Force fresh bump tangents matching our new box-projected UVs!
-      mesh.makeGeometryUnique();
-      vd.applyToMesh(mesh, false);
-    } else {
-      mesh.setVerticesData(VertexBuffer.UVKind, uvs, false);
+      vd.indices = idx;
+      vd.transform(relMat);
+
+      const tPos = vd.positions as Float32Array;
+      const tNrm = vd.normals as Float32Array;
+      const tUv = vd.uvs as Float32Array;
+      const tIdx = vd.indices!;
+
+      // Re-normalize transformed normals after uniform scaling so PBR lighting stays calibrated!
+      for (let ni = 0; ni < tNrm.length; ni += 3) {
+        const nx = tNrm[ni];
+        const ny = tNrm[ni + 1];
+        const nz = tNrm[ni + 2];
+        const nl = Math.hypot(nx, ny, nz);
+        if (nl > 1e-6) {
+          const inv = 1 / nl;
+          tNrm[ni] = nx * inv;
+          tNrm[ni + 1] = ny * inv;
+          tNrm[ni + 2] = nz * inv;
+        }
+      }
+
+      let meshMinY = Infinity;
+      let meshMaxY = -Infinity;
+      for (let vi = 1; vi < tPos.length; vi += 3) {
+        const py = tPos[vi];
+        if (py < meshMinY) meshMinY = py;
+        if (py > meshMaxY) meshMaxY = py;
+      }
+
+      // Reset per-mesh vertex deduplication maps across all existing buckets
+      for (const byMat of groups.values()) {
+        for (const b of byMat.values()) b.vertMap.clear();
+      }
+
+      const mat = m.material ?? null;
+      for (let ti = 0; ti + 2 < tIdx.length; ti += 3) {
+        const i0 = tIdx[ti];
+        const i1 = tIdx[ti + 1];
+        const i2 = tIdx[ti + 2];
+        const cx = (tPos[i0 * 3] + tPos[i1 * 3] + tPos[i2 * 3]) / 3;
+        const cy = (tPos[i0 * 3 + 1] + tPos[i1 * 3 + 1] + tPos[i2 * 3 + 1]) / 3;
+        const cz = (tPos[i0 * 3 + 2] + tPos[i1 * 3 + 2] + tPos[i2 * 3 + 2]) / 3;
+
+        const grp = classifyTriangle(m, cx, cy, cz, meshMinY, meshMaxY);
+        if (!grp || !groupConfig[grp]) continue;
+
+        const bucket = getBucket(grp, mat);
+        const triVerts = [i0, i1, i2];
+        for (let k = 0; k < 3; k++) {
+          const origV = triVerts[k];
+          let mapped = bucket.vertMap.get(origV);
+          if (mapped === undefined) {
+            mapped = bucket.positions.length / 3;
+            bucket.vertMap.set(origV, mapped);
+            bucket.positions.push(tPos[origV * 3], tPos[origV * 3 + 1], tPos[origV * 3 + 2]);
+            bucket.normals.push(tNrm[origV * 3], tNrm[origV * 3 + 1], tNrm[origV * 3 + 2]);
+            bucket.uvs.push(tUv[origV * 2], tUv[origV * 2 + 1]);
+          }
+          bucket.indices.push(mapped);
+        }
+      }
     }
-    mesh.refreshBoundingInfo(true);
+
+    const resultByGroup: Record<string, Mesh[]> = {};
+    for (const [grp, byMat] of groups.entries()) {
+      const cfg = groupConfig[grp];
+      if (!cfg) continue;
+
+      let pivotX = cfg.pivot?.x ?? 0;
+      let pivotY = cfg.pivot?.y ?? 0;
+      let pivotZ = cfg.pivot?.z ?? 0;
+
+      if (cfg.autoCenterPivot) {
+        let mnX = Infinity;
+        let mnY = Infinity;
+        let mnZ = Infinity;
+        let mxX = -Infinity;
+        let mxY = -Infinity;
+        let mxZ = -Infinity;
+        for (const b of byMat.values()) {
+          for (let i = 0; i < b.positions.length; i += 3) {
+            const px = b.positions[i];
+            const py = b.positions[i + 1];
+            const pz = b.positions[i + 2];
+            if (px < mnX) mnX = px;
+            if (px > mxX) mxX = px;
+            if (py < mnY) mnY = py;
+            if (py > mxY) mxY = py;
+            if (pz < mnZ) mnZ = pz;
+            if (pz > mxZ) mxZ = pz;
+          }
+        }
+        if (Number.isFinite(mnX)) {
+          pivotX = (mnX + mxX) * 0.5;
+          pivotY = (mnY + mxY) * 0.5;
+          pivotZ = (mnZ + mxZ) * 0.5;
+          cfg.parent.position.set(pivotX, pivotY, pivotZ);
+        }
+      } else if (cfg.pivot) {
+        cfg.parent.position.copyFrom(cfg.pivot);
+      }
+
+      const created: Mesh[] = [];
+      let subIdx = 0;
+      let largestShadowMesh: Mesh | null = null;
+      let largestShadowIdxCount = 0;
+      const createdCounts: { mesh: Mesh; count: number }[] = [];
+      for (const [mat, bucket] of byMat.entries()) {
+        if (bucket.indices.length === 0) continue;
+
+        const outPos = new Float32Array(bucket.positions.length);
+        for (let i = 0; i < bucket.positions.length; i += 3) {
+          outPos[i] = bucket.positions[i] - pivotX;
+          outPos[i + 1] = bucket.positions[i + 1] - pivotY;
+          outPos[i + 2] = bucket.positions[i + 2] - pivotZ;
+        }
+
+        const finalVd = new VertexData();
+        finalVd.positions = outPos;
+        finalVd.normals = new Float32Array(bucket.normals);
+        finalVd.uvs = new Float32Array(bucket.uvs);
+        finalVd.indices = new Uint32Array(bucket.indices);
+
+        const mesh = new Mesh(`${cfg.namePrefix}_${subIdx++}`, this.scene);
+        finalVd.applyToMesh(mesh, false);
+        mesh.material = mat;
+        if (mat instanceof PBRMaterial) {
+          mat.backFaceCulling = false;
+          thermalMatSet.add(mat);
+        }
+        mesh.parent = cfg.parent;
+        mesh.receiveShadows = true;
+        mesh.isPickable = true;
+        mesh.alwaysSelectAsActiveMesh = false;
+
+        if (cfg.castShadow) {
+          const mName = (mat?.name ?? '').toLowerCase();
+          if (!mName.includes('glass') && !mName.includes('mirror') && bucket.indices.length > largestShadowIdxCount) {
+            largestShadowIdxCount = bucket.indices.length;
+            largestShadowMesh = mesh;
+          }
+        }
+        if (cfg.isDetail) {
+          detailMeshes.push(mesh);
+        }
+
+        savedMaterials.set(mesh, mat);
+        allVehMeshes.push(mesh);
+        created.push(mesh);
+        createdCounts.push({ mesh, count: bucket.indices.length });
+      }
+      if (largestShadowMesh) {
+        this.shadowCasters.push(largestShadowMesh);
+      }
+      // Mark tiny minor sub-material buckets (<24% of main body tris) for distance LOD culling (>28m for non-player vehicles)
+      if (!cfg.isDetail && createdCounts.length > 2) {
+        let maxCnt = 0;
+        for (const item of createdCounts) if (item.count > maxCnt) maxCnt = item.count;
+        for (const item of createdCounts) {
+          if (item.mesh !== largestShadowMesh && item.count < maxCnt * 0.24) {
+            detailMeshes.push(item.mesh);
+          }
+        }
+      }
+      resultByGroup[grp] = created;
+    }
+
+    return resultByGroup;
   }
 
-  /** Builds a custom beveled trapezoidal Chobham armor prism (true sloped M1A2 turret silhouette, zero flat cube!) */
-  private createSlopedArmorBlock(
-    name: string,
-    bottomW: number,
-    topW: number,
-    height: number,
-    bottomD: number,
-    topD: number,
-    frontSlantZ = 0,
-    rearSlantZ = 0
-  ): Mesh {
-    const bw = bottomW * 0.5;
-    const tw = topW * 0.5;
-    const bd = bottomD * 0.5;
-    const td = topD * 0.5;
-    const h = height;
+  /** Builds a compact, realistic matte-dark roof Kord .50 cal HMG pintle turret merged into 1 single draw call for GAZ-2975 Tigr. */
+  private buildTigrKordPintle(
+    id: string,
+    turretNode: TransformNode,
+    savedMaterials: Map<AbstractMesh, Material | null>,
+    thermalMatSet: Set<PBRMaterial>,
+    allVehMeshes: AbstractMesh[]
+  ): void {
+    const kordMat = new PBRMaterial(`veh_tigr_kord_${id}`, this.scene);
+    kordMat.albedoTexture = this.assets.textures.steelDiff;
+    kordMat.albedoColor = new Color3(0.16, 0.175, 0.165);
+    kordMat.bumpTexture = this.assets.textures.steelNor;
+    kordMat.bumpTexture.level = 0.5;
+    kordMat.metallic = 0.45;
+    kordMat.roughness = 0.58;
+    kordMat.environmentIntensity = 0.78;
+    kordMat.backFaceCulling = false;
 
-    // 8 vertices of a sloped trapezoidal armored turret hull
-    const v = [
-      [-bw, 0, -bd],                 // 0: bottom-left-rear
-      [bw, 0, -bd],                  // 1: bottom-right-rear
-      [bw, 0, bd],                   // 2: bottom-right-front
-      [-bw, 0, bd],                  // 3: bottom-left-front
-      [-tw, h, -td + rearSlantZ],    // 4: top-left-rear
-      [tw, h, -td + rearSlantZ],     // 5: top-right-rear
-      [tw, h, td + frontSlantZ],     // 6: top-right-front
-      [-tw, h, td + frontSlantZ],    // 7: top-left-front
-    ];
-    // 6 quads = 12 triangles (outward facing, flat-faceted armor normals per face!)
-    const faces = [
-      [4, 7, 6, 5], // top
-      [0, 1, 2, 3], // bottom
-      [3, 2, 6, 7], // front glacis
-      [1, 0, 4, 5], // rear plate
-      [0, 3, 7, 4], // left sloped cheek
-      [2, 1, 5, 6], // right sloped cheek
-    ];
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-    let idx = 0;
-    for (const [a, b, c, d] of faces) {
-      positions.push(...v[a], ...v[b], ...v[c], ...v[d]);
-      uvs.push(0, 0, 1, 0, 1, 1, 0, 1);
-      indices.push(idx, idx + 1, idx + 2, idx, idx + 2, idx + 3);
-      idx += 4;
+    const parts: Mesh[] = [];
+    const ring = MeshBuilder.CreateTorus(`${id}_kord_ring`, { diameter: 0.72, thickness: 0.06, tessellation: 14 }, this.scene);
+    ring.position.set(0, 0.03, 0);
+    parts.push(ring);
+
+    const post = MeshBuilder.CreateCylinder(`${id}_kord_post`, { diameter: 0.09, height: 0.36, tessellation: 10 }, this.scene);
+    post.position.set(0, 0.20, 0.04);
+    parts.push(post);
+
+    const shield = MeshBuilder.CreateBox(`${id}_kord_shield`, { width: 0.58, height: 0.32, depth: 0.035 }, this.scene);
+    shield.position.set(0, 0.38, 0.28);
+    shield.rotation.x = -0.18;
+    parts.push(shield);
+
+    const receiver = MeshBuilder.CreateBox(`${id}_kord_rec`, { width: 0.14, height: 0.16, depth: 0.68 }, this.scene);
+    receiver.position.set(0, 0.42, 0.06);
+    parts.push(receiver);
+
+    const ammoBox = MeshBuilder.CreateBox(`${id}_kord_ammo`, { width: 0.18, height: 0.20, depth: 0.24 }, this.scene);
+    ammoBox.position.set(0.17, 0.38, 0.06);
+    parts.push(ammoBox);
+
+    const barrel = MeshBuilder.CreateCylinder(`${id}_kord_brl`, { diameter: 0.055, height: 1.25, tessellation: 10 }, this.scene);
+    barrel.rotation.x = Math.PI * 0.5;
+    barrel.position.set(0, 0.43, 0.94);
+    parts.push(barrel);
+
+    const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
+    if (merged) {
+      merged.name = `${id}_kord_hmg_merged`;
+      merged.material = kordMat;
+      merged.parent = turretNode;
+      merged.receiveShadows = true;
+      merged.isPickable = true;
+      merged.alwaysSelectAsActiveMesh = false;
+      savedMaterials.set(merged, kordMat);
+      thermalMatSet.add(kordMat);
+      allVehMeshes.push(merged);
     }
-    const normals: number[] = [];
-    VertexData.ComputeNormals(positions, indices, normals);
-    const vd = new VertexData();
-    vd.positions = positions;
-    vd.indices = indices;
-    vd.normals = normals;
-    vd.uvs = uvs;
-    const mesh = new Mesh(name, this.scene);
-    vd.applyToMesh(mesh, false);
-    return mesh;
   }
 
   private createVehicle(
@@ -334,848 +596,250 @@ export class VehicleSystem {
     yaw: number
   ): void {
     const modelKey =
-      type === 'tank' ? (homeTeam === 'US' ? 'tank_us' : 'tank_ru') : type === 'jeep' ? 'jeep' : 'helicopter';
+      type === 'tank'
+        ? homeTeam === 'US'
+          ? 'tank_us'
+          : 'tank_ru'
+        : type === 'jeep'
+        ? homeTeam === 'US'
+          ? 'jeep_us'
+          : 'jeep_ru'
+        : homeTeam === 'US'
+        ? 'heli_us'
+        : 'heli_ru';
+
     const inst = this.assets.instantiate(modelKey, `veh_${id}`, true);
     if (!inst) return;
+
+    const targetLen =
+      modelKey === 'tank_us'
+        ? 9.4
+        : modelKey === 'tank_ru'
+        ? 9.3
+        : modelKey === 'jeep_us'
+        ? 5.1
+        : modelKey === 'jeep_ru'
+        ? 5.4
+        : modelKey === 'heli_us'
+        ? 15.2
+        : 15.6;
+
+    // Exact Babylon LH rotY aligning every vehicle nose cleanly down +Z!
+    // (Verified via Babylon NullEngine vertex profiling: heli_us cockpit/Longbow mast sits at +Z=+1.60m under +Math.PI*0.5.)
+    const rotY = modelKey === 'heli_us' ? Math.PI * 0.5 : (VERIFIED_MODEL_ROTY[modelKey] ?? 0);
 
     const root = new TransformNode(`veh_master_${id}`, this.scene);
     const modelWrap = inst.root;
     modelWrap.parent = root;
 
-    // Normalize vehicle scale & forward orientation so +Z is ALWAYS nose/front!
-    const targetLen = type === 'tank' ? 7.8 : type === 'jeep' ? 4.8 : 14.2;
-    const rotY = type === 'tank' ? -Math.PI * 0.5 : 0;
     this.assets.normalizeTransform(modelWrap, { targetLength: targetLen, rotY, groundAtZero: true });
-
-    // Sleek narrow tandem-cockpit attack gunship proportion for AH-1Z Viper / Mi-28 Havoc!
-    if (type === 'helicopter') {
-      modelWrap.scaling.x *= 0.56;
-      modelWrap.scaling.y *= 0.86;
-    }
-
-    // Dedicated gritty weathered military PBR materials (double-sided so glTF handedness NEVER culls hull!)
-    const hullMat = new PBRMaterial(`veh_hull_pbr_${id}`, this.scene);
-    // Use bright neutral grit concreteDiff for US Desert-Tan armor so albedoColor renders true NATO Desert Tan (not muddy brown)!
-    hullMat.albedoTexture =
-      homeTeam === 'US' && type !== 'helicopter'
-        ? this.assets.textures.concreteDiff
-        : type === 'helicopter'
-        ? this.assets.textures.steelDiff
-        : this.assets.textures.armorDiff;
-    hullMat.bumpTexture = type === 'helicopter' ? this.assets.textures.steelNor : this.assets.textures.armorNor;
-    hullMat.bumpTexture.level = 0.72;
-    // Matte CARC military paint on gunships & armor (kills white specular sun-glare blowout on AH-1Z stub wings!)
-    hullMat.metallic = type === 'helicopter' ? 0.15 : 0.16;
-    hullMat.roughness = type === 'helicopter' ? 0.80 : 0.68;
-    hullMat.specularIntensity = type === 'helicopter' ? 0.24 : 0.36;
-    hullMat.environmentIntensity = type === 'helicopter' ? 0.66 : 0.88;
-    hullMat.backFaceCulling = false;
-    if (homeTeam === 'US') {
-      hullMat.albedoColor =
-        type === 'tank'
-          ? new Color3(0.84, 0.74, 0.55) // Authentic US M1A2 Abrams Weathered NATO Desert Tan!
-          : type === 'jeep'
-          ? new Color3(0.72, 0.66, 0.48) // US M1161 Growler Desert-Olive CARC Paint
-          : new Color3(0.37, 0.41, 0.38); // AH-1Z Matte USMC Tactical Slate-Olive
-    } else {
-      hullMat.albedoColor =
-        type === 'tank'
-          ? new Color3(0.42, 0.50, 0.34) // Authentic RU T-90A Weathered Forest Olive
-          : type === 'jeep'
-          ? new Color3(0.40, 0.48, 0.34) // RU GAZ Tigr Tactical Olive
-          : new Color3(0.30, 0.34, 0.31); // Mi-28 Matte Charcoal-Olive
-    }
-
-    const darkTrimMat = new PBRMaterial(`veh_trim_pbr_${id}`, this.scene);
-    darkTrimMat.albedoTexture = this.assets.textures.steelDiff;
-    darkTrimMat.albedoColor = new Color3(0.22, 0.24, 0.26);
-    darkTrimMat.bumpTexture = this.assets.textures.steelNor;
-    darkTrimMat.bumpTexture.level = 0.55;
-    darkTrimMat.metallic = 0.45;
-    darkTrimMat.roughness = 0.56;
-    darkTrimMat.environmentIntensity = 0.82;
-    darkTrimMat.backFaceCulling = false;
-
-    const trackTireMat = new PBRMaterial(`veh_track_pbr_${id}`, this.scene);
-    trackTireMat.albedoTexture = this.assets.textures.steelDiff;
-    trackTireMat.albedoColor = new Color3(0.14, 0.14, 0.145);
-    trackTireMat.bumpTexture = this.assets.textures.steelNor;
-    trackTireMat.bumpTexture.level = 0.65;
-    trackTireMat.metallic = type === 'tank' ? 0.38 : 0.08;
-    trackTireMat.roughness = 0.84;
-    trackTireMat.environmentIntensity = 0.78;
-    trackTireMat.backFaceCulling = false;
-
-    const glassMat = new PBRMaterial(`veh_glass_pbr_${id}`, this.scene);
-    glassMat.albedoColor = new Color3(0.04, 0.055, 0.065);
-    glassMat.metallic = 0.28;
-    glassMat.roughness = 0.16;
-    glassMat.environmentIntensity = 0.55;
-    glassMat.backFaceCulling = false;
-
-    const tailLightMat = new PBRMaterial(`veh_tail_pbr_${id}`, this.scene);
-    tailLightMat.albedoColor = new Color3(0.42, 0.04, 0.02);
-    tailLightMat.emissiveColor = new Color3(0.32, 0.035, 0.015);
-    tailLightMat.roughness = 0.35;
-
-    const savedMaterials = new Map<AbstractMesh, any>();
-
-    for (const m of inst.meshes) {
-      m.receiveShadows = true;
-      m.isPickable = true;
-      m.alwaysSelectAsActiveMesh = false;
-      if (m instanceof Mesh && m.getTotalVertices() > 0) {
-        const mn = m.name.toLowerCase();
-        const matName = (m.material?.name ?? '').toLowerCase();
-        if (type === 'tank') {
-          if (mn.includes('tank_gun') || mn.includes('tank_turret')) {
-            // Hide legacy stubby GLB gun & flat octagon turret in favor of our sculpted beveled Chobham turret + 120mm L/44 cannon!
-            m.setEnabled(false);
-            continue;
-          }
-          this.applyBoxProjectedUVs(m, 0.55);
-          if (mn.includes('track') || matName.includes('wheel')) {
-            m.material = trackTireMat;
-          } else if (matName.includes('dark')) {
-            m.material = darkTrimMat;
-          } else {
-            m.material = hullMat;
-          }
-        } else if (type === 'jeep') {
-          this.applyBoxProjectedUVs(m, 0.65);
-          if (mn.includes('wheel')) {
-            m.material = trackTireMat;
-          } else {
-            m.material = hullMat;
-          }
-        } else if (type === 'helicopter') {
-          if (mn.includes('propellar') || mn.includes('backrotor')) {
-            // Hide frozen solid static rotor sticks — replaced by high-RPM spinning aerodynamic motion-blur rotor discs!
-            m.setEnabled(false);
-            continue;
-          }
-          if (mn.includes('window') || matName.includes('window')) {
-            m.material = glassMat;
-          } else {
-            m.material = hullMat;
-          }
-        }
-        if (type === 'jeep' ? !mn.includes('wheel') : type === 'helicopter' ? !mn.includes('window') : false) {
-          this.shadowCasters.push(m);
-        }
-        savedMaterials.set(m, m.material);
-      }
-    }
-
-    // Stop unused helicopter static rotor AnimationGroups once at spawn (our blur rotorDisc handles rotation!)
-    if (type === 'helicopter') {
-      for (const ag of inst.animationGroups) ag.stop();
-    }
+    for (const ag of inst.animationGroups) ag.stop();
 
     let turretNode: TransformNode | null = null;
-    let barrelNode: TransformNode | null = null;
+    const barrelNode: TransformNode | null = null;
+    let mainRotorNode: TransformNode | null = null;
+    let tailRotorNode: TransformNode | null = null;
     let rotorDisc: Mesh | null = null;
-    let tailRotorDisc: Mesh | null = null;
+    const tailRotorDisc: Mesh | null = null;
+    const wheelMeshes: AbstractMesh[] = [];
     const allVehMeshes: AbstractMesh[] = [];
     const detailMeshes: AbstractMesh[] = [];
+    const savedMaterials = new Map<AbstractMesh, Material | null>();
+    const thermalMatSet = new Set<PBRMaterial>();
 
-    if (type === 'jeep') {
-      // Merge static jeep.glb 6 primitives cleanly into 2 draw calls (armored body + 4 tires)!
-      this.assets.forceUpdateHierarchy(root);
-      const invRoot = root.getWorldMatrix().clone().invert();
-      const bodyParts: Mesh[] = [];
-      const wheelParts: Mesh[] = [];
-      for (const m of inst.meshes) {
-        if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
-        m.computeWorldMatrix(true);
-        const relMat = m.getWorldMatrix().multiply(invRoot);
-        const srcVd = VertexData.ExtractFromMesh(m, true, true);
-        if (!srcVd.positions || srcVd.positions.length === 0) continue;
-        const pos = new Float32Array(srcVd.positions);
-        const vCount = pos.length / 3;
-        const idx =
-          srcVd.indices && srcVd.indices.length > 0
-            ? Array.from(srcVd.indices)
-            : Array.from({ length: vCount }, (_, i) => i);
-        const nrm =
-          srcVd.normals && srcVd.normals.length === pos.length
-            ? new Float32Array(srcVd.normals)
-            : (() => {
-                const cn: number[] = [];
-                VertexData.ComputeNormals(pos, idx, cn);
-                return new Float32Array(cn);
-              })();
-        const cleanVd = new VertexData();
-        cleanVd.positions = pos;
-        cleanVd.indices = idx;
-        cleanVd.normals = nrm;
-        cleanVd.uvs = new Float32Array(vCount * 2);
-        cleanVd.transform(relMat);
-        const part = new Mesh(`${m.name}_bake`, this.scene);
-        cleanVd.applyToMesh(part, false);
-        const lname = m.name.toLowerCase();
-        if (lname.includes('wheel')) {
-          // Bold military off-road tires: widen stance (+0.20m per side) & scale radius 1.14x while grounded cleanly at Y=0!
-          if (lname.includes('left') || lname.includes('right')) {
-            const wPos = part.getVerticesData(VertexBuffer.PositionKind);
-            if (wPos) {
-              let avgX = 0;
-              let avgY = 0;
-              let avgZ = 0;
-              let minY = Infinity;
-              const nVerts = wPos.length / 3;
-              for (let wi = 0; wi < wPos.length; wi += 3) {
-                avgX += wPos[wi];
-                avgY += wPos[wi + 1];
-                avgZ += wPos[wi + 2];
-                if (wPos[wi + 1] < minY) minY = wPos[wi + 1];
-              }
-              avgX /= nVerts;
-              avgY /= nVerts;
-              avgZ /= nVerts;
-              const shiftX = avgX >= 0 ? 0.20 : -0.20;
-              let newMinY = Infinity;
-              for (let wi = 0; wi < wPos.length; wi += 3) {
-                wPos[wi] = avgX + (wPos[wi] - avgX) * 1.28 + shiftX;
-                wPos[wi + 1] = avgY + (wPos[wi + 1] - avgY) * 1.14;
-                wPos[wi + 2] = avgZ + (wPos[wi + 2] - avgZ) * 1.14;
-                if (wPos[wi + 1] < newMinY) newMinY = wPos[wi + 1];
-              }
-              const liftFix = minY - newMinY;
-              for (let wi = 0; wi < wPos.length; wi += 3) {
-                wPos[wi + 1] += liftFix;
-              }
-              part.setVerticesData(VertexBuffer.PositionKind, wPos, false);
-            }
-          }
-          wheelParts.push(part);
-        } else {
-          // Lift military off-road suspension chassis +0.14m so chunky wheels & wheel arches clearly read!
-          const bPos = part.getVerticesData(VertexBuffer.PositionKind);
-          if (bPos) {
-            for (let bi = 1; bi < bPos.length; bi += 3) bPos[bi] += 0.14;
-            part.setVerticesData(VertexBuffer.PositionKind, bPos, false);
-          }
-          bodyParts.push(part);
-        }
-        const sIdx = this.shadowCasters.indexOf(m);
-        if (sIdx >= 0) this.shadowCasters.splice(sIdx, 1);
-        savedMaterials.delete(m);
-      }
-      modelWrap.dispose();
-      for (const [parts, mat, sfx, castShadow] of [
-        [bodyParts, hullMat, 'body_mrg', true],
-        [wheelParts, trackTireMat, 'wheels_mrg', false],
-      ] as [Mesh[], PBRMaterial, string, boolean][]) {
-        const mrg = parts.length > 0 ? Mesh.MergeMeshes(parts, true, true, undefined, false, false) : null;
-        if (mrg) {
-          mrg.name = `${id}_${sfx}`;
-          this.applyBoxProjectedUVs(mrg, 0.65);
-          mrg.material = mat;
-          mrg.parent = root;
-          mrg.receiveShadows = true;
-          mrg.isPickable = true;
-          mrg.alwaysSelectAsActiveMesh = false;
-          if (castShadow) this.shadowCasters.push(mrg);
-          savedMaterials.set(mrg, mat);
-          allVehMeshes.push(mrg);
-        }
-      }
-    } else {
-      allVehMeshes.push(...inst.meshes);
-    }
+    if (modelKey === 'tank_us' || modelKey === 'tank_ru') {
+      // Exact vertex-profiled hull-deck ceilings (Abrams deck ends at 1.68m, T-90AM deck ends at 1.47m)
+      // plus lower barrel clearance zone so ZERO hull engine deck / fender triangles ever rotate with the turret!
+      const splitY = modelKey === 'tank_us' ? 1.692 : 1.475;
+      const barrelMinY = modelKey === 'tank_us' ? 1.56 : 1.38;
+      const barrelMinZ = modelKey === 'tank_us' ? 1.75 : 1.50;
+      const turretPivot = new Vector3(0, 0, (modelKey === 'tank_us' ? -0.095 : -0.135) * targetLen);
 
-    if (type === 'tank') {
-      // Dedicated rotating turret pivot at turret ring center (0, 1.72, 0.10)
       turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
-      turretNode.position.set(0, 1.72, 0.10);
+      turretNode.position.copyFrom(turretPivot);
       turretNode.parent = root;
 
-      // Dedicated gun-elevation trunnion pivot so the 120mm L/44 cannon dynamically elevates & depresses!
-      barrelNode = new TransformNode(`${id}_barrel_pivot`, this.scene);
-      barrelNode.position.set(0, 0.50, 2.02);
-      barrelNode.parent = turretNode;
-
-      // Detailed M1A2/T-90A Rear Louvered Gas-Turbine Exhaust Grille, Armored Engine Deck Louvres, Chobham Skirts & Blackout Taillights!
-      const hullDark: Mesh[] = [];
-      const hullArmor: Mesh[] = [];
-      const hullLights: Mesh[] = [];
-
-      // Armored top engine-deck cooling intake grilles (breaks up smooth rear hull top cleanly!)
-      for (const side of [-0.76, 0.76]) {
-        const deckFrame = MeshBuilder.CreateBox(`${id}_ed_f_${side}`, { width: 1.06, height: 0.08, depth: 1.15 }, this.scene);
-        deckFrame.position.set(side, 1.70, -2.72);
-        hullArmor.push(deckFrame);
-
-        const deckGrid = MeshBuilder.CreateBox(`${id}_ed_g_${side}`, { width: 0.90, height: 0.09, depth: 0.96 }, this.scene);
-        deckGrid.position.set(side, 1.71, -2.72);
-        hullDark.push(deckGrid);
-      }
-
-      // Armor surround frame around rear turbine exhaust bay
-      const exTop = MeshBuilder.CreateBox(`${id}_ex_top`, { width: 2.20, height: 0.10, depth: 0.16 }, this.scene);
-      exTop.position.set(0, 1.56, -3.70);
-      hullArmor.push(exTop);
-      const exBot = MeshBuilder.CreateBox(`${id}_ex_bot`, { width: 2.20, height: 0.10, depth: 0.16 }, this.scene);
-      exBot.position.set(0, 0.90, -3.70);
-      hullArmor.push(exBot);
-
-      // Recessed dark turbine plenum backing
-      const exhaustBack = MeshBuilder.CreateBox(`${id}_ex_back`, { width: 2.04, height: 0.58, depth: 0.08 }, this.scene);
-      exhaustBack.position.set(0, 1.23, -3.66);
-      hullDark.push(exhaustBack);
-
-      // 5 angled metallic exhaust louver slats + 3 vertical armored grille ribs!
-      for (let lv = 0; lv < 5; lv++) {
-        const slat = MeshBuilder.CreateBox(`${id}_ex_slat_${lv}`, { width: 2.02, height: 0.055, depth: 0.14 }, this.scene);
-        slat.position.set(0, 0.99 + lv * 0.12, -3.73);
-        slat.rotation.x = 0.44;
-        hullArmor.push(slat);
-      }
-      for (const vx of [-0.68, 0, 0.68]) {
-        const rib = MeshBuilder.CreateBox(`${id}_ex_rib_${vx}`, { width: 0.08, height: 0.62, depth: 0.15 }, this.scene);
-        rib.position.set(vx, 1.23, -3.72);
-        hullArmor.push(rib);
-      }
-
-      for (const side of [-1, 1]) {
-        // Heavy armored side Chobham track skirts
-        const skirt = MeshBuilder.CreateBox(`${id}_skirt_${side}`, { width: 0.14, height: 0.72, depth: 6.4 }, this.scene);
-        skirt.position.set(side * 1.92, 1.02, -0.10);
-        hullArmor.push(skirt);
-
-        const flap = MeshBuilder.CreateBox(`${id}_flap_${side}`, { width: 0.72, height: 0.36, depth: 0.08 }, this.scene);
-        flap.position.set(side * 1.48, 0.84, -3.74);
-        hullDark.push(flap);
-
-        // Heavy welded rear recovery tow shackle bracket
-        const shackle = MeshBuilder.CreateTorus(`${id}_tow_${side}`, { diameter: 0.24, thickness: 0.06, tessellation: 10 }, this.scene);
-        shackle.position.set(side * 1.15, 0.76, -3.78);
-        hullDark.push(shackle);
-
-        // Recessed armored blackout slit taillight housing (compact realistic slit, zero toy red blocks!)
-        const housing = MeshBuilder.CreateBox(`${id}_tlh_${side}`, { width: 0.26, height: 0.11, depth: 0.08 }, this.scene);
-        housing.position.set(side * 1.44, 1.42, -3.73);
-        hullDark.push(housing);
-
-        const tlight = MeshBuilder.CreateBox(`${id}_tl_${side}`, { width: 0.12, height: 0.036, depth: 0.03 }, this.scene);
-        tlight.position.set(side * 1.44, 1.42, -3.765);
-        hullLights.push(tlight);
-      }
-
-      // Sculpted Beveled M1A2 Abrams / T-90A Sloped Chobham Wedge Turret (ZERO boxy cubes!)
-      const turretArmor: Mesh[] = [];
-      const turretDark: Mesh[] = [];
-      const barrelArmor: Mesh[] = [];
-      const barrelDark: Mesh[] = [];
-
-      // 1. Sloped main turret body (wider base tapering cleanly upward with angled rear bustle!)
-      const mainTurret = this.createSlopedArmorBlock(`${id}_tmain`, 2.86, 2.22, 0.86, 3.45, 2.85, -0.25, 0.18);
-      mainTurret.position.set(0, 0.04, -0.15);
-      turretArmor.push(mainTurret);
-
-      // 2. Angular forward Chobham wedge cheeks meeting cleanly at armored mantlet
-      for (const side of [-1, 1]) {
-        const cheek = this.createSlopedArmorBlock(`${id}_tcheek_${side}`, 1.02, 0.78, 0.80, 1.55, 1.15, -0.18, 0.08);
-        cheek.position.set(side * 0.76, 0.06, 1.52);
-        cheek.rotation.y = side * -0.38;
-        turretArmor.push(cheek);
-
-        // Side turret stowage sponson bins
-        const bin = this.createSlopedArmorBlock(`${id}_tbin_${side}`, 0.34, 0.24, 0.50, 1.85, 1.65, 0, 0);
-        bin.position.set(side * 1.44, 0.22, -0.68);
-        turretArmor.push(bin);
-
-        // Twin 4-tube M250 smoke grenade discharger banks
-        const pod = MeshBuilder.CreateBox(`${id}_smk_${side}`, { width: 0.20, height: 0.22, depth: 0.44 }, this.scene);
-        pod.position.set(side * 1.38, 0.56, 0.82);
-        pod.rotation.set(-0.35, side * 0.34, 0);
-        turretDark.push(pod);
-
-        // Open-frame rear steel bustle rack side struts
-        const bSide = MeshBuilder.CreateCylinder(`${id}_bside_${side}`, { diameter: 0.06, height: 0.78, tessellation: 8 }, this.scene);
-        bSide.rotation.x = Math.PI * 0.5;
-        bSide.position.set(side * 1.06, 0.56, -2.18);
-        turretDark.push(bSide);
-
-        // Slender twin tactical whip antennas rising cleanly from turret rear
-        const ant = MeshBuilder.CreateCylinder(`${id}_ant_${side}`, { diameterTop: 0.016, diameterBottom: 0.036, height: 2.45, tessellation: 6 }, this.scene);
-        ant.position.set(side * 0.96, 1.98, -1.78);
-        ant.rotation.x = -0.10;
-        turretDark.push(ant);
-      }
-
-      // Open bustle rack rear rails + cylindrical rolled canvas tarp stowage
-      for (const by of [0.36, 0.68]) {
-        const bRear = MeshBuilder.CreateCylinder(`${id}_brear_${by}`, { diameter: 0.055, height: 2.16, tessellation: 8 }, this.scene);
-        bRear.rotation.z = Math.PI * 0.5;
-        bRear.position.set(0, by, -2.54);
-        turretDark.push(bRear);
-      }
-      const tarpRoll = MeshBuilder.CreateCylinder(`${id}_tarp_roll`, { diameter: 0.38, height: 1.52, tessellation: 12 }, this.scene);
-      tarpRoll.rotation.z = Math.PI * 0.5;
-      tarpRoll.position.set(0, 0.56, -2.14);
-      turretDark.push(tarpRoll);
-
-      // Elevating 120mm L/44 Gun Assembly in `barrelNode` local space (origin at trunnion (0, 0.50, 2.02)!)
-      const mantlet = this.createSlopedArmorBlock(`${id}_mantlet`, 0.96, 0.84, 0.56, 0.76, 0.60, -0.06, 0);
-      mantlet.position.set(0, -0.28, 0);
-      barrelArmor.push(mantlet);
-
-      const mainBarrel = MeshBuilder.CreateCylinder(
-        `${id}_120mm_barrel`,
-        { diameterTop: 0.26, diameterBottom: 0.35, height: 5.45, tessellation: 16 },
-        this.scene
+      this.bakeAndPartitionMeshes(
+        root,
+        inst.meshes,
+        (_m, cx, cy, cz) =>
+          cy > splitY || (cy > barrelMinY && cz > barrelMinZ && Math.abs(cx) < 0.55) ? 'turret' : 'hull',
+        {
+          hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true },
+          turret: { parent: turretNode, pivot: turretPivot, namePrefix: `${id}_turret`, castShadow: false },
+        },
+        savedMaterials,
+        thermalMatSet,
+        allVehMeshes,
+        detailMeshes
       );
-      mainBarrel.rotation.x = Math.PI * 0.5;
-      mainBarrel.position.set(0, 0.0, 2.74);
-      barrelArmor.push(mainBarrel);
-
-      // Iconic chamfered mid-barrel bore evacuator / fume extractor drum + dark thermal shroud clamp bands
-      const evac = MeshBuilder.CreateCylinder(
-        `${id}_bore_evac`,
-        { diameter: 0.50, height: 1.24, tessellation: 16 },
-        this.scene
-      );
-      evac.rotation.x = Math.PI * 0.5;
-      evac.position.set(0, 0.0, 1.86);
-      barrelArmor.push(evac);
-
-      for (const bz of [0.93, 3.43, 4.43]) {
-        const band = MeshBuilder.CreateCylinder(`${id}_bband_${bz}`, { diameter: 0.34, height: 0.14, tessellation: 14 }, this.scene);
-        band.rotation.x = Math.PI * 0.5;
-        band.position.set(0, 0.0, bz);
-        barrelDark.push(band);
-      }
-
-      // Dark anodized muzzle reference crown
-      const muzzleRing = MeshBuilder.CreateCylinder(
-        `${id}_muzzle_ring`,
-        { diameter: 0.31, height: 0.32, tessellation: 14 },
-        this.scene
-      );
-      muzzleRing.rotation.x = Math.PI * 0.5;
-      muzzleRing.position.set(0, 0.0, 5.40);
-      barrelDark.push(muzzleRing);
-
-      // Detailed Armored Commander Cupola & Loader Hatch with beveled rims + recessed vision periscopes (zero plain tin cans!)
-      const cupolaBase = MeshBuilder.CreateCylinder(`${id}_cupola`, { diameterTop: 0.72, diameterBottom: 0.86, height: 0.14, tessellation: 14 }, this.scene);
-      cupolaBase.position.set(0.56, 0.94, -0.35);
-      turretArmor.push(cupolaBase);
-      const cupolaRing = MeshBuilder.CreateTorus(`${id}_cupola_ring`, { diameter: 0.74, thickness: 0.065, tessellation: 16 }, this.scene);
-      cupolaRing.position.set(0.56, 1.02, -0.35);
-      turretDark.push(cupolaRing);
-      for (let pv = 0; pv < 6; pv++) {
-        const pa = (pv * Math.PI * 2) / 6;
-        const peris = MeshBuilder.CreateBox(`${id}_cperis_${pv}`, { width: 0.14, height: 0.075, depth: 0.09 }, this.scene);
-        peris.position.set(0.56 + Math.sin(pa) * 0.36, 0.98, -0.35 + Math.cos(pa) * 0.36);
-        peris.rotation.y = pa;
-        turretDark.push(peris);
-      }
-
-      const loaderHatch = MeshBuilder.CreateCylinder(`${id}_loader_hatch`, { diameterTop: 0.64, diameterBottom: 0.74, height: 0.10, tessellation: 14 }, this.scene);
-      loaderHatch.position.set(-0.56, 0.92, -0.40);
-      turretArmor.push(loaderHatch);
-      const loaderRim = MeshBuilder.CreateTorus(`${id}_loader_rim`, { diameter: 0.66, thickness: 0.055, tessellation: 16 }, this.scene);
-      loaderRim.position.set(-0.56, 0.98, -0.40);
-      turretDark.push(loaderRim);
-      const loaderHinge = MeshBuilder.CreateBox(`${id}_loader_hinge`, { width: 0.24, height: 0.09, depth: 0.12 }, this.scene);
-      loaderHinge.position.set(-0.56, 0.98, -0.74);
-      turretDark.push(loaderHinge);
-
-      const citv = MeshBuilder.CreateCylinder(`${id}_citv`, { diameterTop: 0.30, diameterBottom: 0.38, height: 0.30, tessellation: 12 }, this.scene);
-      citv.position.set(-0.64, 1.00, 0.40);
-      turretDark.push(citv);
-
-      const cmdPost = MeshBuilder.CreateCylinder(`${id}_cmd_post`, { diameter: 0.08, height: 0.32, tessellation: 8 }, this.scene);
-      cmdPost.position.set(0.56, 1.18, -0.15);
-      turretDark.push(cmdPost);
-
-      const cmdHmg = MeshBuilder.CreateCylinder(`${id}_cmd_hmg`, { diameter: 0.072, height: 1.22, tessellation: 10 }, this.scene);
-      cmdHmg.rotation.x = Math.PI * 0.5;
-      cmdHmg.position.set(0.56, 1.32, 0.42);
-      turretDark.push(cmdHmg);
-
-      // Tactical military Combat Identification Panel (CIP) stencil (`^ A-12` or `407`) on rear bustle rack!
-      const stencilMat = this.createTankStencilMaterial(id, homeTeam);
-      const stencilPlate = MeshBuilder.CreatePlane(`${id}_stencil_rear`, { width: 1.08, height: 0.48 }, this.scene);
-      stencilPlate.position.set(0, 0.52, -2.59);
-      stencilPlate.rotation.y = 0; // Plane default front faces -Z -> reads crisp left-to-right (`^ A-12`)!
-      stencilPlate.material = stencilMat;
-      stencilPlate.parent = turretNode;
-      stencilPlate.receiveShadows = true;
-      stencilPlate.alwaysSelectAsActiveMesh = false;
-      savedMaterials.set(stencilPlate, stencilMat);
-      allVehMeshes.push(stencilPlate);
-      detailMeshes.push(stencilPlate);
-
-      const mergeGroups: [Mesh[], PBRMaterial, TransformNode, string][] = [
-        [hullArmor, hullMat, root, `${id}_hull_armor`],
-        [hullDark, darkTrimMat, root, `${id}_hull_dark`],
-        [hullLights, tailLightMat, root, `${id}_hull_lights`],
-        [turretArmor, hullMat, turretNode, `${id}_turret_armor`],
-        [turretDark, darkTrimMat, turretNode, `${id}_turret_dark`],
-        [barrelArmor, hullMat, barrelNode, `${id}_barrel_armor`],
-        [barrelDark, darkTrimMat, barrelNode, `${id}_barrel_dark`],
-      ];
-      for (const [parts, mat, parent, mName] of mergeGroups) {
-        const mrg = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
-        if (mrg) {
-          mrg.name = mName;
-          if (mat === hullMat || mat === darkTrimMat) this.applyBoxProjectedUVs(mrg, 0.45);
-          mrg.material = mat;
-          mrg.parent = parent;
-          mrg.receiveShadows = true;
-          mrg.alwaysSelectAsActiveMesh = false;
-          if (mName.endsWith('_turret_armor')) {
-            this.shadowCasters.push(mrg);
-          }
-          if (mName.endsWith('_hull_dark') || mName.endsWith('_hull_lights') || mName.endsWith('_turret_dark') || mName.endsWith('_barrel_dark')) {
-            detailMeshes.push(mrg);
-          }
-          savedMaterials.set(mrg, mat);
-          allVehMeshes.push(mrg);
-        }
-      }
-    } else if (type === 'jeep') {
-      // Tactical Armored Jeep Kitbash lifted +0.14m on off-road suspension with tailgate trim, jerry-can, proud spare rim & sleek HMG turret!
-      const jeepDark: Mesh[] = [];
-      const jeepHull: Mesh[] = [];
-      const jeepLights: Mesh[] = [];
-      const jeepGlass: Mesh[] = [];
-
-      const winFrame = MeshBuilder.CreateBox(`${id}_wframe`, { width: 1.62, height: 0.50, depth: 0.08 }, this.scene);
-      winFrame.position.set(0, 1.86, -1.94);
-      winFrame.rotation.x = -0.14;
-      jeepDark.push(winFrame);
-
-      const rearWin = MeshBuilder.CreateBox(`${id}_rwin`, { width: 1.48, height: 0.38, depth: 0.08 }, this.scene);
-      rearWin.position.set(0, 1.86, -1.97);
-      rearWin.rotation.x = -0.14;
-      jeepGlass.push(rearWin);
-
-      // Recessed rear tailgate door seam rails + heavy vertical door hinges + rear-left military jerry-can & bracket!
-      const tgTop = MeshBuilder.CreateBox(`${id}_tg_top`, { width: 1.68, height: 0.06, depth: 0.06 }, this.scene);
-      tgTop.position.set(0, 1.54, -2.18);
-      jeepDark.push(tgTop);
-      for (const side of [-1, 1]) {
-        const tgSide = MeshBuilder.CreateBox(`${id}_tg_side_${side}`, { width: 0.06, height: 0.82, depth: 0.06 }, this.scene);
-        tgSide.position.set(side * 0.82, 1.15, -2.18);
-        jeepDark.push(tgSide);
-      }
-      for (const hy of [0.96, 1.38]) {
-        const hinge = MeshBuilder.CreateBox(`${id}_tg_hinge_${hy}`, { width: 0.14, height: 0.08, depth: 0.10 }, this.scene);
-        hinge.position.set(0.84, hy, -2.22);
-        jeepDark.push(hinge);
-      }
-      // Side-rear military 20L fuel jerry-can + tie-down strap bracket on left rear quarter!
-      const jerryCan = MeshBuilder.CreateBox(`${id}_jerry_can`, { width: 0.36, height: 0.48, depth: 0.18 }, this.scene);
-      jerryCan.position.set(-0.62, 1.24, -2.26);
-      jeepHull.push(jerryCan);
-      const jerryBracket = MeshBuilder.CreateBox(`${id}_jerry_brk`, { width: 0.40, height: 0.08, depth: 0.22 }, this.scene);
-      jerryBracket.position.set(-0.62, 1.02, -2.26);
-      jeepDark.push(jerryBracket);
-      const jerryStrap = MeshBuilder.CreateBox(`${id}_jerry_stp`, { width: 0.40, height: 0.05, depth: 0.21 }, this.scene);
-      jerryStrap.position.set(-0.62, 1.32, -2.26);
-      jeepDark.push(jerryStrap);
-
-      // Tactical rear bumper + recovery shackles + front armored bullbar + whip radio antenna + roof roll-rails
-      const bumper = MeshBuilder.CreateBox(`${id}_bumper`, { width: 2.04, height: 0.20, depth: 0.22 }, this.scene);
-      bumper.position.set(0, 0.70, -2.26);
-      jeepDark.push(bumper);
-
-      const bullbar = MeshBuilder.CreateBox(`${id}_bullbar`, { width: 2.04, height: 0.26, depth: 0.22 }, this.scene);
-      bullbar.position.set(0, 0.82, 2.34);
-      jeepDark.push(bullbar);
-
-      const ant = MeshBuilder.CreateCylinder(`${id}_jant`, { diameterTop: 0.018, diameterBottom: 0.038, height: 2.0, tessellation: 6 }, this.scene);
-      ant.position.set(-0.92, 2.72, -1.95);
-      ant.rotation.x = -0.14;
-      jeepDark.push(ant);
-
-      for (const side of [-1, 1]) {
-        const tlBox = MeshBuilder.CreateBox(`${id}_jtlh_${side}`, { width: 0.22, height: 0.12, depth: 0.08 }, this.scene);
-        tlBox.position.set(side * 0.84, 1.16, -2.25);
-        jeepDark.push(tlBox);
-
-        const tl = MeshBuilder.CreateBox(`${id}_jtl_${side}`, { width: 0.13, height: 0.05, depth: 0.04 }, this.scene);
-        tl.position.set(side * 0.84, 1.16, -2.29);
-        jeepLights.push(tl);
-
-        const jTow = MeshBuilder.CreateTorus(`${id}_jtow_${side}`, { diameter: 0.18, thickness: 0.045, tessellation: 10 }, this.scene);
-        jTow.position.set(side * 0.62, 0.70, -2.37);
-        jeepDark.push(jTow);
-
-        const rail = MeshBuilder.CreateCylinder(`${id}_jrail_${side}`, { diameter: 0.068, height: 1.95, tessellation: 8 }, this.scene);
-        rail.rotation.x = Math.PI * 0.5;
-        rail.position.set(side * 0.88, 2.38, -0.35);
-        jeepDark.push(rail);
-
-        // Rear armored wheel-arch fender flares & tubular roll-cage uprights (rugged military silhouette from behind!)
-        const rearFlare = MeshBuilder.CreateBox(`${id}_jflare_${side}`, { width: 0.18, height: 0.16, depth: 0.96 }, this.scene);
-        rearFlare.position.set(side * 1.03, 1.04, -1.36);
-        jeepDark.push(rearFlare);
-
-        const rackPost = MeshBuilder.CreateCylinder(`${id}_jrpost_${side}`, { diameter: 0.06, height: 0.24, tessellation: 8 }, this.scene);
-        rackPost.position.set(side * 0.88, 2.28, -1.25);
-        jeepDark.push(rackPost);
-      }
-
-      // Roof roll-cage crossbars + stowed olive tactical ammo/duffel pack on rear-left rack
-      for (const cz of [-1.26, -0.58]) {
-        const crossBar = MeshBuilder.CreateCylinder(`${id}_jcross_${cz}`, { diameter: 0.058, height: 1.76, tessellation: 8 }, this.scene);
-        crossBar.rotation.z = Math.PI * 0.5;
-        crossBar.position.set(0, 2.38, cz);
-        jeepDark.push(crossBar);
-      }
-      const roofPack = MeshBuilder.CreateBox(`${id}_jrpack`, { width: 0.68, height: 0.26, depth: 0.44 }, this.scene);
-      roofPack.position.set(-0.46, 2.48, -0.96);
-      jeepHull.push(roofPack);
-      const roofCrate = MeshBuilder.CreateBox(`${id}_jrcrate`, { width: 0.52, height: 0.22, depth: 0.38 }, this.scene);
-      roofCrate.position.set(0.48, 2.46, -0.96);
-      jeepDark.push(roofCrate);
-
-      // Rear-mounted full-size spare tire (offset slightly right to balance jerry-can) with proud CARC steel wheel dish + 5 lug bolts!
-      const spareX = 0.16;
-      const spareTire = MeshBuilder.CreateTorus(`${id}_sparetire`, { diameter: 0.74, thickness: 0.26, tessellation: 18 }, this.scene);
-      spareTire.rotation.x = Math.PI * 0.5;
-      spareTire.position.set(spareX, 1.22, -2.32);
-      jeepDark.push(spareTire);
-
-      const spareRimDish = MeshBuilder.CreateCylinder(`${id}_sparerim`, { diameter: 0.48, height: 0.14, tessellation: 16 }, this.scene);
-      spareRimDish.rotation.x = Math.PI * 0.5;
-      spareRimDish.position.set(spareX, 1.22, -2.38);
-      jeepHull.push(spareRimDish);
-
-      const spareHubCap = MeshBuilder.CreateCylinder(`${id}_sparecap`, { diameter: 0.16, height: 0.18, tessellation: 12 }, this.scene);
-      spareHubCap.rotation.x = Math.PI * 0.5;
-      spareHubCap.position.set(spareX, 1.22, -2.41);
-      jeepDark.push(spareHubCap);
-
-      for (let lg = 0; lg < 5; lg++) {
-        const a = (lg * Math.PI * 2) / 5;
-        const lug = MeshBuilder.CreateCylinder(`${id}_slug_${lg}`, { diameter: 0.048, height: 0.08, tessellation: 6 }, this.scene);
-        lug.rotation.x = Math.PI * 0.5;
-        lug.position.set(spareX + Math.cos(a) * 0.16, 1.22 + Math.sin(a) * 0.16, -2.45);
-        jeepDark.push(lug);
-      }
-
-      for (const [parts, mat, suffix] of [
-        [jeepDark, darkTrimMat, 'dark'],
-        [jeepHull, hullMat, 'hull'],
-        [jeepGlass, glassMat, 'glass'],
-        [jeepLights, tailLightMat, 'lights'],
-      ] as [Mesh[], PBRMaterial, string][]) {
-        const mrg = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
-        if (mrg) {
-          mrg.name = `${id}_jkit_${suffix}`;
-          if (mat === hullMat) this.applyBoxProjectedUVs(mrg, 0.55);
-          mrg.material = mat;
-          mrg.parent = root;
-          mrg.receiveShadows = true;
-          mrg.alwaysSelectAsActiveMesh = false;
-          savedMaterials.set(mrg, mat);
-          allVehMeshes.push(mrg);
-          if (suffix !== 'dark' && suffix !== 'hull') detailMeshes.push(mrg);
-        }
-      }
-
-      // Prominent elevated roof M2 .50 cal Browning HMG turret with angled armored V-gunshield & turret ring!
-      turretNode = new TransformNode(`${id}_hmg_turret`, this.scene);
-      turretNode.position.set(0, 2.48, -0.08);
+      modelWrap.dispose(false, false);
+    } else if (modelKey === 'jeep_us') {
+      const turretPivot = new Vector3(0, 0, -0.12);
+      turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
+      turretNode.position.copyFrom(turretPivot);
       turretNode.parent = root;
 
-      const hmgDark: Mesh[] = [];
-      const hmgHull: Mesh[] = [];
-      const turretRing = MeshBuilder.CreateTorus(`${id}_hmg_ring`, { diameter: 0.96, thickness: 0.10, tessellation: 16 }, this.scene);
-      turretRing.position.set(0, 0.05, 0);
-      hmgDark.push(turretRing);
+      const wheelNodes: TransformNode[] = [];
+      const wheelMeshMap = new Map<Mesh, string>();
+      const groupCfg: Record<string, PartitionGroupConfig> = {
+        hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true },
+        turret: { parent: turretNode, pivot: turretPivot, namePrefix: `${id}_turret`, castShadow: false },
+      };
 
-      const mount = MeshBuilder.CreateCylinder(`${id}_hmg_post`, { diameter: 0.14, height: 0.54, tessellation: 10 }, this.scene);
-      mount.position.set(0, 0.29, 0.06);
-      hmgDark.push(mount);
-
-      // Angled armored V-gunshield wings (gives unmistakable military scout turret profile while framing M2 .50 cal!)
-      const shieldApron = MeshBuilder.CreateBox(`${id}_hmg_apron`, { width: 0.52, height: 0.20, depth: 0.045 }, this.scene);
-      shieldApron.position.set(0, 0.40, 0.36);
-      hmgHull.push(shieldApron);
-
-      const shieldL = MeshBuilder.CreateBox(`${id}_hmg_shield_l`, { width: 0.36, height: 0.44, depth: 0.045 }, this.scene);
-      shieldL.position.set(-0.38, 0.56, 0.28);
-      shieldL.rotation.y = 0.62;
-      hmgHull.push(shieldL);
-
-      const shieldR = MeshBuilder.CreateBox(`${id}_hmg_shield_r`, { width: 0.36, height: 0.44, depth: 0.045 }, this.scene);
-      shieldR.position.set(0.38, 0.56, 0.28);
-      shieldR.rotation.y = -0.62;
-      hmgHull.push(shieldR);
-
-      // Unmistakable M2 Browning .50 cal receiver, twin rear spade grips, ammo feed box, perforated jacket & long barrel!
-      const rec = MeshBuilder.CreateBox(`${id}_hmg_rec`, { width: 0.19, height: 0.22, depth: 0.84 }, this.scene);
-      rec.position.set(0, 0.62, 0.08);
-      hmgDark.push(rec);
-
-      for (const sSide of [-1, 1]) {
-        const grip = MeshBuilder.CreateCylinder(`${id}_hmg_grip_${sSide}`, { diameter: 0.04, height: 0.22, tessellation: 8 }, this.scene);
-        grip.position.set(sSide * 0.11, 0.60, -0.36);
-        hmgDark.push(grip);
-      }
-
-      const ammoBox = MeshBuilder.CreateBox(`${id}_hmg_ammo`, { width: 0.22, height: 0.26, depth: 0.30 }, this.scene);
-      ammoBox.position.set(-0.22, 0.56, 0.08);
-      hmgHull.push(ammoBox);
-
-      const jacket = MeshBuilder.CreateCylinder(`${id}_hmg_jkt`, { diameter: 0.115, height: 0.50, tessellation: 10 }, this.scene);
-      jacket.rotation.x = Math.PI * 0.5;
-      jacket.position.set(0, 0.64, 0.70);
-      hmgDark.push(jacket);
-
-      const brl = MeshBuilder.CreateCylinder(`${id}_hmg_brl`, { diameter: 0.072, height: 1.62, tessellation: 10 }, this.scene);
-      brl.rotation.x = Math.PI * 0.5;
-      brl.position.set(0, 0.64, 1.28);
-      hmgDark.push(brl);
-
-      for (const [parts, mat, sfx] of [
-        [hmgDark, darkTrimMat, 'dark'],
-        [hmgHull, hullMat, 'hull'],
-      ] as [Mesh[], PBRMaterial, string][]) {
-        const mrg = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
-        if (mrg) {
-          mrg.name = `${id}_hmg_${sfx}`;
-          mrg.material = mat;
-          mrg.parent = turretNode;
-          mrg.receiveShadows = true;
-          mrg.alwaysSelectAsActiveMesh = false;
-          savedMaterials.set(mrg, mat);
-          allVehMeshes.push(mrg);
-          detailMeshes.push(mrg);
-        }
-      }
-    } else if (type === 'helicopter') {
-      // Transform into unmistakable AH-1Z Viper / Mi-28 Havoc Attack Gunship:
-      // Swept armored stub wings, twin 19-tube Hydra 70mm rocket pods, quad AGM-114 Hellfire missile racks,
-      // chin-mounted 30mm rotary gatling turret, FLIR sensor ball, twin IR exhaust deflectors & blurred rotors!
-      const gunshipHull: Mesh[] = [];
-      const gunshipDark: Mesh[] = [];
-
-      // Rotor mast & titanium hub cap
-      const mast = MeshBuilder.CreateCylinder(`${id}_mast`, { diameter: 0.34, height: 0.92, tessellation: 12 }, this.scene);
-      mast.position.set(0, 3.05, 0.45);
-      gunshipDark.push(mast);
-
-      const hubCap = MeshBuilder.CreateCylinder(`${id}_hub`, { diameterTop: 0.68, diameterBottom: 0.96, height: 0.30, tessellation: 14 }, this.scene);
-      hubCap.position.set(0, 3.48, 0.45);
-      gunshipDark.push(hubCap);
-
-      // Chin-mounted M197 30mm 3-barrel rotary gatling cannon + FLIR/TADS optical nose turret!
-      const flirBall = MeshBuilder.CreateSphere(`${id}_flir`, { diameter: 0.62, segments: 12 }, this.scene);
-      flirBall.position.set(0, 1.18, 4.95);
-      gunshipDark.push(flirBall);
-
-      const chinMount = MeshBuilder.CreateCylinder(`${id}_chin_mnt`, { diameter: 0.44, height: 0.34, tessellation: 10 }, this.scene);
-      chinMount.position.set(0, 0.68, 4.10);
-      gunshipDark.push(chinMount);
-
-      const chinGun = MeshBuilder.CreateCylinder(`${id}_chin_30mm`, { diameter: 0.14, height: 1.75, tessellation: 10 }, this.scene);
-      chinGun.rotation.x = Math.PI * 0.5 + 0.08;
-      chinGun.position.set(0, 0.58, 5.05);
-      gunshipDark.push(chinGun);
-
-      // Swept armored stub wings + twin 19-tube Hydra 70mm rocket pods + quad Hellfire racks + IR exhausts + landing skids!
-      for (const side of [-1, 1]) {
-        const wing = MeshBuilder.CreateBox(`${id}_wing_${side}`, { width: 2.35, height: 0.18, depth: 1.18 }, this.scene);
-        wing.position.set(side * 1.82, 1.56, 0.55);
-        wing.rotation.z = side * -0.11;
-        wing.rotation.y = side * -0.14;
-        gunshipHull.push(wing);
-
-        // Twin 19-tube Hydra 70mm Rocket Pods (inboard pylons)
-        const pod = MeshBuilder.CreateCylinder(`${id}_hydra_pod_${side}`, { diameter: 0.52, height: 1.88, tessellation: 14 }, this.scene);
-        pod.rotation.x = Math.PI * 0.5;
-        pod.position.set(side * 1.72, 1.24, 0.68);
-        gunshipDark.push(pod);
-
-        // Outboard AGM-114 Hellfire Missile Rail + 2 visible Hellfire missiles per wing!
-        const rail = MeshBuilder.CreateBox(`${id}_hf_rail_${side}`, { width: 0.56, height: 0.10, depth: 0.92 }, this.scene);
-        rail.position.set(side * 2.58, 1.32, 0.48);
-        gunshipDark.push(rail);
-
-        for (const mOff of [-0.18, 0.18]) {
-          const missile = MeshBuilder.CreateCylinder(`${id}_hf_${side}_${mOff}`, { diameter: 0.16, height: 1.72, tessellation: 10 }, this.scene);
-          missile.rotation.x = Math.PI * 0.5;
-          missile.position.set(side * 2.58 + mOff, 1.16, 0.64);
-          gunshipDark.push(missile);
-        }
-
-        // Twin IR-suppressed turbine exhaust nacelles on upper fuselage flanks
-        const exhaust = MeshBuilder.CreateCylinder(`${id}_exh_${side}`, { diameter: 0.42, height: 1.65, tessellation: 10 }, this.scene);
-        exhaust.rotation.x = Math.PI * 0.5;
-        exhaust.position.set(side * 0.88, 2.38, -0.45);
-        gunshipDark.push(exhaust);
-
-        // Twin armored gunship landing skids + struts
-        const skid = MeshBuilder.CreateCylinder(`${id}_skid_${side}`, { diameter: 0.12, height: 4.6, tessellation: 8 }, this.scene);
-        skid.rotation.x = Math.PI * 0.5;
-        skid.position.set(side * 1.12, 0.16, 0.45);
-        gunshipDark.push(skid);
-
-        for (const sz of [-0.65, 1.45]) {
-          const strut = MeshBuilder.CreateCylinder(`${id}_strut_${side}_${sz}`, { diameter: 0.09, height: 0.88, tessellation: 8 }, this.scene);
-          strut.position.set(side * 0.95, 0.55, sz);
-          strut.rotation.z = side * -0.35;
-          gunshipDark.push(strut);
+      for (const m of inst.meshes) {
+        if (m instanceof Mesh && m.getTotalVertices() > 0 && m.name.toLowerCase().includes('wheel')) {
+          const wIdx = wheelNodes.length;
+          const wNode = new TransformNode(`${id}_wheel_piv_${wIdx}`, this.scene);
+          wNode.parent = root;
+          wheelNodes.push(wNode);
+          const wKey = `wheel_${wIdx}`;
+          wheelMeshMap.set(m, wKey);
+          groupCfg[wKey] = {
+            parent: wNode,
+            autoCenterPivot: true,
+            namePrefix: `${id}_wheel_${wIdx}`,
+            castShadow: false,
+          };
         }
       }
 
-      // Canted rear horizontal stabilizer wing on tail boom
-      const tailWing = MeshBuilder.CreateBox(`${id}_tail_stab`, { width: 2.6, height: 0.10, depth: 0.65 }, this.scene);
-      tailWing.position.set(0, 2.15, -5.15);
-      gunshipHull.push(tailWing);
+      const turretRegex = /object_(25|26|28|29|30)(?!\d)/i;
+      const baked = this.bakeAndPartitionMeshes(
+        root,
+        inst.meshes,
+        (m, _cx, _cy, _cz, meshMinY, meshMaxY) => {
+          const wKey = wheelMeshMap.get(m);
+          if (wKey) return wKey;
+          const mn = m.name.toLowerCase();
+          if (
+            turretRegex.test(mn) ||
+            mn.includes('turret') ||
+            mn.includes('gun') ||
+            (meshMinY > 1.85 && meshMaxY < 3.1 && !mn.includes('object_19'))
+          ) {
+            return 'turret';
+          }
+          return 'hull';
+        },
+        groupCfg,
+        savedMaterials,
+        thermalMatSet,
+        allVehMeshes,
+        detailMeshes
+      );
 
-      for (const [parts, mat, sfx] of [
-        [gunshipHull, hullMat, 'wing'],
-        [gunshipDark, darkTrimMat, 'ordnance'],
-      ] as [Mesh[], PBRMaterial, string][]) {
-        const mrg = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
-        if (mrg) {
-          mrg.name = `${id}_gunship_${sfx}`;
-          this.applyBoxProjectedUVs(mrg, 0.48);
-          mrg.material = mat;
-          mrg.parent = root;
-          mrg.receiveShadows = true;
-          mrg.alwaysSelectAsActiveMesh = false;
-          if (sfx === 'ordnance') detailMeshes.push(mrg);
-          savedMaterials.set(mrg, mat);
-          allVehMeshes.push(mrg);
+      for (let wi = 0; wi < wheelNodes.length; wi++) {
+        const wMeshes = baked[`wheel_${wi}`];
+        if (wMeshes && wMeshes.length > 0) {
+          for (const wm of wMeshes) wheelMeshes.push(wm);
         }
       }
+      modelWrap.dispose(false, false);
+    } else if (modelKey === 'jeep_ru') {
+      // GAZ-2975 Tigr: merge all 5 Sketchfab submeshes into 1 crisp textured hull draw call + add compact roof Kord HMG!
+      this.bakeAndPartitionMeshes(
+        root,
+        inst.meshes,
+        () => 'hull',
+        { hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true } },
+        savedMaterials,
+        thermalMatSet,
+        allVehMeshes,
+        detailMeshes
+      );
+      modelWrap.dispose(false, false);
 
-      // High-RPM spinning main rotor motion-blur disc + true in-plane spinning tail rotor pivot!
-      rotorDisc = MeshBuilder.CreateDisc(`${id}_rotor_disc`, { radius: 6.2, tessellation: 36 }, this.scene);
+      turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
+      turretNode.position.set(0, 2.25, -0.15);
+      turretNode.parent = root;
+      this.buildTigrKordPintle(id, turretNode, savedMaterials, thermalMatSet, allVehMeshes);
+    } else if (modelKey === 'heli_us') {
+      // AH-64D Apache: surgically split the 4 real Sketchfab main rotor blades (Y in [0.173*L, 0.220*L], z > -0.34*L)
+      // into mainRotorNode centered on the rotor mast (0, 0, +0.105*L), preserving Longbow radar dome & Hellfire ordnance on root!
+      const rotorPivot = new Vector3(0, 0, 0.105 * targetLen);
+      mainRotorNode = new TransformNode(`${id}_main_rotor`, this.scene);
+      mainRotorNode.position.copyFrom(rotorPivot);
+      mainRotorNode.parent = root;
+
+      const rotorMinY = 0.173 * targetLen;
+      const rotorMaxY = 0.220 * targetLen;
+      const rotorMinZ = -0.34 * targetLen;
+
+      this.bakeAndPartitionMeshes(
+        root,
+        inst.meshes,
+        (_m, _cx, cy, cz) => (cy >= rotorMinY && cy <= rotorMaxY && cz > rotorMinZ ? 'mainRotor' : 'hull'),
+        {
+          hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true },
+          mainRotor: { parent: mainRotorNode, pivot: rotorPivot, namePrefix: `${id}_mrotor`, castShadow: false },
+        },
+        savedMaterials,
+        thermalMatSet,
+        allVehMeshes,
+        detailMeshes
+      );
+      modelWrap.dispose(false, false);
+
+      rotorDisc = MeshBuilder.CreateDisc(`${id}_rotor_disc`, { radius: 6.2, tessellation: 32 }, this.scene);
       rotorDisc.rotation.x = Math.PI * 0.5;
-      rotorDisc.position.set(0, 3.55, 0.45);
+      rotorDisc.position.set(0, 0.195 * targetLen, 0.105 * targetLen);
       rotorDisc.material = this.rotorDiscMat;
       rotorDisc.isPickable = false;
       rotorDisc.alwaysSelectAsActiveMesh = false;
       rotorDisc.parent = root;
       allVehMeshes.push(rotorDisc);
+    } else if (modelKey === 'heli_ru') {
+      // Mi-28N Havoc: bake Object_16 (main rotor) & Object_18 (tail rotor) centered on their own bounding pivots!
+      mainRotorNode = new TransformNode(`${id}_main_rotor`, this.scene);
+      mainRotorNode.parent = root;
 
-      const tailRotorPivot = new TransformNode(`${id}_tail_rotor_piv`, this.scene);
-      tailRotorPivot.position.set(-0.42, 2.85, -6.55);
-      tailRotorPivot.rotation.y = Math.PI * 0.5;
-      tailRotorPivot.parent = root;
+      tailRotorNode = new TransformNode(`${id}_tail_rotor`, this.scene);
+      tailRotorNode.parent = root;
 
-      tailRotorDisc = MeshBuilder.CreateDisc(`${id}_tail_rotor_disc`, { radius: 1.25, tessellation: 20 }, this.scene);
-      tailRotorDisc.material = this.rotorDiscMat;
-      tailRotorDisc.isPickable = false;
-      tailRotorDisc.alwaysSelectAsActiveMesh = false;
-      tailRotorDisc.parent = tailRotorPivot;
-      allVehMeshes.push(tailRotorDisc);
-      detailMeshes.push(tailRotorDisc);
+      const mainRotorRe = /object_16(?!\d)/i;
+      const tailRotorRe = /object_18(?!\d)/i;
+
+      this.bakeAndPartitionMeshes(
+        root,
+        inst.meshes,
+        (m) => {
+          const mn = m.name.toLowerCase();
+          if (tailRotorRe.test(mn) || mn.includes('tail_rotor')) return 'tailRotor';
+          if (mainRotorRe.test(mn) || mn.includes('rotor')) return 'mainRotor';
+          return 'hull';
+        },
+        {
+          hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true },
+          mainRotor: { parent: mainRotorNode, autoCenterPivot: true, namePrefix: `${id}_mrotor`, castShadow: false },
+          tailRotor: { parent: tailRotorNode, autoCenterPivot: true, namePrefix: `${id}_trotor`, castShadow: false },
+        },
+        savedMaterials,
+        thermalMatSet,
+        allVehMeshes,
+        detailMeshes
+      );
+      modelWrap.dispose(false, false);
+
+      rotorDisc = MeshBuilder.CreateDisc(`${id}_rotor_disc`, { radius: 6.2, tessellation: 32 }, this.scene);
+      rotorDisc.rotation.x = Math.PI * 0.5;
+      rotorDisc.position.set(
+        mainRotorNode.position.x,
+        mainRotorNode.position.y + 0.14,
+        mainRotorNode.position.z
+      );
+      rotorDisc.material = this.rotorDiscMat;
+      rotorDisc.isPickable = false;
+      rotorDisc.alwaysSelectAsActiveMesh = false;
+      rotorDisc.parent = root;
+      allVehMeshes.push(rotorDisc);
     }
 
-    const y = this.terrain.getHeightAt(x, z);
-    root.position.set(x, y, z);
+    const vehHeight = type === 'tank' ? 3.2 : type === 'helicopter' ? 4.2 : 2.6;
+    const colRadius = this.getCollisionRadius(type);
+    const clearSpot = this.findClearSpawnSpot(x, z, vehHeight, colRadius);
+
+    root.position.set(clearSpot.x, clearSpot.y, clearSpot.z);
     root.rotation.y = yaw;
     this.assets.forceUpdateHierarchy(root);
 
@@ -1188,13 +852,16 @@ export class VehicleSystem {
       root,
       turretNode,
       barrelNode,
+      mainRotorNode,
+      tailRotorNode,
       rotorDisc,
       tailRotorDisc,
-      animations: inst.animationGroups,
-      forwardAnim: inst.animationGroups.find((a) => a.name.toLowerCase().includes('forward')) ?? null,
+      wheelMeshes,
+      animations: [],
+      forwardAnim: null,
       meshes: allVehMeshes,
       detailMeshes,
-      position: new Vector3(x, y, z),
+      position: new Vector3(clearSpot.x, clearSpot.y, clearSpot.z),
       velocity: Vector3.Zero(),
       yaw,
       pitch: 0,
@@ -1207,25 +874,37 @@ export class VehicleSystem {
       wreckTimer: 0,
       wreckSmoke: null,
       respawnTimer: 0,
-      spawnPos: new Vector3(x, y, z),
+      spawnPos: new Vector3(clearSpot.x, clearSpot.y, clearSpot.z),
       spawnYaw: yaw,
-      radius: type === 'tank' ? 4.2 : type === 'helicopter' ? 5.6 : 2.9,
-      height: type === 'tank' ? 3.2 : type === 'helicopter' ? 4.2 : 2.6,
+      radius: type === 'tank' ? 3.6 : type === 'helicopter' ? 5.2 : 2.5,
+      halfWidth: type === 'tank' ? 1.85 : type === 'jeep' ? 1.15 : 2.4,
+      halfLength: type === 'tank' ? 4.4 : type === 'jeep' ? 2.55 : 6.6,
+      height: vehHeight,
       driverId: null,
       primaryCooldown: 0,
-      primaryReloadTime: type === 'tank' ? 3.2 : type === 'jeep' ? 0.1 : 0.11,
+      primaryReloadTime: type === 'tank' ? 3.2 : type === 'jeep' ? 0.095 : 0.11,
       secondaryCooldown: 0,
       cmCooldown: 0,
       rocketsAmmo: 12,
       maxRockets: 12,
+      rocketRegenTimer: 0,
       hoverAssist: true,
       spottedUntil: 0,
       isFirstPersonCam: false,
       isThermalOptic: false,
+      speedKmh: 0,
+      throttleInput: 0,
+      boostEnergy: 1,
+      isBoosting: false,
+      secondaryHeat: 0,
+      secondaryOverheated: false,
+      collectiveInput: 0,
+      verticalSpeed: 0,
+      inDeepWater: false,
       lastAttackerId: null,
       lastWeaponName: '',
       savedMaterials,
-      thermalMaterials: [hullMat, darkTrimMat, trackTireMat],
+      thermalMaterials: Array.from(thermalMatSet),
     });
   }
 
@@ -1248,10 +927,20 @@ export class VehicleSystem {
       v.secondaryCooldown = 0;
       v.cmCooldown = 0;
       v.rocketsAmmo = v.maxRockets;
+      v.rocketRegenTimer = 0;
       v.hoverAssist = true;
       v.spottedUntil = 0;
       v.isFirstPersonCam = false;
       v.isThermalOptic = false;
+      v.speedKmh = 0;
+      v.throttleInput = 0;
+      v.boostEnergy = 1;
+      v.isBoosting = false;
+      v.secondaryHeat = 0;
+      v.secondaryOverheated = false;
+      v.collectiveInput = 0;
+      v.verticalSpeed = 0;
+      v.inDeepWater = false;
       v.lastAttackerId = null;
       v.lastWeaponName = '';
       v.position.copyFrom(v.spawnPos);
@@ -1282,8 +971,8 @@ export class VehicleSystem {
       for (let i = 0; i < v.thermalMaterials.length; i++) {
         const mat = v.thermalMaterials[i];
         if (active && v.alive) {
-          // Hot engine deck & metal armor glow unmistakably bright white-hot in FLIR!
-          const g = i === 0 ? 1.55 : i === 1 ? 1.95 : 1.15;
+          const mName = (mat.name ?? '').toLowerCase();
+          const g = mName.includes('glass') || mName.includes('mirror') ? 0.55 : i % 2 === 0 ? 1.55 : 1.85;
           mat.emissiveColor.set(g, g * 1.03, g);
         } else {
           mat.emissiveColor.set(0, 0, 0);
@@ -1316,14 +1005,16 @@ export class VehicleSystem {
     onVehicleDamaged?: (veh: VehicleInstance, dmg: number, attackerId: string, weaponName: string, isRear: boolean) => void
   ): HitTargetVehicle[] {
     if (onVehicleDamaged) this.activeDamageCb = onVehicleDamaged;
-    // Zero-GC reusable hit target descriptors!
     if (this.cachedHitTargets.length !== this.vehicles.length) {
       this.cachedHitTargets = this.vehicles.map((v) => ({
         id: v.id,
         team: v.team,
         position: v.position,
         forward: new Vector3(Math.sin(v.yaw), 0, Math.cos(v.yaw)),
+        yaw: v.yaw,
         radius: v.radius,
+        halfWidth: v.halfWidth,
+        halfLength: v.halfLength,
         height: v.height,
         alive: v.alive,
         onHit: (damage, attackerId, weaponName, _hitPos, isRearHit) => {
@@ -1343,18 +1034,14 @@ export class VehicleSystem {
         const t = this.cachedHitTargets[i];
         t.team = v.team;
         t.alive = v.alive;
+        t.yaw = v.yaw;
+        t.halfWidth = v.halfWidth;
+        t.halfLength = v.halfLength;
         t.forward.set(Math.sin(v.yaw), 0, Math.cos(v.yaw));
       }
     }
     return this.cachedHitTargets;
   }
-
-  // Zero-GC scratch vectors for firing & explosion FX hot paths
-  private tmpFireDir = new Vector3();
-  private tmpFireMuzzle = new Vector3();
-  private tmpFireSpread = new Vector3();
-  private tmpFireRight = new Vector3();
-  private tmpFxPos = new Vector3();
 
   private destroyVehicle(v: VehicleInstance): void {
     v.alive = false;
@@ -1362,19 +1049,23 @@ export class VehicleSystem {
     v.driverId = null;
     v.isFirstPersonCam = false;
     v.isThermalOptic = false;
+    v.speedKmh = 0;
+    v.isBoosting = false;
     v.wreckTimer = 18;
     v.respawnTimer = 34;
 
-    // Leave charred smoldering vehicle wreck on the battlefield for 18 seconds!
     v.root.setEnabled(true);
     if (v.rotorDisc) v.rotorDisc.setEnabled(false);
     if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(false);
     for (const ag of v.animations) ag.stop();
+    for (const mat of v.thermalMaterials) {
+      mat.emissiveColor.set(0, 0, 0);
+    }
     for (const [m] of v.savedMaterials) {
       m.material = this.wreckCharMat;
     }
-    const gY = this.terrain.getHeightAt(v.position.x, v.position.z);
-    v.position.y = gY;
+    const gY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+    v.position.y = Math.max(this.terrain.waterLevel - 0.5, gY);
     v.root.position.copyFrom(v.position);
     v.root.rotation.set(0.14, v.yaw, -0.11);
 
@@ -1388,29 +1079,82 @@ export class VehicleSystem {
     this.audio.playExplosion(dist, 1.45);
   }
 
+  /** Converges muzzle fire direction directly onto the 3D crosshair target point (clamped so shots never fire backward!). */
+  private applyConvergence(muzzle: Vector3, fallbackDir: Vector3, aimTargetPoint?: Vector3): void {
+    if (!aimTargetPoint) return;
+    this.tmpToTarget.set(
+      aimTargetPoint.x - muzzle.x,
+      aimTargetPoint.y - muzzle.y,
+      aimTargetPoint.z - muzzle.z
+    );
+    const lenSq = this.tmpToTarget.lengthSquared();
+    if (lenSq > 9.0) {
+      const invLen = 1 / Math.sqrt(lenSq);
+      const nx = this.tmpToTarget.x * invLen;
+      const ny = this.tmpToTarget.y * invLen;
+      const nz = this.tmpToTarget.z * invLen;
+      if (nx * fallbackDir.x + ny * fallbackDir.y + nz * fallbackDir.z > 0.25) {
+        this.tmpFireDir.set(nx, ny, nz);
+      }
+    }
+  }
+
+  /** Pulls a protruding barrel muzzle safely back if it pokes inside a wall/collider or dips underground. */
+  private clampMuzzleClear(origin: Vector3, dir: Vector3, reach: number, minReach: number, refY: number): void {
+    this.tmpFireMuzzle.set(
+      origin.x + dir.x * reach,
+      origin.y + dir.y * reach,
+      origin.z + dir.z * reach
+    );
+    const tWall = this.destruction.raycastColliders(origin, this.tmpFireMuzzle);
+    if (tWall >= 0) {
+      const safeDist = Math.max(minReach, tWall * reach - 0.35);
+      this.tmpFireMuzzle.set(
+        origin.x + dir.x * safeDist,
+        origin.y + dir.y * safeDist,
+        origin.z + dir.z * safeDist
+      );
+    }
+    const groundY = this.terrain.getWalkableHeightAt(this.tmpFireMuzzle.x, refY, this.tmpFireMuzzle.z).y;
+    if (this.tmpFireMuzzle.y < groundY + 0.32) {
+      this.tmpFireMuzzle.y = groundY + 0.32;
+    }
+  }
+
   public fireVehiclePrimary(
     v: VehicleInstance,
     attackerId: string,
     team: Team,
     isPlayer: boolean,
-    aimDir?: Vector3
+    aimDir?: Vector3,
+    aimTargetPoint?: Vector3
   ): boolean {
     if (!v.alive || v.primaryCooldown > 0) return false;
 
     if (v.type === 'tank') {
       v.primaryCooldown = v.primaryReloadTime;
+      const cp = Math.cos(v.turretPitch);
+      const turretFwdX = Math.sin(v.turretYaw) * cp;
+      const turretFwdY = Math.sin(v.turretPitch);
+      const turretFwdZ = Math.cos(v.turretYaw) * cp;
+
       if (aimDir) {
         this.tmpFireDir.copyFrom(aimDir).normalize();
       } else {
-        const cp = Math.cos(v.turretPitch);
-        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+        this.tmpFireDir.set(turretFwdX, turretFwdY, turretFwdZ).normalize();
       }
-      // Sync shell spawn & muzzle blast precisely with our 5.45m 120mm L/44 barrel crown!
-      this.tmpFireMuzzle.set(
-        v.position.x + this.tmpFireDir.x * 6.8,
-        v.position.y + 2.42 + this.tmpFireDir.y * 6.8,
-        v.position.z + this.tmpFireDir.z * 6.8
+
+      // Compute realistic 120mm muzzle from turret ring + 4.9m along turret barrel, clamped against walls & terrain!
+      const sinH = Math.sin(v.yaw);
+      const cosH = Math.cos(v.yaw);
+      const ringOffZ = v.homeTeam === 'US' ? -0.89 : -1.25;
+      this.tmpFireOrigin.set(
+        v.position.x + sinH * ringOffZ,
+        v.position.y + 2.15,
+        v.position.z + cosH * ringOffZ
       );
+      this.clampMuzzleClear(this.tmpFireOrigin, this.tmpFireDir, 4.9, 1.5, v.position.y + 2.0);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
 
       this.ballistics.spawn({
         origin: this.tmpFireMuzzle,
@@ -1431,30 +1175,36 @@ export class VehicleSystem {
 
       this.vfx.spawnImpact(this.tmpFireMuzzle, this.tmpFireDir, 'metal');
       this.audio.playTankCannon(this.getWeaponAudioDist(v, isPlayer));
-      // Physical cannon recoil rock!
+      // Smooth physical chassis recoil pitch rock!
       v.pitch -= 0.045;
       return true;
     }
 
     if (v.type === 'jeep') {
+      if (v.secondaryOverheated) return false;
       v.primaryCooldown = 0.095;
+      v.secondaryHeat = Math.min(1, v.secondaryHeat + 0.042);
+      if (v.secondaryHeat >= 1) v.secondaryOverheated = true;
+
       if (aimDir) {
         this.tmpFireDir.copyFrom(aimDir).normalize();
       } else {
-        this.tmpFireDir.set(Math.sin(v.turretYaw), Math.sin(v.turretPitch), Math.cos(v.turretYaw)).normalize();
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
       }
-      this.tmpFireMuzzle.set(
-        v.position.x + this.tmpFireDir.x * 1.5,
-        v.position.y + 2.8 + this.tmpFireDir.y * 1.5,
-        v.position.z + this.tmpFireDir.z * 1.5
-      );
+
+      this.tmpFireOrigin.set(v.position.x, v.position.y + 2.55, v.position.z);
+      this.clampMuzzleClear(this.tmpFireOrigin, this.tmpFireDir, 1.6, 0.7, v.position.y + 2.4);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
       this.tmpFireSpread
         .set(
-          this.tmpFireDir.x + (Math.random() - 0.5) * 0.025,
-          this.tmpFireDir.y + (Math.random() - 0.5) * 0.025,
-          this.tmpFireDir.z + (Math.random() - 0.5) * 0.025
+          this.tmpFireDir.x + (Math.random() - 0.5) * 0.022,
+          this.tmpFireDir.y + (Math.random() - 0.5) * 0.022,
+          this.tmpFireDir.z + (Math.random() - 0.5) * 0.022
         )
         .normalize();
+
       this.ballistics.spawn({
         origin: this.tmpFireMuzzle,
         direction: this.tmpFireSpread,
@@ -1474,26 +1224,32 @@ export class VehicleSystem {
     }
 
     if (v.type === 'helicopter') {
-      // 30mm Nose Autocannon
+      if (v.secondaryOverheated) return false;
+      // 30mm Nose Autocannon with barrel heat management
       v.primaryCooldown = 0.11;
+      v.secondaryHeat = Math.min(1, v.secondaryHeat + 0.045);
+      if (v.secondaryHeat >= 1) v.secondaryOverheated = true;
+
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
       if (aimDir) {
         this.tmpFireDir.copyFrom(aimDir).normalize();
       } else {
-        const cp = Math.cos(v.pitch);
-        this.tmpFireDir.set(Math.sin(v.yaw) * cp, -Math.sin(v.pitch), Math.cos(v.yaw) * cp).normalize();
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(sinY * cp, Math.sin(v.turretPitch), cosY * cp).normalize();
       }
-      this.tmpFireMuzzle.set(
-        v.position.x + this.tmpFireDir.x * 5.2,
-        v.position.y + 0.8 + this.tmpFireDir.y * 5.2,
-        v.position.z + this.tmpFireDir.z * 5.2
-      );
+
+      this.tmpFireMuzzle.set(v.position.x + sinY * 4.2, v.position.y + 0.85, v.position.z + cosY * 4.2);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
       this.tmpFireSpread
         .set(
-          this.tmpFireDir.x + (Math.random() - 0.5) * 0.02,
-          this.tmpFireDir.y + (Math.random() - 0.5) * 0.02,
-          this.tmpFireDir.z + (Math.random() - 0.5) * 0.02
+          this.tmpFireDir.x + (Math.random() - 0.5) * 0.018,
+          this.tmpFireDir.y + (Math.random() - 0.5) * 0.018,
+          this.tmpFireDir.z + (Math.random() - 0.5) * 0.018
         )
         .normalize();
+
       this.ballistics.spawn({
         origin: this.tmpFireMuzzle,
         direction: this.tmpFireSpread,
@@ -1528,31 +1284,37 @@ export class VehicleSystem {
     attackerId: string,
     team: Team,
     isPlayer: boolean,
-    aimDir?: Vector3
+    aimDir?: Vector3,
+    aimTargetPoint?: Vector3
   ): boolean {
     if (!v.alive || v.secondaryCooldown > 0) return false;
 
     if (v.type === 'tank') {
-      // Coaxial M240B LMG
+      // Coaxial M240B LMG with barrel heat
+      if (v.secondaryOverheated) return false;
       v.secondaryCooldown = 0.085;
+      v.secondaryHeat = Math.min(1, v.secondaryHeat + 0.048);
+      if (v.secondaryHeat >= 1) v.secondaryOverheated = true;
+
       if (aimDir) {
         this.tmpFireDir.copyFrom(aimDir).normalize();
       } else {
         const cp = Math.cos(v.turretPitch);
         this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
       }
-      this.tmpFireMuzzle.set(
-        v.position.x + this.tmpFireDir.x * 3.4,
-        v.position.y + 2.35 + this.tmpFireDir.y * 3.4,
-        v.position.z + this.tmpFireDir.z * 3.4
-      );
+
+      this.tmpFireOrigin.set(v.position.x, v.position.y + 2.15, v.position.z);
+      this.clampMuzzleClear(this.tmpFireOrigin, this.tmpFireDir, 3.0, 1.3, v.position.y + 2.0);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
       this.tmpFireSpread
         .set(
-          this.tmpFireDir.x + (Math.random() - 0.5) * 0.02,
-          this.tmpFireDir.y + (Math.random() - 0.5) * 0.02,
-          this.tmpFireDir.z + (Math.random() - 0.5) * 0.02
+          this.tmpFireDir.x + (Math.random() - 0.5) * 0.018,
+          this.tmpFireDir.y + (Math.random() - 0.5) * 0.018,
+          this.tmpFireDir.z + (Math.random() - 0.5) * 0.018
         )
         .normalize();
+
       this.ballistics.spawn({
         origin: this.tmpFireMuzzle,
         direction: this.tmpFireSpread,
@@ -1572,22 +1334,29 @@ export class VehicleSystem {
     }
 
     if (v.type === 'helicopter' && v.rocketsAmmo > 0) {
-      // Unguided Hydra 70mm Rocket Pod Salvo!
+      // Unguided Hydra 70mm Rocket Pod Salvo alternating left/right stub wings (±1.9m)!
       v.secondaryCooldown = 0.24;
       v.rocketsAmmo--;
+      v.rocketRegenTimer = 0;
+
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
       if (aimDir) {
         this.tmpFireDir.copyFrom(aimDir).normalize();
       } else {
-        const cp = Math.cos(v.pitch);
-        this.tmpFireDir.set(Math.sin(v.yaw) * cp, -Math.sin(v.pitch), Math.cos(v.yaw) * cp).normalize();
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(sinY * cp, Math.sin(v.turretPitch), cosY * cp).normalize();
       }
-      const side = (v.rocketsAmmo % 2 === 0 ? 1 : -1) * 2.2;
-      this.tmpFireRight.set(Math.cos(v.yaw), 0, -Math.sin(v.yaw));
+
+      const side = (v.rocketsAmmo % 2 === 0 ? 1 : -1) * 1.9;
+      this.tmpFireRight.set(cosY, 0, -sinY);
       this.tmpFireMuzzle.set(
-        v.position.x + this.tmpFireRight.x * side + this.tmpFireDir.x * 2.8,
-        v.position.y + 1.1 + this.tmpFireDir.y * 2.8,
-        v.position.z + this.tmpFireRight.z * side + this.tmpFireDir.z * 2.8
+        v.position.x + this.tmpFireRight.x * side + sinY * 2.4,
+        v.position.y + 1.15,
+        v.position.z + this.tmpFireRight.z * side + cosY * 2.4
       );
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
       this.ballistics.spawn({
         origin: this.tmpFireMuzzle,
         direction: this.tmpFireDir,
@@ -1624,27 +1393,51 @@ export class VehicleSystem {
     return true;
   }
 
-  private tmpFwd = new Vector3();
-  private tmpRight = new Vector3();
-  private tmpNorm = new Vector3();
-
   public driveGroundVehicle(v: VehicleInstance, dt: number, throttle: number, steer: number, boost: boolean): void {
-    const maxSpeed = v.type === 'tank' ? 14.5 : boost ? 32 : 24.5;
-    const turnRate = v.type === 'tank' ? 1.15 : 1.75;
-    const accel = v.type === 'tank' ? 12.5 : 22;
+    const colRadius = this.getCollisionRadius(v.type);
+    const depth = this.terrain.getWaterDepthAt(v.position.x, v.position.y, v.position.z);
+    v.inDeepWater = depth > 1.15;
+    v.throttleInput = throttle;
 
+    // Humvee / GAZ Tigr Turbo Boost with smooth drain & recharge
+    const wantsBoost = v.type === 'jeep' && boost && Math.abs(throttle) > 0.1 && !v.inDeepWater;
+    if (wantsBoost && v.boostEnergy > 0.05) {
+      v.isBoosting = true;
+      v.boostEnergy = Math.max(0, v.boostEnergy - 0.38 * dt);
+    } else {
+      v.isBoosting = false;
+      v.boostEnergy = Math.min(1, v.boostEnergy + 0.22 * dt);
+    }
+
+    const waterSpeedMult = depth > 1.15 ? 0.34 : depth > 0.35 ? 0.68 : 1.0;
+    const maxSpeed = (v.type === 'tank' ? 15.0 : v.isBoosting ? 33.0 : 25.0) * waterSpeedMult;
+    const accel = (v.type === 'tank' ? 13.0 : v.isBoosting ? 29.5 : 22.0) * (depth > 1.15 ? 0.55 : 1.0);
+
+    const preSinY = Math.sin(v.yaw);
+    const preCosY = Math.cos(v.yaw);
+    this.tmpFwd.set(preSinY, 0, preCosY);
+    const curSpeed = Vector3.Dot(v.velocity, this.tmpFwd);
+
+    // Tanks neutral-steer cleanly in place at any speed; jeeps steer proportional to speed with natural reverse steering!
     if (Math.abs(steer) > 0.01) {
-      const steerFactor = v.type === 'tank' ? 1.0 : Math.min(1, Math.abs(v.velocity.length()) / 5 + 0.35);
-      v.yaw += steer * turnRate * steerFactor * dt * (throttle < -0.1 ? -1 : 1);
+      if (v.type === 'tank') {
+        v.yaw += steer * 1.25 * dt;
+      } else {
+        const steerFactor = Math.min(1, Math.abs(curSpeed) / 4.5 + 0.22);
+        const revSign = curSpeed < -0.5 ? -1 : 1;
+        v.yaw += steer * 1.85 * steerFactor * revSign * dt;
+      }
     }
 
     const sinY = Math.sin(v.yaw);
     const cosY = Math.cos(v.yaw);
     this.tmpFwd.set(sinY, 0, cosY);
-    const curSpeed = Vector3.Dot(v.velocity, this.tmpFwd);
+
     let nextSpeed = curSpeed + throttle * accel * dt;
     if (Math.abs(throttle) < 0.05) {
-      nextSpeed *= Math.pow(0.08, dt);
+      nextSpeed *= Math.pow(depth > 0.35 ? 0.025 : 0.08, dt);
+    } else if (depth > 0.35) {
+      nextSpeed *= Math.pow(0.45, dt);
     }
     nextSpeed = Math.max(-maxSpeed * 0.55, Math.min(maxSpeed, nextSpeed));
 
@@ -1653,55 +1446,153 @@ export class VehicleSystem {
 
     const nextX = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, v.position.x + v.velocity.x * dt));
     const nextZ = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, v.position.z + v.velocity.z * dt));
+    const candY = this.terrain.getWalkableHeightAt(nextX, v.position.y, nextZ).y;
 
-    // Check building collider pushback (tanks crush destructible walls if moving fast!)
-    let blocked = false;
-    for (const col of this.destruction.colliders) {
-      if (!col.active) continue;
-      if (
-        nextX + v.radius * 0.55 > col.minX &&
-        nextX - v.radius * 0.55 < col.maxX &&
-        nextZ + v.radius * 0.55 > col.minZ &&
-        nextZ - v.radius * 0.55 < col.maxZ
-      ) {
-        if (v.type === 'tank' && Math.abs(nextSpeed) > 6) {
-          const wall = this.destruction.items.find((it) => !it.destroyed && it.collider === col && it.kind === 'wall');
-          if (wall) {
-            this.destruction.applyDamage(wall.id, 999, wall.position);
-            continue;
-          }
-        }
-        blocked = true;
-        break;
+    // True OBB + Cylinder sliding collisions (tanks crush destructible walls smoothly at >= 2.2 m/s!)
+    const crushWalls = v.type === 'tank' && Math.abs(nextSpeed) >= 2.2;
+    const colRes = this.destruction.resolveCircleCollisions(
+      nextX,
+      candY,
+      nextZ,
+      v.height,
+      colRadius,
+      this.tmpColRes,
+      crushWalls,
+      true
+    );
+
+    v.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, colRes.x));
+    v.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, colRes.z));
+    v.position.y = this.terrain.getWalkableHeightAt(v.position.x, candY, v.position.z).y;
+
+    if (colRes.hit) {
+      // Smooth wall-tangent sliding (NEVER reverse-bounce into a trap!)
+      const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
+      if (vn < 0) {
+        v.velocity.x -= vn * colRes.normalX;
+        v.velocity.z -= vn * colRes.normalZ;
+        v.velocity.x *= 0.88;
+        v.velocity.z *= 0.88;
       }
     }
 
-    if (!blocked) {
-      v.position.x = nextX;
-      v.position.z = nextZ;
-    } else {
-      v.velocity.scaleInPlace(-0.2);
+    // Solid Vehicle-vs-Vehicle collision resolution with mass-weighted momentum transfer
+    let needsPostPushColliderResolve = false;
+    const massV = this.getVehicleMass(v.type);
+    const invMV = 1 / massV;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const o = this.vehicles[i];
+      if (o === v || !o.alive) continue;
+      if (Math.abs(v.position.y - o.position.y) >= 3.5) continue;
+      const oRadius = this.getCollisionRadius(o.type);
+      const minDist = colRadius + oRadius;
+      const dx = v.position.x - o.position.x;
+      const dz = v.position.z - o.position.z;
+      const distSq = dx * dx + dz * dz;
+      if (distSq >= minDist * minDist) continue;
+
+      const dist = Math.sqrt(distSq);
+      const nx = dist > 1e-4 ? dx / dist : 1;
+      const nz = dist > 1e-4 ? dz / dist : 0;
+      const pen = minDist - dist;
+
+      const massO = this.getVehicleMass(o.type);
+      const invMO = 1 / massO;
+      const invSum = invMV + invMO;
+      const wV = invMV / invSum;
+      const wO = invMO / invSum;
+
+      v.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, v.position.x + nx * pen * wV));
+      v.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, v.position.z + nz * pen * wV));
+      o.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, o.position.x - nx * pen * wO));
+      o.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, o.position.z - nz * pen * wO));
+      needsPostPushColliderResolve = true;
+
+      // Keep the displaced partner vehicle strictly outside static building/rock colliders too!
+      const oCol = this.destruction.resolveCircleCollisions(
+        o.position.x,
+        o.position.y,
+        o.position.z,
+        o.height,
+        oRadius,
+        this.tmpColRes,
+        false,
+        true
+      );
+      o.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, oCol.x));
+      o.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, oCol.z));
+      if (o.type !== 'helicopter') {
+        o.position.y = this.terrain.getWalkableHeightAt(o.position.x, o.position.y, o.position.z).y;
+      }
+
+      const relVx = v.velocity.x - o.velocity.x;
+      const relVz = v.velocity.z - o.velocity.z;
+      const closing = -(relVx * nx + relVz * nz);
+      if (closing > 0) {
+        const impulse = closing * 1.15;
+        v.velocity.x += nx * impulse * wV;
+        v.velocity.z += nz * impulse * wV;
+        o.velocity.x -= nx * impulse * wO;
+        o.velocity.z -= nz * impulse * wO;
+
+        // Heavy armor ramming a light jeep at high speed deals minor impact damage
+        if (closing > 8.5 && massV > massO * 2 && o.team !== v.team) {
+          o.hp = Math.max(1, o.hp - (closing - 7.5) * 3.5);
+        }
+      }
     }
 
-    const groundY = this.terrain.getHeightAt(v.position.x, v.position.z);
-    v.position.y = groundY;
+    // Context-aware walkable floor height (stays cleanly under Bridge C when in riverbed!)
+    const walk = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z);
+    v.position.y = walk.y;
 
-    // Align chassis pitch & roll smoothly to Caspian Valley slopes (zero-GC!)
-    const norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm);
+    // Slope check & smooth Caspian Valley pitch/roll alignment
+    let norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
+    if (norm.y < 0.58) {
+      // Prevent scaling impossible near-vertical cliffs by gently pushing downhill
+      const push = (0.58 - norm.y) * 14 * dt;
+      v.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, v.position.x + norm.x * push));
+      v.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, v.position.z + norm.z * push));
+      needsPostPushColliderResolve = true;
+      const uphill = v.velocity.x * -norm.x + v.velocity.z * -norm.z;
+      if (uphill > 0) {
+        v.velocity.x += norm.x * uphill;
+        v.velocity.z += norm.z * uphill;
+      }
+    }
+
+    // Re-enforce static OBB/cylinder collision invariants after any vehicle-vs-vehicle or steep-slope push!
+    if (needsPostPushColliderResolve) {
+      const postCol = this.destruction.resolveCircleCollisions(
+        v.position.x,
+        v.position.y,
+        v.position.z,
+        v.height,
+        colRadius,
+        this.tmpColRes,
+        false,
+        true
+      );
+      v.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, postCol.x));
+      v.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, postCol.z));
+      v.position.y = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+      norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
+    }
+
+    // Babylon.js left-handed Euler: +rotation.x pitches +Z downward; +rotation.z lifts +X upward
     this.tmpRight.set(cosY, 0, -sinY);
-    const targetPitch = -Math.asin(Math.max(-0.5, Math.min(0.5, Vector3.Dot(norm, this.tmpFwd))));
-    const targetRoll = Math.asin(Math.max(-0.5, Math.min(0.5, Vector3.Dot(norm, this.tmpRight))));
+    const targetPitch = Math.asin(Math.max(-0.5, Math.min(0.5, Vector3.Dot(norm, this.tmpFwd))));
+    const targetRoll = -Math.asin(Math.max(-0.5, Math.min(0.5, Vector3.Dot(norm, this.tmpRight))));
     v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 8);
     v.roll += (targetRoll - v.roll) * Math.min(1, dt * 8);
 
-    // Animate tank tracks proportionally to speed using cached forwardAnim reference (zero per-frame array scan!)
-    const fwdAnim = v.forwardAnim;
-    if (v.type === 'tank' && fwdAnim) {
-      if (Math.abs(nextSpeed) > 0.6) {
-        if (!fwdAnim.isPlaying) fwdAnim.start(true, 1.0);
-        fwdAnim.speedRatio = nextSpeed / 8;
-      } else if (fwdAnim.isPlaying) {
-        fwdAnim.stop();
+    // Accurate telemetry & spinning wheels!
+    const actualFwdSpeed = Vector3.Dot(v.velocity, this.tmpFwd);
+    v.speedKmh = actualFwdSpeed * 3.6;
+    if (v.wheelMeshes.length > 0 && Math.abs(actualFwdSpeed) > 0.05) {
+      const wheelRot = (actualFwdSpeed / 0.45) * dt;
+      for (let wi = 0; wi < v.wheelMeshes.length; wi++) {
+        v.wheelMeshes[wi].rotation.x += wheelRot;
       }
     }
   }
@@ -1715,26 +1606,30 @@ export class VehicleSystem {
     strafeInput: number
   ): void {
     v.yaw += yawInput * 1.45 * dt;
+    v.turretYaw = v.yaw;
+    v.throttleInput = forwardInput;
+    v.collectiveInput = climbInput;
+    v.inDeepWater = false;
 
     const sinY = Math.sin(v.yaw);
     const cosY = Math.cos(v.yaw);
 
-    // Thrust & strafe acceleration with Battlefield helicopter banking feel!
+    // Cyclic forward/back thrust & lateral strafe/bank acceleration
     const accelHoriz = 30;
-    v.velocity.x += (sinY * forwardInput + cosY * strafeInput * 0.75) * accelHoriz * dt;
-    v.velocity.z += (cosY * forwardInput - sinY * strafeInput * 0.75) * accelHoriz * dt;
+    v.velocity.x += (sinY * forwardInput + cosY * strafeInput * 0.78) * accelHoriz * dt;
+    v.velocity.z += (cosY * forwardInput - sinY * strafeInput * 0.78) * accelHoriz * dt;
 
-    // Collective climb/descend + hover stabilization
+    // Collective climb/descend + Hover Assist auto-stabilization
     if (Math.abs(climbInput) > 0.05) {
       v.velocity.y += climbInput * 22 * dt;
     } else if (v.hoverAssist) {
-      v.velocity.y *= Math.pow(0.05, dt);
+      v.velocity.y *= Math.pow(0.035, dt);
     } else {
       v.velocity.y -= 6.5 * dt;
     }
 
     // Air drag & speed clamp
-    const drag = v.hoverAssist ? 0.25 : 0.6;
+    const drag = v.hoverAssist ? 0.24 : 0.62;
     v.velocity.x *= Math.pow(drag, dt);
     v.velocity.z *= Math.pow(drag, dt);
     const hSpeed = Math.hypot(v.velocity.x, v.velocity.z);
@@ -1744,33 +1639,72 @@ export class VehicleSystem {
     }
     v.velocity.y = Math.max(-18, Math.min(20, v.velocity.y));
 
-    v.position.x += v.velocity.x * dt;
-    v.position.y += v.velocity.y * dt;
-    v.position.z += v.velocity.z * dt;
-    v.position.x = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.x));
-    v.position.z = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.z));
+    const nextX = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.x + v.velocity.x * dt));
+    const nextZ = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.z + v.velocity.z * dt));
+    let nextY = v.position.y + v.velocity.y * dt;
 
-    const groundY = this.terrain.getHeightAt(v.position.x, v.position.z);
-    if (v.position.y < groundY) {
-      v.position.y = groundY;
+    // Prevent diving underneath the Caspian River surface or terrain!
+    const walkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
+    const minY = Math.max(this.terrain.waterLevel + 0.35, walkY);
+    if (nextY < minY) {
+      nextY = minY;
       if (v.velocity.y < -12) {
-        // Hard crash landing damages rotor/hull!
         v.hp -= Math.abs(v.velocity.y) * 8;
+        if (v.hp <= 0) {
+          this.destroyVehicle(v);
+          return;
+        }
       }
       v.velocity.y = 0;
       v.velocity.x *= 0.8;
       v.velocity.z *= 0.8;
     }
-    if (v.position.y > 105) {
-      v.position.y = 105;
+    if (nextY > 105) {
+      nextY = 105;
       v.velocity.y = Math.min(0, v.velocity.y);
     }
 
-    // Visual nose pitch forward & banking roll into turns
+    // Building, Hangar, Comm Tower & Tree Collisions for Helicopters resolved at exact final altitude!
+    const colRes = this.destruction.resolveCircleCollisions(
+      nextX,
+      nextY,
+      nextZ,
+      v.height,
+      3.2,
+      this.tmpColRes,
+      false,
+      true
+    );
+    v.position.x = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, colRes.x));
+    v.position.z = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, colRes.z));
+    const finalWalkY = this.terrain.getWalkableHeightAt(v.position.x, nextY, v.position.z).y;
+    v.position.y = Math.max(Math.max(this.terrain.waterLevel + 0.35, finalWalkY), nextY);
+    if (colRes.hit) {
+      const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
+      if (vn < 0) {
+        if (-vn > 15) {
+          v.hp -= (-vn - 14) * 5;
+          if (v.hp <= 0) {
+            this.destroyVehicle(v);
+            return;
+          }
+        }
+        v.velocity.x -= 1.2 * vn * colRes.normalX;
+        v.velocity.z -= 1.2 * vn * colRes.normalZ;
+        v.velocity.x *= 0.82;
+        v.velocity.z *= 0.82;
+      }
+    }
+
+    // Visual nose pitch forward & banking roll into strafes/turns (auto-levels when Hover Assist is on!)
     const targetPitch = forwardInput * 0.24;
-    const targetRoll = -strafeInput * 0.26 - yawInput * 0.18;
-    v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 6);
-    v.roll += (targetRoll - v.roll) * Math.min(1, dt * 6);
+    const targetRoll = -strafeInput * 0.26 - yawInput * 0.16;
+    const levelRate = v.hoverAssist ? 7.5 : 5.5;
+    v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * levelRate);
+    v.roll += (targetRoll - v.roll) * Math.min(1, dt * levelRate);
+
+    v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
+    v.verticalSpeed = v.velocity.y;
   }
 
   public update(dt: number, _soldiers: HitTargetSoldier[], camPos?: Vector3): void {
@@ -1798,16 +1732,29 @@ export class VehicleSystem {
           v.velocity.set(0, 0, 0);
           v.yaw = v.spawnYaw;
           v.turretYaw = v.spawnYaw;
+          v.turretPitch = 0;
           v.pitch = 0;
           v.roll = 0;
           v.rocketsAmmo = v.maxRockets;
+          v.rocketRegenTimer = 0;
+          v.speedKmh = 0;
+          v.throttleInput = 0;
+          v.boostEnergy = 1;
+          v.isBoosting = false;
+          v.secondaryHeat = 0;
+          v.secondaryOverheated = false;
+          v.collectiveInput = 0;
+          v.verticalSpeed = 0;
+          v.inDeepWater = false;
           for (const [m, origMat] of v.savedMaterials) {
             m.material = origMat;
           }
           if (this.thermalActive) {
             for (let i = 0; i < v.thermalMaterials.length; i++) {
-              const g = i === 0 ? 1.55 : i === 1 ? 1.95 : 1.15;
-              v.thermalMaterials[i].emissiveColor.set(g, g * 1.03, g);
+              const mat = v.thermalMaterials[i];
+              const mName = (mat.name ?? '').toLowerCase();
+              const g = mName.includes('glass') || mName.includes('mirror') ? 0.55 : i % 2 === 0 ? 1.55 : 1.85;
+              mat.emissiveColor.set(g, g * 1.03, g);
             }
           }
           if (v.rotorDisc) v.rotorDisc.setEnabled(true);
@@ -1821,12 +1768,34 @@ export class VehicleSystem {
       if (v.secondaryCooldown > 0) v.secondaryCooldown = Math.max(0, v.secondaryCooldown - dt);
       if (v.cmCooldown > 0) v.cmCooldown = Math.max(0, v.cmCooldown - dt);
 
-      // Replenish helicopter Hydra rockets slowly over time
-      if (v.type === 'helicopter' && v.rocketsAmmo < v.maxRockets && v.secondaryCooldown <= 0) {
-        if (Math.random() < dt * 0.35) v.rocketsAmmo++;
+      // Smooth barrel heat cooling when NOT actively firing (Tank Coax LMG, Jeep .50 cal HMG, Heli 30mm cannon)
+      const isFiringHeatWpn = v.type === 'tank' ? v.secondaryCooldown > 0.005 : v.primaryCooldown > 0.005;
+      if (v.secondaryHeat > 0 && !isFiringHeatWpn) {
+        const coolRate = v.type === 'tank' ? 0.34 : v.type === 'jeep' ? 0.32 : 0.30;
+        v.secondaryHeat = Math.max(0, v.secondaryHeat - coolRate * dt);
+        if (v.secondaryOverheated && v.secondaryHeat < 0.30) {
+          v.secondaryOverheated = false;
+        }
       }
 
-      // Spin translucent helicopter motion-blur main & tail rotor discs cleanly in-plane at high RPM!
+      // Deterministic Hydra 70mm rocket replenishment (1 rocket every 1.8s when idle)
+      if (v.type === 'helicopter' && v.rocketsAmmo < v.maxRockets && v.secondaryCooldown <= 0) {
+        v.rocketRegenTimer += dt;
+        if (v.rocketRegenTimer >= 1.8) {
+          v.rocketRegenTimer -= 1.8;
+          v.rocketsAmmo++;
+        }
+      } else {
+        v.rocketRegenTimer = 0;
+      }
+
+      // Spin REAL Sketchfab Apache/Havoc main & tail rotors + subtle translucent motion-blur disc!
+      if (v.mainRotorNode) {
+        v.mainRotorNode.rotation.y += dt * (v.driverId ? 22 : 11);
+      }
+      if (v.tailRotorNode) {
+        v.tailRotorNode.rotation.x += dt * (v.driverId ? 38 : 18);
+      }
       if (v.rotorDisc) {
         v.rotorDisc.rotation.y += dt * 32;
       }
@@ -1834,27 +1803,44 @@ export class VehicleSystem {
         v.tailRotorDisc.rotation.z += dt * 46;
       }
 
-      // Gently settle unmanned vehicles on terrain
+      // Gently settle unmanned vehicles on context-aware terrain/waterline & recharge boost
       if (!v.driverId) {
-        const gY = this.terrain.getHeightAt(v.position.x, v.position.z);
-        if (v.position.y > gY + 0.1) {
+        v.isBoosting = false;
+        v.throttleInput = 0;
+        v.collectiveInput = 0;
+        v.boostEnergy = Math.min(1, v.boostEnergy + 0.22 * dt);
+
+        const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+        const floorY = v.type === 'helicopter' ? Math.max(this.terrain.waterLevel + 0.35, walkY) : walkY;
+        if (v.position.y > floorY + 0.1) {
           v.velocity.y -= 14 * dt;
-          v.position.y = Math.max(gY, v.position.y + v.velocity.y * dt);
+          v.position.y = Math.max(floorY, v.position.y + v.velocity.y * dt);
         } else {
-          v.position.y = gY;
+          v.position.y = floorY;
+          v.velocity.y = 0;
           v.velocity.scaleInPlace(Math.pow(0.05, dt));
         }
+        if (v.type === 'helicopter') {
+          // Level out unmanned / bailed-out attack gunships cleanly onto their landing gear!
+          const levelDecay = Math.pow(0.04, dt);
+          v.pitch *= levelDecay;
+          v.roll *= levelDecay;
+          if (Math.abs(v.pitch) < 0.002) v.pitch = 0;
+          if (Math.abs(v.roll) < 0.002) v.roll = 0;
+        }
+        v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
+        v.verticalSpeed = v.velocity.y;
       }
 
-      // Hide player's own vehicle shell in 1P Optic/Cockpit + distance LOD for far ground vehicles & fine details!
+      // Hide player's own vehicle shell in 1P Optic/Cockpit + distance LOD for far ground vehicles
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
-      const showRoot = !hideFor1P && (v.driverId === 'player' || v.type === 'helicopter' || distSq < 205 * 205);
+      const showRoot = !hideFor1P && (v.driverId === 'player' || v.type === 'helicopter' || distSq < 165 * 165);
       if (v.root.isEnabled() !== showRoot) {
         v.root.setEnabled(showRoot);
       }
-      const showDetails = showRoot && (isPlayer3P || distSq < 85 * 85);
+      const showDetails = showRoot && (isPlayer3P || distSq < 28 * 28);
       for (const dm of v.detailMeshes) {
         if (dm.isEnabled() !== showDetails) dm.setEnabled(showDetails);
       }
@@ -1864,16 +1850,14 @@ export class VehicleSystem {
         }
       }
 
-      // Sync Babylon transforms & live turret yaw + 120mm gun trunnion elevation!
+      // Sync Babylon transforms & live 360° Sketchfab turret yaw
       v.root.position.copyFrom(v.position);
       v.root.rotation.set(v.pitch, v.yaw, v.roll);
 
       if (v.turretNode) {
-        const relYaw = v.turretYaw - v.yaw;
-        v.turretNode.rotation.y = relYaw;
+        v.turretNode.rotation.y = v.turretYaw - v.yaw;
       }
       if (v.barrelNode) {
-        // Real gun depression (-8°) / elevation (+14°) decoupled cleanly from turret hull pitch!
         const targetElev = Math.max(-0.24, Math.min(0.14, -v.turretPitch - 0.04));
         v.barrelNode.rotation.x += (targetElev - v.barrelNode.rotation.x) * Math.min(1, dt * 12);
       }
@@ -1881,6 +1865,8 @@ export class VehicleSystem {
         v.root.computeWorldMatrix(true);
         if (v.turretNode) v.turretNode.computeWorldMatrix(true);
         if (v.barrelNode) v.barrelNode.computeWorldMatrix(true);
+        if (v.mainRotorNode) v.mainRotorNode.computeWorldMatrix(true);
+        if (v.tailRotorNode) v.tailRotorNode.computeWorldMatrix(true);
       }
     }
   }

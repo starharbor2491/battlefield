@@ -9,6 +9,7 @@ import {
   Vector3,
 } from '@babylonjs/core';
 import { MATCH_DURATION_SEC, OBJECTIVES, ObjectiveDef, STARTING_TICKETS, Team } from './Config';
+import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 
 export interface ObjectiveState {
@@ -53,7 +54,8 @@ export class ConquestMode {
   constructor(
     private scene: Scene,
     private terrain: TerrainSystem,
-    shadowCasters: Mesh[]
+    shadowCasters: Mesh[],
+    private destruction?: DestructionSystem
   ) {
     this.flagTexUS = this.createClothBannerTexture('US');
     this.flagTexRU = this.createClothBannerTexture('RU');
@@ -180,17 +182,30 @@ export class ConquestMode {
     const poleParts: Mesh[] = [];
 
     for (const def of OBJECTIVES) {
-      const y = this.terrain.getHeightAt(def.x, def.z);
+      // Side-mount Bridge C flagpole neatly against the north curb so tanks roar straight across the roadway!
+      const px = def.id === 'C' ? def.x + Math.sin(0.22) * 5.05 : def.x;
+      const pz = def.id === 'C' ? def.z + Math.cos(0.22) * 5.05 : def.z;
+      const y = this.terrain.getHeightAt(px, pz);
 
-      // Grounded military concrete pedestal embedded 1m into ground so zero floating gaps ever appear!
+      // Grounded military concrete pedestal embedded 1m into ground (compact curb pedestal on Bridge C!)
+      const isBridge = def.id === 'C';
       const plinth = MeshBuilder.CreateCylinder(
         `flag_plinth_${def.id}`,
-        { diameterTop: 2.0, diameterBottom: 2.6, height: 1.5, tessellation: 8 },
+        { diameterTop: isBridge ? 1.15 : 2.0, diameterBottom: isBridge ? 1.45 : 2.6, height: 1.5, tessellation: 8 },
         this.scene
       );
-      plinth.position.set(def.x, y - 0.15, def.z);
+      plinth.position.set(px, y - 0.15, pz);
       plinth.material = plinthMat;
       plinthParts.push(plinth);
+
+      this.destruction?.addCylinderCollider(
+        `flag_plinth_col_${def.id}`,
+        px,
+        pz,
+        isBridge ? 0.72 : 1.18,
+        y - 0.5,
+        y + 13.5
+      );
 
       // 13-meter brushed steel military flagpole
       const pole = MeshBuilder.CreateCylinder(
@@ -198,17 +213,17 @@ export class ConquestMode {
         { diameterTop: 0.14, diameterBottom: 0.24, height: 13.2, tessellation: 10 },
         this.scene
       );
-      pole.position.set(def.x, y + 6.4, def.z);
+      pole.position.set(px, y + 6.4, pz);
       pole.material = poleMat;
       poleParts.push(pole);
 
       // Subtle grounded status collar right on top of the plinth (replaces ugly floating 50m hula-hoops!)
       const beacon = MeshBuilder.CreateTorus(
         `flag_beacon_${def.id}`,
-        { diameter: 1.85, thickness: 0.11, tessellation: 16 },
+        { diameter: isBridge ? 1.05 : 1.85, thickness: 0.11, tessellation: 16 },
         this.scene
       );
-      beacon.position.set(def.x, y + 0.62, def.z);
+      beacon.position.set(px, y + 0.62, pz);
       const beaconMat = new StandardMaterial(`flag_beacon_mat_${def.id}`, this.scene);
       beaconMat.diffuseColor = Color3.Black();
       beacon.material = beaconMat;
@@ -245,7 +260,7 @@ export class ConquestMode {
       flagMat.environmentIntensity = 0.58;
       flagMat.backFaceCulling = false;
       flag.material = flagMat;
-      flag.position.set(def.x + 0.08, y + 11.4, def.z);
+      flag.position.set(px + 0.08, y + 11.4, pz);
       flag.isPickable = false;
 
       const initProg = def.initialOwner === 'US' ? 100 : def.initialOwner === 'RU' ? -100 : 0;

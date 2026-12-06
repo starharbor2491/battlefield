@@ -328,21 +328,29 @@ export class TerrainSystem {
       h = h * (1 - p * 0.94) + 6.4 * p;
     }
 
-    // Objective D: Airfield flat runway apron (+5.8m)
-    const dD = Math.hypot(x - OBJECTIVES[3].x, z - OBJECTIVES[3].z);
-    if (dD < 54) {
-      const t = 1 - dD / 54;
+    // Objective D: Airfield 100% flat runway + hangar apron plateau (+5.8m) in exact rotated airfield frame (rotY = 0.28)!
+    const dxD = x - (OBJECTIVES[3].x - 2);
+    const dzD = z - (OBJECTIVES[3].z - 4);
+    const cosD = Math.cos(0.28);
+    const sinD = Math.sin(0.28);
+    const dlx = dxD * cosD - dzD * sinD;
+    const dlz = dxD * sinD + dzD * cosD;
+    const dOutX = Math.max(0, Math.abs(dlx) - 32);
+    const dOutZ = Math.max(0, Math.abs(dlz) - 48);
+    const dAirEdge = Math.hypot(dOutX, dOutZ);
+    if (dAirEdge < 26) {
+      const t = 1 - dAirEdge / 26;
       const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.96) + 5.8 * p;
+      h = h * (1 - p) + 5.8 * p;
     }
 
-    // US & RU Main HQ flat staging bases (+6.8m)
+    // US & RU Main HQ wide flat staging bases (+6.8m) so all vehicles & compounds sit 100% level!
     for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) {
       const dHq = Math.hypot(x - hq.x, z - hq.z);
-      if (dHq < 46) {
-        const t = 1 - dHq / 46;
+      if (dHq < 54) {
+        const t = dHq < 28 ? 1.0 : 1 - (dHq - 28) / 26;
         const p = t * t * (3 - 2 * t);
-        h = h * (1 - p * 0.95) + 6.8 * p;
+        h = h * (1 - p) + 6.8 * p;
       }
     }
 
@@ -355,7 +363,7 @@ export class TerrainSystem {
       h = h * (1 - bank) + -2.8 * bank;
     }
 
-    // Flat-topped graded highway embankments approaching BOTH ends of Armored Bridge C (+3.45m flush across full road + wing-walls!)
+    // Flat-topped graded highway embankments approaching BOTH ends of Armored Bridge C (+3.28m flush across full road + wing-walls!)
     // Bridge root has rotation.y = +0.22 (LH), so world->local uses lx = dx*cos - dz*sin, lz = dx*sin + dz*cos!
     const dxB = x - 4;
     const dzB = z + 4;
@@ -366,12 +374,12 @@ export class TerrainSystem {
     const abx = Math.abs(blx);
     const abz = Math.abs(blz);
     if (abz < 30 && abx > 16 && abx < 64) {
-      // Flat 1.0 plateau at 3.28m across full bridge width (|blz| <= 11.5) & abutment throat (24 <= |blx| <= 36)
-      // so the 3.46->3.26m bridge approach ramp always sits cleanly flush ABOVE terrain with zero jagged pokethrough!
+      // Flat 1.0 plateau at 3.28m across full bridge width (|blz| <= 11.5) & abutment throat (24 <= |blx| <= 38)
+      // so the 3.46->3.28m bridge approach ramp always sits cleanly flush ABOVE terrain with zero jagged pokethrough!
       const acrossRaw = abz <= 11.5 ? 1.0 : Math.max(0, 1 - (abz - 11.5) / 18.5);
       let alongRaw = 1.0;
       if (abx < 24) alongRaw = (abx - 16) / 8;
-      else if (abx > 36) alongRaw = Math.max(0, 1 - (abx - 36) / 22);
+      else if (abx > 38) alongRaw = Math.max(0, 1 - (abx - 38) / 24);
       const across = acrossRaw * acrossRaw * (3 - 2 * acrossRaw);
       const along = alongRaw * alongRaw * (3 - 2 * alongRaw);
       const p = across * along;
@@ -394,11 +402,40 @@ export class TerrainSystem {
     }
   }
 
+  public readonly waterLevel = -0.06;
+
   /** Fast bilinear terrain height query at any world (x, z), accounting for the Armored Bridge deck at C! */
   public getHeightAt(x: number, z: number): number {
     const bridgeH = this.getBridgeDeckHeight(x, z);
     const groundH = this.getGroundHeightOnly(x, z);
     return Math.max(groundH, bridgeH);
+  }
+
+  /**
+   * Context-aware walkable surface height: entities underneath Bridge C in the riverbed stay under the bridge
+   * instead of teleporting +8m onto the bridge deck!
+   */
+  public getWalkableHeightAt(x: number, currentY: number, z: number): { y: number; onBridge: boolean } {
+    const groundH = this.getGroundHeightOnly(x, z);
+    const bridgeH = this.getBridgeDeckHeight(x, z);
+    if (bridgeH > -500) {
+      const dx = x - 4;
+      const dz = z + 4;
+      const alx = Math.abs(dx * Math.cos(0.22) - dz * Math.sin(0.22));
+      // Smoothly join bridge approaches (|lx| >= 27.5) or remain on deck if already near/above deck elevation
+      if (alx >= 27.5 || currentY >= bridgeH - 1.75) {
+        const y = Math.max(groundH, bridgeH);
+        return { y, onBridge: y === bridgeH && bridgeH > groundH + 0.05 };
+      }
+    }
+    return { y: groundH, onBridge: false };
+  }
+
+  /** Returns water depth (> 0 if submerged in Caspian River channel below waterLevel, 0 if dry or on bridge). */
+  public getWaterDepthAt(x: number, currentY: number, z: number): number {
+    const surf = this.getWalkableHeightAt(x, currentY, z);
+    if (surf.onBridge) return 0;
+    return Math.max(0, this.waterLevel - surf.y);
   }
 
   public getGroundHeightOnly(x: number, z: number): number {
@@ -418,7 +455,7 @@ export class TerrainSystem {
     return h0 + (h1 - h0) * tz;
   }
 
-  /** Smooth arched Armored Bridge deck + flush approach aprons spanning cleanly INSIDE bridge parapets (±6.1m) at Objective C */
+  /** Smooth arched Armored Bridge deck + flush approach aprons spanning cleanly to inner parapet faces (±6.85m) at Objective C */
   public getBridgeDeckHeight(x: number, z: number): number {
     const dx = x - 4;
     const dz = z + 4;
@@ -428,25 +465,53 @@ export class TerrainSystem {
     const lx = dx * cos - dz * sin;
     const lz = dx * sin + dz * cos;
     const alx = Math.abs(lx);
-    if (Math.abs(lz) <= 6.1) {
+    if (Math.abs(lz) <= 6.85) {
       if (alx <= 29.6) {
         const arch = Math.cos((alx / 30) * Math.PI * 0.5);
         return 3.4 + arch * 2.8;
       }
-      if (alx <= 35.4) {
-        const t = (alx - 29.6) / 5.8;
-        return 3.46 * (1 - t) + 3.26 * t;
+      if (alx <= 36.2) {
+        const t = (alx - 29.6) / 6.6;
+        return 3.46 * (1 - t) + 3.28 * t;
       }
     }
     return -999;
   }
 
-  public getNormalAtToRef(x: number, z: number, out: Vector3): Vector3 {
+  public getNormalAtToRef(x: number, z: number, out: Vector3, refY?: number): Vector3 {
+    // When standing/driving on Bridge C, evaluate the smooth analytical bridge arch normal along bridge-local lx
+    // so sampling near the ±6.85m parapets NEVER falls off into the riverbed (-2.8m) and triggers a fake cliff clamp!
+    const onBridge =
+      refY !== undefined
+        ? this.getWalkableHeightAt(x, refY, z).onBridge
+        : this.getBridgeDeckHeight(x, z) > this.getGroundHeightOnly(x, z) + 0.05;
+    if (onBridge) {
+      const dx = x - 4;
+      const dz = z + 4;
+      const angle = 0.22;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const lx = dx * cos - dz * sin;
+      const alx = Math.abs(lx);
+      let dhDlx = 0;
+      if (alx <= 29.6) {
+        const sign = lx >= 0 ? 1 : -1;
+        dhDlx = -sign * 2.8 * (Math.PI / 60) * Math.sin((alx / 30) * Math.PI * 0.5);
+      } else if (alx <= 36.2) {
+        const sign = lx >= 0 ? 1 : -1;
+        dhDlx = -sign * ((3.46 - 3.28) / 6.6);
+      }
+      // Bridge local normal is (-dh/dlx, 1, 0); transform back to world space by inverse of (dx*cos - dz*sin)
+      const nx = -dhDlx * cos;
+      const nz = dhDlx * sin;
+      return out.set(nx, 1, nz).normalize();
+    }
+
     const eps = 1.2;
-    const hL = this.getHeightAt(x - eps, z);
-    const hR = this.getHeightAt(x + eps, z);
-    const hD = this.getHeightAt(x, z - eps);
-    const hU = this.getHeightAt(x, z + eps);
+    const hL = refY !== undefined ? this.getWalkableHeightAt(x - eps, refY, z).y : this.getHeightAt(x - eps, z);
+    const hR = refY !== undefined ? this.getWalkableHeightAt(x + eps, refY, z).y : this.getHeightAt(x + eps, z);
+    const hD = refY !== undefined ? this.getWalkableHeightAt(x, refY, z - eps).y : this.getHeightAt(x, z - eps);
+    const hU = refY !== undefined ? this.getWalkableHeightAt(x, refY, z + eps).y : this.getHeightAt(x, z + eps);
     return out.set(hL - hR, 2 * eps, hD - hU).normalize();
   }
 
@@ -973,6 +1038,7 @@ export class TerrainSystem {
     wMat.setVector3('sunDir', this.sunDirection);
     wMat.setFloat('time', 0);
     wMat.setFloat('uThermal', 0);
+    wMat.backFaceCulling = false;
     water.material = wMat;
     water.isPickable = false;
     water.freezeWorldMatrix();
