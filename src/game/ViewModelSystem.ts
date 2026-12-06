@@ -779,7 +779,20 @@ export class ViewModelSystem {
       const mrg = parts.length === 1 ? parts[0] : Mesh.MergeMeshes(parts, true, true, undefined, false, false);
       if (mrg) {
         mrg.name = `fp_wep_mrg_${def.id}_${grpIdx++}`;
-        if (mat) mrg.material = mat;
+        if (def.modelKey === 'weapon_smg') {
+          // Grounded matte Parkerized gunmetal & tactical polymer finish for Engineer MP5SD (eliminates neon arcade stripes!)
+          const smgMat = new PBRMaterial(`fp_mp5sd_tactical_pbr_${grpIdx}`, this.scene);
+          smgMat.albedoTexture = this.assets.textures.steelDiff;
+          smgMat.bumpTexture = this.assets.textures.steelNor;
+          smgMat.bumpTexture.level = 0.65;
+          smgMat.albedoColor = new Color3(0.20, 0.215, 0.23);
+          smgMat.metallic = 0.58;
+          smgMat.roughness = 0.44;
+          smgMat.environmentIntensity = 0.85;
+          mrg.material = smgMat;
+        } else if (mat) {
+          mrg.material = mat;
+        }
         mrg.parent = inst.root;
         mrg.renderingGroupId = 2;
         mrg.isPickable = false;

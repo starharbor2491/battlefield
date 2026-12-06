@@ -2,6 +2,7 @@ import {
   AbstractMesh,
   AnimationGroup,
   Color3,
+  Constants,
   DynamicTexture,
   Material,
   Mesh,
@@ -17,7 +18,17 @@ import {
 } from '@babylonjs/core';
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
-import { HQ_SPAWNS, MAP_HALF, OBJECTIVES, stepZenoBorderCoord, Team, VehicleType, wrapAnglePi } from './Config';
+import {
+  HQ_SPAWNS,
+  isNavalVehicle,
+  MAP_HALF,
+  NAVAL_BERTHS,
+  OBJECTIVES,
+  stepZenoBorderCoord,
+  Team,
+  VehicleType,
+  wrapAnglePi,
+} from './Config';
 import { CircleResolveResult, DestructionSystem, SATResult } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
@@ -36,7 +47,10 @@ export interface VehicleInstance {
   tailRotorNode: TransformNode | null;
   rotorDisc: Mesh | null;
   tailRotorDisc: Mesh | null;
-  afterburnerMesh: Mesh | null;
+  afterburnerMesh: TransformNode | null;
+  wakeMesh: Mesh | null;
+  radarNode: TransformNode | null;
+  periscopeNode: TransformNode | null;
   wheelMeshes: AbstractMesh[];
   animations: AnimationGroup[];
   forwardAnim: AnimationGroup | null;
@@ -47,7 +61,7 @@ export interface VehicleInstance {
   yaw: number;
   pitch: number;
   roll: number;
-  turretYaw: number; // world-relative yaw for tanks/jeeps
+  turretYaw: number; // world-relative yaw for tanks/jeeps/ships
   turretPitch: number;
   hp: number;
   maxHp: number;
@@ -65,7 +79,7 @@ export interface VehicleInstance {
   primaryCooldown: number;
   primaryReloadTime: number;
   secondaryCooldown: number;
-  cmCooldown: number; // IR Smoke or Flares
+  cmCooldown: number; // IR Smoke, Flares, Chaff or Acoustic Decoy
   rocketsAmmo: number;
   maxRockets: number;
   rocketRegenTimer: number;
@@ -73,6 +87,9 @@ export interface VehicleInstance {
   flightThrottle: number; // 0..1 persistent collective (chopper) or jet throttle (plane)
   hasLiftedOff: boolean;
   highAlphaActive: boolean;
+  subDepth: number; // Submarine depth below waterline in meters (0 = surfaced, 20 = deep dive!)
+  targetSubDepth: number;
+  sonarPingTimer: number;
   borderSlowFactor: number;
   spottedUntil: number;
   isFirstPersonCam: boolean;
@@ -99,6 +116,7 @@ interface PartitionGroupConfig {
   namePrefix: string;
   castShadow?: boolean;
   isDetail?: boolean;
+  skipAutoDetail?: boolean;
 }
 
 interface TriangleBucket {
@@ -110,20 +128,20 @@ interface TriangleBucket {
 }
 
 /**
- * Combined-Arms Vehicle Fleet (100% Real Sketchfab CC-BY Vehicles + Surgical VertexData Part Splitting):
- * - M1A2 Abrams (US) & T-90AM MBT (RU) Main Battle Tanks (real Sketchfab hulls + 360° rotating turrets & 120mm cannons)
- * - M1151 Humvee (US) & GAZ-2975 Tigr (RU) Armored Scout Vehicles (real rotating roof .50 cal HMG + spinning wheels + turbo boost)
- * - AH-64D Apache (US) & Mi-28N Havoc (RU) Attack Gunships (authentic tilted-rotor-vector flight physics + spinning rotors)
- * - F-15E Strike Eagle (US) & Su-35S Flanker (RU) Fighter Jets (energy-conserving fixed-wing aerodynamics + High-Alpha!)
- * - Exact 2D OBB-vs-OBB SAT hitboxes (zero phantom side air gaps, zero nose clipping!), Zeno's Paradox border slowdown,
- *   enemy vehicle hijacking/capturing, barrel heat management, crosshair-to-3D convergence, and smoldering charred wrecks!
+ * Combined-Arms Land, Air & Naval Vehicle Fleet (16 Vehicles across Iron Archipelago):
+ * - Land: M1A2 Abrams / T-90AM MBT Tanks, M1151 Humvee / GAZ-2975 Tigr Scouts
+ * - Air: AH-64D Apache / Mi-28N Havoc Gunships, F-15E Strike Eagle / Su-35S Flanker Fighter Jets
+ * - Sea: RCB-90 / Raptor Patrol Boats, Arleigh Burke / Steregushchiy Warships, Virginia / Yasen Submarines!
  */
 export class VehicleSystem {
   public vehicles: VehicleInstance[] = [];
   private rotorDiscMat: StandardMaterial;
   private afterburnerMat: StandardMaterial;
+  private afterburnerCoreMat: StandardMaterial;
+  private navalWakeMat: StandardMaterial;
   private wreckCharMat: PBRMaterial;
   private thermalActive = false;
+  private waveClock = 0;
 
   // Reusable zero-GC scratch structures for hot loops
   private tmpColRes: CircleResolveResult = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
@@ -153,12 +171,10 @@ export class VehicleSystem {
     private shadowCasters: Mesh[]
   ) {
     this.rotorDiscMat = this.createRotorBlurMaterial();
-    this.afterburnerMat = new StandardMaterial('veh_jet_afterburner_mat', this.scene);
-    this.afterburnerMat.emissiveColor = new Color3(1.0, 0.58, 0.18);
-    this.afterburnerMat.diffuseColor = Color3.Black();
-    this.afterburnerMat.disableLighting = true;
-    this.afterburnerMat.backFaceCulling = false;
-    this.afterburnerMat.alpha = 0.62;
+    this.afterburnerMat = this.createAfterburnerMaterial(false);
+    this.afterburnerCoreMat = this.createAfterburnerMaterial(true);
+
+    this.navalWakeMat = this.createNavalWakeMaterial();
 
     this.wreckCharMat = new PBRMaterial('veh_wreck_char_pbr', this.scene);
     this.wreckCharMat.albedoColor = new Color3(0.055, 0.052, 0.048);
@@ -169,6 +185,137 @@ export class VehicleSystem {
     this.wreckCharMat.backFaceCulling = false;
 
     this.spawnInitialFleet();
+  }
+
+  /** Additive feathered Mach-diamond afterburner plume texture fading seamlessly from hot nozzle lip to zero at tip! */
+  private createAfterburnerMaterial(isCore: boolean): StandardMaterial {
+    const tex = new DynamicTexture(isCore ? 'veh_ab_core_tex' : 'veh_ab_outer_tex', { width: 64, height: 256 }, this.scene, false);
+    tex.hasAlpha = true;
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.clearRect(0, 0, 64, 256);
+    // In Babylon CreateCylinder + rotation.x = +PI/2, y=0 (v=1, top) sits at nozzle lip and y=256 (v=0, bottom) is rear tip!
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    if (isCore) {
+      grad.addColorStop(0.0, 'rgba(215, 242, 255, 0.96)');
+      grad.addColorStop(0.28, 'rgba(185, 226, 255, 0.80)');
+      grad.addColorStop(0.65, 'rgba(255, 198, 118, 0.36)');
+      grad.addColorStop(1.0, 'rgba(255, 140, 40, 0.0)');
+    } else {
+      grad.addColorStop(0.0, 'rgba(255, 190, 88, 0.85)');
+      grad.addColorStop(0.25, 'rgba(255, 138, 36, 0.62)');
+      grad.addColorStop(0.62, 'rgba(235, 86, 18, 0.26)');
+      grad.addColorStop(1.0, 'rgba(190, 45, 8, 0.0)');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 64, 256);
+
+    // Subtle supersonic Mach shock-diamond bright bands along plume length
+    for (let d = 0; d < 3; d++) {
+      const cy = 34 + d * 56;
+      const band = ctx.createLinearGradient(0, cy - 16, 0, cy + 16);
+      const a = isCore ? 0.38 - d * 0.09 : 0.24 - d * 0.06;
+      band.addColorStop(0.0, 'rgba(255, 244, 210, 0)');
+      band.addColorStop(0.5, `rgba(255, 240, 200, ${a.toFixed(2)})`);
+      band.addColorStop(1.0, 'rgba(255, 244, 210, 0)');
+      ctx.fillStyle = band;
+      ctx.fillRect(0, cy - 16, 64, 32);
+    }
+    tex.update();
+
+    const mat = new StandardMaterial(isCore ? 'veh_jet_ab_core_mat' : 'veh_jet_afterburner_mat', this.scene);
+    mat.diffuseTexture = tex;
+    mat.emissiveTexture = tex;
+    mat.emissiveColor = isCore ? new Color3(0.95, 0.98, 1.0) : new Color3(1.0, 0.72, 0.36);
+    mat.diffuseColor = Color3.Black();
+    mat.useAlphaFromDiffuseTexture = true;
+    mat.alphaMode = Constants.ALPHA_ADD;
+    mat.disableLighting = true;
+    mat.disableDepthWrite = true;
+    mat.backFaceCulling = false;
+    mat.alpha = isCore ? 0.88 : 0.72;
+    return mat;
+  }
+
+  /** Softly feathered frothy white Kelvin V-wake + sea-foam turbulence texture (zero hard quad edges!). */
+  private createNavalWakeMaterial(): StandardMaterial {
+    const tex = new DynamicTexture('naval_wake_tex', 256, this.scene, false);
+    tex.hasAlpha = true;
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.clearRect(0, 0, 256, 256);
+
+    // Build feathered wake row-by-row with Gaussian cross-section across twin Kelvin V-arms + turbulent center wash!
+    let seed = 48271;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+
+    // Soft frothy center propeller wash fading smoothly from stern (y=6) to tail (y=240)
+    for (let i = 0; i < 48; i++) {
+      const t = i / 47; // 0 = stern, 1 = far aft
+      const y = 8 + t * 224;
+      const spreadX = 14 + t * 44;
+      const rx = 18 + t * 28;
+      const ry = 10 + t * 18;
+      const alpha = Math.pow(1 - t, 1.45) * 0.22 * Math.min(1, t * 8 + 0.25);
+
+      // Center turbulent wash puff
+      const cg = ctx.createRadialGradient(128, y, 2, 128, y, rx);
+      cg.addColorStop(0.0, `rgba(244, 252, 255, ${(alpha * 1.35).toFixed(3)})`);
+      cg.addColorStop(0.55, `rgba(218, 240, 250, ${(alpha * 0.55).toFixed(3)})`);
+      cg.addColorStop(1.0, 'rgba(200, 232, 245, 0.0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.ellipse(128, y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Twin port & starboard Kelvin bow/stern V-wake foam arms (strictly inside [28..228] -> zero edge clipping!)
+      const armSpread = 16 + t * 76;
+      const armR = 10 + t * 18;
+      const armAlpha = Math.pow(1 - t, 1.25) * 0.24 * Math.min(1, t * 6 + 0.15);
+      for (const side of [-1, 1]) {
+        const ax = 128 + side * armSpread;
+        const ag = ctx.createRadialGradient(ax, y, 1, ax, y, armR);
+        ag.addColorStop(0.0, `rgba(248, 254, 255, ${(armAlpha * 1.4).toFixed(3)})`);
+        ag.addColorStop(0.5, `rgba(215, 240, 250, ${(armAlpha * 0.5).toFixed(3)})`);
+        ag.addColorStop(1.0, 'rgba(195, 228, 244, 0.0)');
+        ctx.fillStyle = ag;
+        ctx.beginPath();
+        ctx.ellipse(ax, y, armR, ry * 0.85, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      void spreadX;
+    }
+
+    // Crisp organic sea-foam flecks inside the wake envelope
+    for (let f = 0; f < 220; f++) {
+      const t = Math.pow(rand(), 0.85);
+      const y = 10 + t * 222;
+      const maxX = 18 + t * 74;
+      const x = 128 + (rand() * 2 - 1) * maxX;
+      const r = 1.6 + rand() * (3.2 + t * 3.5);
+      const a = (1 - t) * (0.12 + rand() * 0.24) * (1 - Math.abs(x - 128) / (maxX + 12));
+      const fg = ctx.createRadialGradient(x, y, 0.3, x, y, r);
+      fg.addColorStop(0.0, `rgba(255, 255, 255, ${Math.max(0, a).toFixed(3)})`);
+      fg.addColorStop(1.0, 'rgba(225, 245, 255, 0.0)');
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.arc(x, y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    tex.update();
+
+    const mat = new StandardMaterial('naval_wake_mat', this.scene);
+    mat.diffuseTexture = tex;
+    mat.emissiveTexture = tex;
+    mat.emissiveColor = new Color3(0.76, 0.88, 0.94);
+    mat.diffuseColor = new Color3(0.95, 0.98, 1.0);
+    mat.useAlphaFromDiffuseTexture = true;
+    mat.backFaceCulling = false;
+    mat.disableDepthWrite = true;
+    mat.disableLighting = true;
+    mat.alpha = 0.82;
+    return mat;
   }
 
   /** Subtle translucent high-RPM aerodynamic rotor motion-blur disc paired with real spinning Sketchfab blades! */
@@ -224,34 +371,50 @@ export class VehicleSystem {
   }
 
   private spawnInitialFleet(): void {
-    // US Fleet (100% collider-clear wide-open staging pads & Airfield D concrete runway!)
+    // === US COMBINED-ARMS FLEET (Land + Air + Sea: 8 vehicles!) ===
     this.createVehicle('us_tank_1', 'M1A2 ABRAMS', 'tank', 'US', HQ_SPAWNS.US.x + 14, HQ_SPAWNS.US.z + 2, Math.PI * 0.25);
-    this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', OBJECTIVES[0].x + 20, OBJECTIVES[0].z - 16, Math.PI * 0.35);
+    this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', OBJECTIVES[0].x + 22, OBJECTIVES[0].z - 16, Math.PI * 0.35);
     this.createVehicle('us_jeep_1', 'M1151 HUMVEE', 'jeep', 'US', HQ_SPAWNS.US.x + 4, HQ_SPAWNS.US.z + 18, Math.PI * 0.25);
-    this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', HQ_SPAWNS.US.x - 16, HQ_SPAWNS.US.z + 18, Math.PI * 0.25);
-    // Airfield D concrete runway fighter jet lined straight down the 84m runway (heading 0.28)!
-    this.createVehicle('us_jet_1', 'F-15E STRIKE EAGLE', 'jet', 'US', OBJECTIVES[3].x + 14, OBJECTIVES[3].z - 22, 0.28);
+    this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', HQ_SPAWNS.US.x - 18, HQ_SPAWNS.US.z + 16, Math.PI * 0.25);
+    this.createVehicle('us_jet_1', 'F-15E STRIKE EAGLE', 'jet', 'US', OBJECTIVES[3].x + 14, OBJECTIVES[3].z - 26, 0.28);
+    // US Naval Strike Group staged directly off US Naval Base Pier in deep harbor water!
+    this.createNavalVehicle('us_boat_1', 'RCB-90 PATROL BOAT', 'patrol_boat', 'US', NAVAL_BERTHS.US.patrolBoat.x, NAVAL_BERTHS.US.patrolBoat.z, NAVAL_BERTHS.US.patrolBoat.yaw);
+    this.createNavalVehicle('us_ship_1', 'ARLEIGH BURKE DDG', 'warship', 'US', NAVAL_BERTHS.US.warship.x, NAVAL_BERTHS.US.warship.z, NAVAL_BERTHS.US.warship.yaw);
+    this.createNavalVehicle('us_sub_1', 'VIRGINIA-CLASS SSN', 'submarine', 'US', NAVAL_BERTHS.US.submarine.x, NAVAL_BERTHS.US.submarine.z, NAVAL_BERTHS.US.submarine.yaw);
 
-    // RU Fleet (100% collider-clear wide-open staging pads — ALL enemy vehicles can be captured or hijacked by player!)
+    // === RU COMBINED-ARMS FLEET (Land + Air + Sea: 8 vehicles — ALL hijackable/enterable!) ===
     this.createVehicle('ru_tank_1', 'T-90AM MBT', 'tank', 'RU', HQ_SPAWNS.RU.x - 14, HQ_SPAWNS.RU.z - 2, -Math.PI * 0.75);
     this.createVehicle('ru_tank_2', 'T-90AM MBT', 'tank', 'RU', OBJECTIVES[4].x - 24, OBJECTIVES[4].z + 16, -Math.PI * 0.75);
     this.createVehicle('ru_jeep_1', 'GAZ-2975 TIGR', 'jeep', 'RU', HQ_SPAWNS.RU.x - 4, HQ_SPAWNS.RU.z - 18, -Math.PI * 0.75);
-    this.createVehicle('ru_heli_1', 'MI-28N HAVOC', 'helicopter', 'RU', HQ_SPAWNS.RU.x + 16, HQ_SPAWNS.RU.z - 18, -Math.PI * 0.75);
+    this.createVehicle('ru_heli_1', 'MI-28N HAVOC', 'helicopter', 'RU', HQ_SPAWNS.RU.x + 18, HQ_SPAWNS.RU.z - 16, -Math.PI * 0.75);
     this.createVehicle('ru_jet_1', 'SU-35S FLANKER', 'jet', 'RU', HQ_SPAWNS.RU.x - 28, HQ_SPAWNS.RU.z + 24, -Math.PI * 0.75);
+    // RU Naval Task Force staged off RU Naval Base Pier!
+    this.createNavalVehicle('ru_boat_1', 'RAPTOR PATROL BOAT', 'patrol_boat', 'RU', NAVAL_BERTHS.RU.patrolBoat.x, NAVAL_BERTHS.RU.patrolBoat.z, NAVAL_BERTHS.RU.patrolBoat.yaw);
+    this.createNavalVehicle('ru_ship_1', 'STEREGUSHCHIY DDG', 'warship', 'RU', NAVAL_BERTHS.RU.warship.x, NAVAL_BERTHS.RU.warship.z, NAVAL_BERTHS.RU.warship.yaw);
+    this.createNavalVehicle('ru_sub_1', 'YASEN-CLASS SSN', 'submarine', 'RU', NAVAL_BERTHS.RU.submarine.x, NAVAL_BERTHS.RU.submarine.z, NAVAL_BERTHS.RU.submarine.yaw);
   }
 
   public getHullHalfExtents(type: VehicleType): { hw: number; hl: number; h: number } {
     if (type === 'tank') return { hw: 1.72, hl: 3.45, h: 2.65 };
     if (type === 'jeep') return { hw: 1.06, hl: 2.40, h: 2.20 };
     if (type === 'jet') return { hw: 2.65, hl: 6.20, h: 3.10 };
+    if (type === 'patrol_boat') return { hw: 1.80, hl: 6.20, h: 3.20 };
+    if (type === 'warship') return { hw: 3.20, hl: 14.80, h: 8.60 };
+    if (type === 'submarine') return { hw: 2.10, hl: 12.60, h: 5.40 };
     return { hw: 1.45, hl: 5.20, h: 3.30 };
   }
 
   private getCollisionRadius(type: VehicleType): number {
+    if (type === 'warship') return 8.5;
+    if (type === 'submarine') return 6.4;
+    if (type === 'patrol_boat') return 3.4;
     return type === 'tank' ? 2.2 : type === 'jeep' ? 1.45 : type === 'jet' ? 3.8 : 2.8;
   }
 
   private getVehicleMass(type: VehicleType): number {
+    if (type === 'warship') return 240;
+    if (type === 'submarine') return 190;
+    if (type === 'patrol_boat') return 16;
     return type === 'tank' ? 62 : type === 'jet' ? 18 : type === 'helicopter' ? 10 : 4.5;
   }
 
@@ -564,11 +727,23 @@ export class VehicleSystem {
         this.shadowCasters.push(largestShadowMesh);
       }
       // Mark tiny minor sub-material buckets (<24% of main body tris) for distance LOD culling (>28m for non-player vehicles)
-      if (!cfg.isDetail && createdCounts.length > 2) {
+      // NEVER demote structural airframe/hull/wing/tail/glass meshes or groups with skipAutoDetail=true!
+      if (!cfg.isDetail && !cfg.skipAutoDetail && createdCounts.length > 2) {
         let maxCnt = 0;
         for (const item of createdCounts) if (item.count > maxCnt) maxCnt = item.count;
         for (const item of createdCounts) {
-          if (item.mesh !== largestShadowMesh && item.count < maxCnt * 0.24) {
+          const matName = (item.mesh.material?.name ?? '').toLowerCase();
+          const isStructural =
+            matName.includes('body') ||
+            matName.includes('wing') ||
+            matName.includes('tail') ||
+            matName.includes('fuselage') ||
+            matName.includes('cft') ||
+            matName.includes('hull') ||
+            matName.includes('glass') ||
+            matName.includes('turret') ||
+            matName.includes('chassis');
+          if (item.mesh !== largestShadowMesh && !isStructural && item.count < maxCnt * 0.24) {
             detailMeshes.push(item.mesh);
           }
         }
@@ -697,7 +872,7 @@ export class VehicleSystem {
     let tailRotorNode: TransformNode | null = null;
     let rotorDisc: Mesh | null = null;
     const tailRotorDisc: Mesh | null = null;
-    let afterburnerMesh: Mesh | null = null;
+    let afterburnerMesh: TransformNode | null = null;
     const wheelMeshes: AbstractMesh[] = [];
     const allVehMeshes: AbstractMesh[] = [];
     const detailMeshes: AbstractMesh[] = [];
@@ -891,7 +1066,7 @@ export class VehicleSystem {
       rotorDisc.parent = root;
       allVehMeshes.push(rotorDisc);
     } else if (modelKey === 'jet_f15') {
-      // Filter interior cockpit instrument submeshes & bake F-15E / Su-35S cleanly into minimal merged draw calls!
+      // Filter interior cockpit instrument submeshes & bake F-15E / Su-35S cleanly with ZERO distance airframe culling!
       const cleanJetMeshes = inst.meshes.filter((m) => {
         const mn = (m.material?.name ?? m.name).toLowerCase();
         return !(mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34'));
@@ -901,7 +1076,7 @@ export class VehicleSystem {
         cleanJetMeshes,
         () => 'hull',
         {
-          hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true },
+          hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true, skipAutoDetail: true },
         },
         savedMaterials,
         thermalMatSet,
@@ -920,19 +1095,37 @@ export class VehicleSystem {
         }
       }
 
-      // Dynamic scaling afterburner plume aligned dead-center on the rear exhaust nozzle (-Z)
-      afterburnerMesh = MeshBuilder.CreateCylinder(
-        `${id}_afterburner`,
-        { diameterTop: 0.64, diameterBottom: 0.04, height: 2.6, tessellation: 12 },
+      // Dual-layered glowing afterburner plume anchored DEAD-CENTER inside the exact measured circular exhaust nozzle lip!
+      // (Verified from normalized jet_f15.glb exhaust ring: x=-0.018, y=3.26, z=-7.52, diameter=1.08m!)
+      const abPivot = new TransformNode(`${id}_afterburner_pivot`, this.scene);
+      abPivot.position.set(-0.018, 3.26, -7.52);
+      abPivot.parent = root;
+
+      const outerPlume = MeshBuilder.CreateCylinder(
+        `${id}_ab_outer`,
+        { diameterTop: 0.78, diameterBottom: 0.02, height: 2.15, tessellation: 14 },
         this.scene
       );
-      afterburnerMesh.rotation.x = Math.PI * 0.5;
-      afterburnerMesh.position.set(0, 1.88, -7.8);
-      afterburnerMesh.material = this.afterburnerMat;
-      afterburnerMesh.isPickable = false;
-      afterburnerMesh.parent = root;
-      afterburnerMesh.setEnabled(false);
-      allVehMeshes.push(afterburnerMesh);
+      outerPlume.rotation.x = Math.PI * 0.5;
+      outerPlume.position.set(0, 0, -1.07); // Base sits flush at nozzle lip (z=0 in pivot), tip extends strictly backward (-Z)!
+      outerPlume.material = this.afterburnerMat;
+      outerPlume.isPickable = false;
+      outerPlume.parent = abPivot;
+
+      const innerCore = MeshBuilder.CreateCylinder(
+        `${id}_ab_core`,
+        { diameterTop: 0.44, diameterBottom: 0.02, height: 1.35, tessellation: 12 },
+        this.scene
+      );
+      innerCore.rotation.x = Math.PI * 0.5;
+      innerCore.position.set(0, 0, -0.67);
+      innerCore.material = this.afterburnerCoreMat;
+      innerCore.isPickable = false;
+      innerCore.parent = abPivot;
+
+      abPivot.setEnabled(false);
+      afterburnerMesh = abPivot;
+      allVehMeshes.push(outerPlume, innerCore);
     }
 
     const hullExt = this.getHullHalfExtents(type);
@@ -956,6 +1149,9 @@ export class VehicleSystem {
       rotorDisc,
       tailRotorDisc,
       afterburnerMesh,
+      wakeMesh: null,
+      radarNode: null,
+      periscopeNode: null,
       wheelMeshes,
       animations: [],
       forwardAnim: null,
@@ -992,6 +1188,450 @@ export class VehicleSystem {
       flightThrottle: 0,
       hasLiftedOff: false,
       highAlphaActive: false,
+      subDepth: 0,
+      targetSubDepth: 0,
+      sonarPingTimer: 0,
+      borderSlowFactor: 1,
+      spottedUntil: 0,
+      isFirstPersonCam: false,
+      isThermalOptic: false,
+      speedKmh: 0,
+      throttleInput: 0,
+      boostEnergy: 1,
+      isBoosting: false,
+      secondaryHeat: 0,
+      secondaryOverheated: false,
+      collectiveInput: 0,
+      verticalSpeed: 0,
+      inDeepWater: false,
+      lastAttackerId: null,
+      lastWeaponName: '',
+      savedMaterials,
+      thermalMaterials: Array.from(thermalMatSet),
+    });
+  }
+
+  /** Finds a deep-water, collider-clear, non-overlapping naval berth near (reqX, reqZ). */
+  private findClearNavalSpawnSpot(
+    reqX: number,
+    reqZ: number,
+    minDepth: number,
+    height: number,
+    halfW: number,
+    halfL: number,
+    yaw: number
+  ): { x: number; y: number; z: number } {
+    const check = (tx: number, tz: number): { x: number; y: number; z: number } | null => {
+      if (Math.abs(tx) > MAP_HALF - 34 || Math.abs(tz) > MAP_HALF - 34) return null;
+      const gy = this.terrain.getGroundHeightOnly(tx, tz);
+      const waterDepth = this.terrain.waterLevel - gy;
+      if (waterDepth < minDepth) return null;
+      if (!this.destruction.isOBBClear(tx, this.terrain.waterLevel, tz, height, halfW + 1.5, halfL + 2.0, yaw, false)) {
+        return null;
+      }
+      for (const other of this.vehicles) {
+        if (Math.hypot(tx - other.position.x, tz - other.position.z) < halfL + other.halfLength + 6) return null;
+      }
+      return { x: tx, y: this.terrain.waterLevel, z: tz };
+    };
+    const exact = check(reqX, reqZ);
+    if (exact) return exact;
+    for (let rad = 6; rad <= 72; rad += 6) {
+      for (let a = 0; a < 16; a++) {
+        const ang = (a / 16) * Math.PI * 2;
+        const found = check(reqX + Math.cos(ang) * rad, reqZ + Math.sin(ang) * rad);
+        if (found) return found;
+      }
+    }
+    return { x: reqX, y: this.terrain.waterLevel, z: reqZ };
+  }
+
+  /**
+   * Constructs ultra-detailed military PBR Naval Vessels (2–3 merged draw calls each!):
+   * - Patrol Boat: US RCB-90 Interceptor / RU Project 03160 Raptor (V-planing stealth hull + rotating 25mm bow turret)
+   * - Warship: US Arleigh Burke DDG / RU Steregushchiy Corvette (stealth Aegis superstructure + spinning radar + rotating 127mm/100mm gun + CIWS + helipad)
+   * - Submarine: US Virginia-Class SSN / RU Yasen-Class SSN (anechoic teardrop pressure hull + diving planes + retractable photonic periscope + stern pump-jet!)
+   */
+  private createNavalVehicle(
+    id: string,
+    name: string,
+    type: 'patrol_boat' | 'warship' | 'submarine',
+    homeTeam: Team,
+    x: number,
+    z: number,
+    yaw: number
+  ): void {
+    const root = new TransformNode(`veh_master_${id}`, this.scene);
+    const hullExt = this.getHullHalfExtents(type);
+    const minDraft = type === 'patrol_boat' ? 2.5 : 6.0;
+    const clearSpot = this.findClearNavalSpawnSpot(x, z, minDraft, hullExt.h, hullExt.hw, hullExt.hl, yaw);
+
+    const savedMaterials = new Map<AbstractMesh, Material | null>();
+    const thermalMatSet = new Set<PBRMaterial>();
+    const allVehMeshes: AbstractMesh[] = [];
+    const detailMeshes: AbstractMesh[] = [];
+
+    // Grounded military naval PBR materials (calibrated for steelDiff ~0.36 base luminance -> sunlit Naval Haze Gray!)
+    const hullMat = new PBRMaterial(`naval_hull_${id}`, this.scene);
+    hullMat.albedoTexture = this.assets.textures.steelDiff;
+    hullMat.bumpTexture = this.assets.textures.armorNor;
+    hullMat.bumpTexture.level = 0.62;
+    hullMat.metallic = type === 'submarine' ? 0.28 : 0.24;
+    hullMat.roughness = type === 'submarine' ? 0.56 : 0.48;
+    hullMat.environmentIntensity = 1.05;
+    hullMat.backFaceCulling = false;
+    if (type === 'submarine') {
+      hullMat.albedoColor = homeTeam === 'US' ? new Color3(0.36, 0.40, 0.45) : new Color3(0.40, 0.38, 0.39);
+    } else {
+      hullMat.albedoColor = homeTeam === 'US' ? new Color3(0.88, 0.93, 0.98) : new Color3(0.74, 0.82, 0.90);
+    }
+    thermalMatSet.add(hullMat);
+
+    const accentMat = new PBRMaterial(`naval_accent_${id}`, this.scene);
+    accentMat.albedoTexture = this.assets.textures.steelDiff;
+    accentMat.bumpTexture = this.assets.textures.steelNor;
+    accentMat.bumpTexture.level = 0.52;
+    accentMat.metallic = 0.26;
+    accentMat.roughness = 0.54;
+    accentMat.environmentIntensity = 0.95;
+    accentMat.backFaceCulling = false;
+    accentMat.albedoColor =
+      type === 'submarine'
+        ? homeTeam === 'US'
+          ? new Color3(0.56, 0.62, 0.68)
+          : new Color3(0.84, 0.34, 0.26)
+        : homeTeam === 'US'
+        ? new Color3(0.46, 0.52, 0.58)
+        : new Color3(0.88, 0.36, 0.28);
+    thermalMatSet.add(accentMat);
+
+    const glassMat = new PBRMaterial(`naval_glass_${id}`, this.scene);
+    glassMat.albedoColor = new Color3(0.14, 0.30, 0.42);
+    glassMat.emissiveColor = new Color3(0.06, 0.14, 0.18);
+    glassMat.metallic = 0.85;
+    glassMat.roughness = 0.10;
+    glassMat.environmentIntensity = 1.35;
+    glassMat.backFaceCulling = false;
+    thermalMatSet.add(glassMat);
+
+    const hullParts: Mesh[] = [];
+    const accentParts: Mesh[] = [];
+    const glassParts: Mesh[] = [];
+    let turretNode: TransformNode | null = null;
+    let radarNode: TransformNode | null = null;
+    let periscopeNode: TransformNode | null = null;
+    let wakeMesh: Mesh | null = null;
+
+    if (type === 'patrol_boat') {
+      // === FAST ATTACK PATROL BOAT (12.6m long, 3.6m beam): V-Planing Hull + Armored Wheelhouse + Bow 25mm Turret ===
+      const mainHull = MeshBuilder.CreateBox(`${id}_mhull`, { width: 3.3, height: 1.35, depth: 8.8 }, this.scene);
+      mainHull.position.set(0, 0.42, -0.9);
+      hullParts.push(mainHull);
+
+      // Sharp tapered V-bow wave-piercer (+Z forward)
+      const bow = MeshBuilder.CreateCylinder(`${id}_bow`, { diameterTop: 0.32, diameterBottom: 3.35, height: 4.1, tessellation: 4 }, this.scene);
+      bow.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.25);
+      bow.scaling.set(0.82, 1.0, 0.46);
+      bow.position.set(0, 0.48, 5.1);
+      hullParts.push(bow);
+
+      // Dark waterline rubbing strake bumper & transom waterjet guard
+      const strake = MeshBuilder.CreateBox(`${id}_strake`, { width: 3.55, height: 0.28, depth: 9.2 }, this.scene);
+      strake.position.set(0, 0.18, -0.8);
+      accentParts.push(strake);
+
+      // Sloped stealth wheelhouse cabin
+      const cabin = MeshBuilder.CreateBox(`${id}_cabin`, { width: 2.55, height: 1.45, depth: 4.4 }, this.scene);
+      cabin.position.set(0, 1.72, -0.2);
+      hullParts.push(cabin);
+
+      // Tinted armored wrap-around bridge windshield
+      const windshield = MeshBuilder.CreateBox(`${id}_wind`, { width: 2.38, height: 0.62, depth: 0.45 }, this.scene);
+      windshield.position.set(0, 2.02, 1.98);
+      windshield.rotation.x = -0.32;
+      glassParts.push(windshield);
+
+      // Aft radar arch + radome + twin outboard waterjet shrouds
+      const arch = MeshBuilder.CreateBox(`${id}_arch`, { width: 2.5, height: 0.22, depth: 0.35 }, this.scene);
+      arch.position.set(0, 3.05, -1.9);
+      accentParts.push(arch);
+      const radome = MeshBuilder.CreateCylinder(`${id}_radome`, { diameter: 0.72, height: 0.36, tessellation: 12 }, this.scene);
+      radome.position.set(0, 3.28, -1.9);
+      hullParts.push(radome);
+      for (const sx of [-0.95, 0.95]) {
+        const post = MeshBuilder.CreateBox(`${id}_apost_${sx}`, { width: 0.18, height: 1.0, depth: 0.24 }, this.scene);
+        post.position.set(sx, 2.60, -1.9);
+        accentParts.push(post);
+        const jetNoz = MeshBuilder.CreateCylinder(`${id}_wjet_${sx}`, { diameter: 0.44, height: 0.85, tessellation: 10 }, this.scene);
+        jetNoz.rotation.x = Math.PI * 0.5;
+        jetNoz.position.set(sx, 0.14, -5.55);
+        accentParts.push(jetNoz);
+      }
+
+      // Rotating Bow 25mm Mk-38 Autocannon Turret!
+      turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
+      turretNode.position.set(0, 1.18, 3.15);
+      turretNode.parent = root;
+      const tBase = MeshBuilder.CreateCylinder(`${id}_tbase`, { diameterTop: 0.92, diameterBottom: 1.15, height: 0.62, tessellation: 10 }, this.scene);
+      tBase.position.set(0, 0.31, 0);
+      const tGun = MeshBuilder.CreateCylinder(`${id}_tgun`, { diameterTop: 0.11, diameterBottom: 0.16, height: 2.35, tessellation: 8 }, this.scene);
+      tGun.rotation.x = Math.PI * 0.5;
+      tGun.position.set(0, 0.42, 1.25);
+      const tMerged = Mesh.MergeMeshes([tBase, tGun], true, true, undefined, false, false)!;
+      tMerged.name = `${id}_turret_merged`;
+      tMerged.material = accentMat;
+      tMerged.parent = turretNode;
+      tMerged.receiveShadows = true;
+      savedMaterials.set(tMerged, accentMat);
+      allVehMeshes.push(tMerged);
+
+      // Animated frothy white V-wake behind stern
+      wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 5.4, height: 14.0 }, this.scene);
+      wakeMesh.position.set(0, 0.14, -11.5);
+      wakeMesh.material = this.navalWakeMat;
+      wakeMesh.parent = root;
+      wakeMesh.isPickable = false;
+      allVehMeshes.push(wakeMesh);
+    } else if (type === 'warship') {
+      // === GUIDED-MISSILE DESTROYER / CORVETTE (30.0m long, 6.4m beam, 8.6m mast — sails under ALL +11.2m bridges!) ===
+      const mainHull = MeshBuilder.CreateBox(`${id}_dhull`, { width: 6.1, height: 3.1, depth: 21.0 }, this.scene);
+      mainHull.position.set(0, 0.95, -2.0);
+      hullParts.push(mainHull);
+
+      // Sharp flared destroyer clipper bow (+Z forward)
+      const bow = MeshBuilder.CreateCylinder(`${id}_dbow`, { diameterTop: 0.35, diameterBottom: 6.2, height: 9.6, tessellation: 4 }, this.scene);
+      bow.rotation.set(Math.PI * 0.5, 0, Math.PI * 0.25);
+      bow.scaling.set(0.76, 1.0, 0.54);
+      bow.position.set(0, 1.15, 11.4);
+      hullParts.push(bow);
+
+      // Red-oxide / dark anti-fouling boot-top waterline band + rear helipad deck marking
+      const bootBand = MeshBuilder.CreateBox(`${id}_boot`, { width: 6.28, height: 0.85, depth: 22.0 }, this.scene);
+      bootBand.position.set(0, 0.02, -1.8);
+      accentParts.push(bootBand);
+
+      const helipad = MeshBuilder.CreateBox(`${id}_hpad`, { width: 5.2, height: 0.14, depth: 6.4 }, this.scene);
+      helipad.position.set(0, 2.55, -9.2);
+      accentParts.push(helipad);
+
+      // Multi-tier Aegis / stealth tumblehome deckhouse superstructure + octagonal phased-array radar panels
+      const lowerDeckhouse = MeshBuilder.CreateBox(`${id}_deckh1`, { width: 4.8, height: 2.35, depth: 11.2 }, this.scene);
+      lowerDeckhouse.position.set(0, 3.55, -0.4);
+      hullParts.push(lowerDeckhouse);
+
+      const bridgeTower = MeshBuilder.CreateBox(`${id}_bridge`, { width: 4.1, height: 1.95, depth: 5.4 }, this.scene);
+      bridgeTower.position.set(0, 5.45, 1.2);
+      hullParts.push(bridgeTower);
+
+      const bridgeWin = MeshBuilder.CreateBox(`${id}_bwin`, { width: 3.85, height: 0.65, depth: 1.4 }, this.scene);
+      bridgeWin.position.set(0, 5.75, 3.65);
+      glassParts.push(bridgeWin);
+
+      // Stealth funnel stack & aft helicopter hangar block
+      const stack = MeshBuilder.CreateBox(`${id}_stack`, { width: 2.6, height: 1.95, depth: 3.2 }, this.scene);
+      stack.position.set(0, 5.4, -3.6);
+      accentParts.push(stack);
+
+      // Forward Mk-41 VLS missile deck cells + Phalanx / AK-630 CIWS dome
+      const vlsDeck = MeshBuilder.CreateBox(`${id}_vls`, { width: 3.2, height: 0.34, depth: 3.6 }, this.scene);
+      vlsDeck.position.set(0, 2.65, 6.2);
+      accentParts.push(vlsDeck);
+      const ciws = MeshBuilder.CreateCylinder(`${id}_ciws`, { diameter: 0.92, height: 1.35, tessellation: 10 }, this.scene);
+      ciws.position.set(0, 4.95, 4.85);
+      hullParts.push(ciws);
+
+      // Spinning naval radar mast atop bridge (total height = 8.4m -> sails cleanly under +11.2m bridges!)
+      radarNode = new TransformNode(`${id}_radar_mast`, this.scene);
+      radarNode.position.set(0, 6.65, 0.8);
+      radarNode.parent = root;
+      const mastPole = MeshBuilder.CreateCylinder(`${id}_mpole`, { diameterTop: 0.22, diameterBottom: 0.55, height: 1.75, tessellation: 8 }, this.scene);
+      mastPole.position.set(0, 0.82, 0);
+      const radarBar = MeshBuilder.CreateBox(`${id}_rbar`, { width: 3.1, height: 0.34, depth: 0.36 }, this.scene);
+      radarBar.position.set(0, 1.62, 0);
+      const rMerged = Mesh.MergeMeshes([mastPole, radarBar], true, true, undefined, false, false)!;
+      rMerged.name = `${id}_radar_merged`;
+      rMerged.material = accentMat;
+      rMerged.parent = radarNode;
+      savedMaterials.set(rMerged, accentMat);
+      allVehMeshes.push(rMerged);
+
+      // 360° Rotating Bow 127mm Mk-45 / 100mm A-190 Stealth Naval Deck Gun Turret!
+      turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
+      turretNode.position.set(0, 2.55, 9.4);
+      turretNode.parent = root;
+      const gHouse = MeshBuilder.CreateBox(`${id}_ghouse`, { width: 2.1, height: 1.45, depth: 2.65 }, this.scene);
+      gHouse.position.set(0, 0.72, 0);
+      const gBarrel = MeshBuilder.CreateCylinder(`${id}_gbarrel`, { diameterTop: 0.20, diameterBottom: 0.28, height: 5.2, tessellation: 10 }, this.scene);
+      gBarrel.rotation.x = Math.PI * 0.5 - 0.08;
+      gBarrel.position.set(0, 0.92, 3.2);
+      const gMerged = Mesh.MergeMeshes([gHouse, gBarrel], true, true, undefined, false, false)!;
+      gMerged.name = `${id}_gun_merged`;
+      gMerged.material = hullMat;
+      gMerged.parent = turretNode;
+      gMerged.receiveShadows = true;
+      savedMaterials.set(gMerged, hullMat);
+      allVehMeshes.push(gMerged);
+
+      // Wide churning destroyer wake behind stern
+      wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 10.5, height: 24.0 }, this.scene);
+      wakeMesh.position.set(0, 0.14, -22.5);
+      wakeMesh.material = this.navalWakeMat;
+      wakeMesh.parent = root;
+      wakeMesh.isPickable = false;
+      allVehMeshes.push(wakeMesh);
+    } else {
+      // === NUCLEAR ATTACK SUBMARINE (26.0m long, 4.2m beam): Anechoic Teardrop Hull + Sail + Diving Planes + Periscope ===
+      const pressureHull = MeshBuilder.CreateCylinder(`${id}_shull`, { diameter: 3.9, height: 18.0, tessellation: 18 }, this.scene);
+      pressureHull.rotation.x = Math.PI * 0.5;
+      pressureHull.position.set(0, -0.35, -0.5);
+      hullParts.push(pressureHull);
+
+      // Rounded hydro-acoustic sonar dome bow (+Z forward)
+      const bowDome = MeshBuilder.CreateSphere(`${id}_sbow`, { diameterX: 3.9, diameterY: 3.85, diameterZ: 7.4, segments: 14 }, this.scene);
+      bowDome.position.set(0, -0.35, 8.6);
+      hullParts.push(bowDome);
+
+      // Tapered hydrodynamic stern cone + shrouded pump-jet propulsor (-Z aft)
+      const sternCone = MeshBuilder.CreateCylinder(`${id}_sstern`, { diameterTop: 3.85, diameterBottom: 0.72, height: 7.2, tessellation: 16 }, this.scene);
+      sternCone.rotation.x = Math.PI * 0.5;
+      sternCone.position.set(0, -0.35, -12.6);
+      hullParts.push(sternCone);
+
+      const propShroud = MeshBuilder.CreateTorus(`${id}_pshroud`, { diameter: 1.55, thickness: 0.24, tessellation: 14 }, this.scene);
+      propShroud.position.set(0, -0.35, -15.6);
+      accentParts.push(propShroud);
+
+      // Cruciform stern diving planes & vertical rudder fins
+      const sternH = MeshBuilder.CreateBox(`${id}_stfin_h`, { width: 4.5, height: 0.22, depth: 1.8 }, this.scene);
+      sternH.position.set(0, -0.35, -13.6);
+      accentParts.push(sternH);
+      const sternV = MeshBuilder.CreateBox(`${id}_stfin_v`, { width: 0.24, height: 4.2, depth: 2.1 }, this.scene);
+      sternV.position.set(0, -0.15, -13.6);
+      accentParts.push(sternV);
+
+      // Sleek forward Conning Tower / Sail + Fairwater Diving Planes + Flat Casing Deck!
+      const deckCasing = MeshBuilder.CreateBox(`${id}_casing`, { width: 2.35, height: 0.55, depth: 17.6 }, this.scene);
+      deckCasing.position.set(0, 1.48, -0.6);
+      hullParts.push(deckCasing);
+
+      const sail = MeshBuilder.CreateBox(`${id}_sail`, { width: 1.65, height: 3.25, depth: 5.4 }, this.scene);
+      sail.position.set(0, 3.05, 3.2);
+      hullParts.push(sail);
+
+      const sailPlanes = MeshBuilder.CreateBox(`${id}_splanes`, { width: 5.0, height: 0.18, depth: 1.35 }, this.scene);
+      sailPlanes.position.set(0, 3.45, 3.7);
+      accentParts.push(sailPlanes);
+
+      const sailStripe = MeshBuilder.CreateBox(`${id}_sstripe`, { width: 1.72, height: 0.36, depth: 5.48 }, this.scene);
+      sailStripe.position.set(0, 4.35, 3.2);
+      accentParts.push(sailStripe);
+
+      // Retractable Photonic Periscope & Communications Mast atop Conning Tower!
+      periscopeNode = new TransformNode(`${id}_periscope`, this.scene);
+      periscopeNode.position.set(0, 4.65, 4.2);
+      periscopeNode.parent = root;
+      const pTube = MeshBuilder.CreateCylinder(`${id}_ptube`, { diameter: 0.24, height: 2.4, tessellation: 10 }, this.scene);
+      pTube.position.set(0, 1.15, 0);
+      const pHead = MeshBuilder.CreateBox(`${id}_phead`, { width: 0.38, height: 0.34, depth: 0.62 }, this.scene);
+      pHead.position.set(0, 2.35, 0.16);
+      const pMerged = Mesh.MergeMeshes([pTube, pHead], true, true, undefined, false, false)!;
+      pMerged.name = `${id}_periscope_merged`;
+      pMerged.material = accentMat;
+      pMerged.parent = periscopeNode;
+      savedMaterials.set(pMerged, accentMat);
+      allVehMeshes.push(pMerged);
+
+      // Subtle surfaced submarine bow/stern wake (hidden automatically when submerged!)
+      wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 6.4, height: 18.0 }, this.scene);
+      wakeMesh.position.set(0, 0.12, -20.5);
+      wakeMesh.material = this.navalWakeMat;
+      wakeMesh.parent = root;
+      wakeMesh.isPickable = false;
+      allVehMeshes.push(wakeMesh);
+    }
+
+    // Merge hull / accent / glass into at most 3 draw calls!
+    const finishGroup = (parts: Mesh[], mName: string, mat: PBRMaterial, castShadow: boolean) => {
+      if (parts.length === 0) return;
+      const merged = parts.length === 1 ? parts[0] : Mesh.MergeMeshes(parts, true, true, undefined, false, false);
+      if (!merged) return;
+      merged.name = mName;
+      merged.material = mat;
+      merged.parent = root;
+      merged.receiveShadows = true;
+      merged.isPickable = true;
+      if (castShadow) this.shadowCasters.push(merged);
+      savedMaterials.set(merged, mat);
+      allVehMeshes.push(merged);
+    };
+    finishGroup(hullParts, `${id}_hull_merged`, hullMat, false);
+    finishGroup(accentParts, `${id}_accent_merged`, accentMat, false);
+    finishGroup(glassParts, `${id}_glass_merged`, glassMat, false);
+
+    root.position.set(clearSpot.x, clearSpot.y, clearSpot.z);
+    root.rotation.y = yaw;
+    this.assets.forceUpdateHierarchy(root);
+
+    const maxHp = type === 'warship' ? 1450 : type === 'submarine' ? 1050 : 480;
+    const primaryReload = type === 'warship' ? 2.6 : type === 'submarine' ? 3.4 : 0.12;
+    const maxOrd = type === 'submarine' ? 8 : type === 'warship' ? 0 : 0;
+
+    this.vehicles.push({
+      id,
+      name,
+      type,
+      homeTeam,
+      team: homeTeam,
+      root,
+      turretNode,
+      barrelNode: null,
+      mainRotorNode: null,
+      tailRotorNode: null,
+      rotorDisc: null,
+      tailRotorDisc: null,
+      afterburnerMesh: null,
+      wakeMesh,
+      radarNode,
+      periscopeNode,
+      wheelMeshes: [],
+      animations: [],
+      forwardAnim: null,
+      meshes: allVehMeshes,
+      detailMeshes,
+      position: new Vector3(clearSpot.x, clearSpot.y, clearSpot.z),
+      velocity: Vector3.Zero(),
+      yaw,
+      pitch: 0,
+      roll: 0,
+      turretYaw: yaw,
+      turretPitch: 0,
+      hp: maxHp,
+      maxHp,
+      alive: true,
+      wreckTimer: 0,
+      wreckSmoke: null,
+      respawnTimer: 0,
+      spawnPos: new Vector3(clearSpot.x, clearSpot.y, clearSpot.z),
+      spawnYaw: yaw,
+      radius: this.getCollisionRadius(type),
+      halfWidth: hullExt.hw,
+      halfLength: hullExt.hl,
+      height: hullExt.h,
+      driverId: null,
+      primaryCooldown: 0,
+      primaryReloadTime: primaryReload,
+      secondaryCooldown: 0,
+      cmCooldown: 0,
+      rocketsAmmo: maxOrd,
+      maxRockets: maxOrd,
+      rocketRegenTimer: 0,
+      hoverAssist: false,
+      flightThrottle: 0,
+      hasLiftedOff: false,
+      highAlphaActive: false,
+      subDepth: 0,
+      targetSubDepth: 0,
+      sonarPingTimer: 0,
       borderSlowFactor: 1,
       spottedUntil: 0,
       isFirstPersonCam: false,
@@ -1036,6 +1676,9 @@ export class VehicleSystem {
       v.flightThrottle = 0;
       v.hasLiftedOff = false;
       v.highAlphaActive = false;
+      v.subDepth = 0;
+      v.targetSubDepth = 0;
+      v.sonarPingTimer = 0;
       v.borderSlowFactor = 1;
       v.spottedUntil = 0;
       v.isFirstPersonCam = false;
@@ -1064,6 +1707,7 @@ export class VehicleSystem {
       if (v.rotorDisc) v.rotorDisc.setEnabled(true);
       if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(true);
       if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
+      if (v.wakeMesh) v.wakeMesh.setEnabled(false);
       v.root.rotationQuaternion = null;
       v.root.position.copyFrom(v.position);
       v.root.rotation.set(0, v.yaw, 0);
@@ -1092,16 +1736,17 @@ export class VehicleSystem {
   }
 
   /**
-   * Returns nearest alive enterable vehicle — INCLUDING ALL ENEMY VEHICLES (empty OR AI-occupied for hijacking!).
-   * Uses exact distance to the vehicle's oriented hull OBB so large helicopters & fighter jets board easily!
+   * Returns nearest alive enterable vehicle — INCLUDING ALL ENEMY LAND, AIR & NAVAL VEHICLES (empty OR AI-occupied!).
+   * Uses exact distance to the vehicle's oriented hull OBB so large helicopters, jets, warships & subs board smoothly!
    */
   public getNearestEnterable(pos: Vector3, maxHullDist = 5.5): VehicleInstance | null {
     let best: VehicleInstance | null = null;
-    let bestD = maxHullDist;
+    let bestD = Infinity;
     for (const v of this.vehicles) {
       if (!v.alive || v.driverId === 'player') continue;
+      const limit = isNavalVehicle(v.type) ? Math.max(maxHullDist, 9.5) : maxHullDist;
       const dy = Math.abs(pos.y - v.position.y);
-      if (dy > Math.max(4.5, v.height + 2.2)) continue;
+      if (dy > Math.max(5.5, v.height + 3.2)) continue;
       const cosY = Math.cos(v.yaw);
       const sinY = Math.sin(v.yaw);
       const dx = pos.x - v.position.x;
@@ -1111,7 +1756,7 @@ export class VehicleSystem {
       const ex = Math.max(0, Math.abs(lx) - v.halfWidth);
       const ez = Math.max(0, Math.abs(lz) - v.halfLength);
       const surfD = Math.hypot(ex, ez);
-      if (surfD < bestD) {
+      if (surfD < limit && surfD < bestD) {
         bestD = surfD;
         best = v;
       }
@@ -1181,6 +1826,7 @@ export class VehicleSystem {
     if (v.rotorDisc) v.rotorDisc.setEnabled(false);
     if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(false);
     if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
+    if (v.wakeMesh) v.wakeMesh.setEnabled(false);
     for (const ag of v.animations) ag.stop();
     for (const mat of v.thermalMaterials) {
       mat.emissiveColor.set(0, 0, 0);
@@ -1188,8 +1834,14 @@ export class VehicleSystem {
     for (const [m] of v.savedMaterials) {
       m.material = this.wreckCharMat;
     }
-    const gY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
-    v.position.y = Math.max(this.terrain.waterLevel - 0.5, gY);
+    if (isNavalVehicle(v.type)) {
+      v.subDepth = 0;
+      v.targetSubDepth = 0;
+      v.position.y = this.terrain.waterLevel - (v.type === 'warship' ? 1.6 : 1.0);
+    } else {
+      const gY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+      v.position.y = Math.max(this.terrain.waterLevel - 0.5, gY);
+    }
     v.root.rotationQuaternion = null;
     v.root.position.copyFrom(v.position);
     v.root.rotation.set(0.14, v.yaw, -0.11);
@@ -1290,7 +1942,7 @@ export class VehicleSystem {
         headshotMult: 1.0,
         team,
         ownerId: attackerId,
-        weaponName: `${v.name} 120MM`,
+        weaponName: `${v.name} ${v.homeTeam === 'RU' || v.name.includes('T-90') ? '125MM' : '120MM'}`,
         kind: 'tank_shell',
         splashRadius: 11.5,
         splashDamage: 165,
@@ -1302,6 +1954,129 @@ export class VehicleSystem {
       this.audio.playTankCannon(this.getWeaponAudioDist(v, isPlayer));
       // Smooth physical chassis recoil pitch rock!
       v.pitch -= 0.045;
+      return true;
+    }
+
+    if (v.type === 'patrol_boat') {
+      // Rapid 25mm Mk-38 / 2A42 Bow Naval Autocannon with HE splash & barrel heat!
+      if (v.secondaryOverheated) return false;
+      v.primaryCooldown = 0.12;
+      v.secondaryHeat = Math.min(1, v.secondaryHeat + 0.045);
+      if (v.secondaryHeat >= 1) v.secondaryOverheated = true;
+
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      this.tmpFireOrigin.set(v.position.x + sinY * 3.2, v.position.y + 1.85, v.position.z + cosY * 3.2);
+      this.clampMuzzleClear(this.tmpFireOrigin, this.tmpFireDir, 2.2, 0.9, v.position.y + 1.6);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
+      this.ballistics.spawn({
+        origin: this.tmpFireMuzzle,
+        direction: this.tmpFireDir,
+        speed: 245,
+        gravityScale: 0.34,
+        damage: 42,
+        headshotMult: 1.6,
+        team,
+        ownerId: attackerId,
+        weaponName: v.homeTeam === 'RU' ? '30MM 2A42 NAVAL' : '25MM MK-38 AUTOCANNON',
+        kind: 'bullet',
+        splashRadius: 3.2,
+        splashDamage: 38,
+        vehicleDamageMult: 0.72,
+        isPlayerOwned: isPlayer,
+      });
+      this.audio.playGunshot('lmg', this.getWeaponAudioDist(v, isPlayer));
+      return true;
+    }
+
+    if (v.type === 'warship') {
+      // Heavy 127mm Mk-45 / 100mm A-190 Dual-Purpose Naval Deck Gun — epic coastal bombardment & anti-ship salvo!
+      v.primaryCooldown = v.primaryReloadTime;
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      this.tmpFireOrigin.set(v.position.x + sinY * 9.4, v.position.y + 3.55, v.position.z + cosY * 9.4);
+      this.clampMuzzleClear(this.tmpFireOrigin, this.tmpFireDir, 5.2, 2.0, v.position.y + 3.2);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
+      const isRu = v.homeTeam === 'RU' || v.name.includes('STEREG');
+      this.ballistics.spawn({
+        origin: this.tmpFireMuzzle,
+        direction: this.tmpFireDir,
+        speed: 175,
+        gravityScale: 0.42,
+        damage: 240,
+        headshotMult: 1.0,
+        team,
+        ownerId: attackerId,
+        weaponName: isRu ? '100MM A-190 NAVAL GUN' : '127MM MK-45 DECK GUN',
+        kind: 'tank_shell',
+        splashRadius: 13.5,
+        splashDamage: 195,
+        vehicleDamageMult: 1.75,
+        isPlayerOwned: isPlayer,
+      });
+      this.vfx.spawnImpact(this.tmpFireMuzzle, this.tmpFireDir, 'metal');
+      this.audio.playTankCannon(this.getWeaponAudioDist(v, isPlayer));
+      v.pitch -= 0.022;
+      return true;
+    }
+
+    if (v.type === 'submarine') {
+      // Mk-48 ADCAP / UGST Heavyweight Underwater Torpedo (works surfaced OR deep submerged!)
+      v.primaryCooldown = v.primaryReloadTime;
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      let dirX = sinY;
+      let dirY = 0;
+      let dirZ = cosY;
+      if (aimDir) {
+        // Steer torpedo horizontally toward player aim within forward cone, clamping pitch smoothly for hydro cruise
+        const horizLen = Math.hypot(aimDir.x, aimDir.z) || 1;
+        const ax = aimDir.x / horizLen;
+        const az = aimDir.z / horizLen;
+        if (ax * sinY + az * cosY > 0.20) {
+          dirX = ax;
+          dirZ = az;
+        }
+        dirY = Math.max(-0.14, Math.min(0.14, aimDir.y));
+      }
+      this.tmpFireDir.set(dirX, dirY, dirZ).normalize();
+      const torpY = Math.min(this.terrain.waterLevel - 1.35, v.position.y - 0.35);
+      this.tmpFireMuzzle.set(
+        v.position.x + sinY * 13.8,
+        torpY,
+        v.position.z + cosY * 13.8
+      );
+      this.ballistics.spawn({
+        origin: this.tmpFireMuzzle,
+        direction: this.tmpFireDir,
+        speed: 48,
+        gravityScale: 0,
+        damage: 295,
+        headshotMult: 1.0,
+        team,
+        ownerId: attackerId,
+        weaponName: v.homeTeam === 'RU' ? 'UGST HEAVY TORPEDO' : 'MK-48 ADCAP TORPEDO',
+        kind: 'torpedo',
+        splashRadius: 14.5,
+        splashDamage: 240,
+        vehicleDamageMult: 2.35,
+        isPlayerOwned: isPlayer,
+      });
+      this.audio.playTorpedoLaunch(this.getWeaponAudioDist(v, isPlayer));
       return true;
     }
 
@@ -1351,7 +2126,6 @@ export class VehicleSystem {
     if (v.type === 'helicopter' || v.type === 'jet') {
       if (v.secondaryOverheated) return false;
       const isJet = v.type === 'jet';
-      // Apache/Havoc 30mm Nose Autocannon OR F-15E/Su-35S 20mm M61 Vulcan Rotary Cannon!
       v.primaryCooldown = isJet ? 0.055 : 0.11;
       v.secondaryHeat = Math.min(1, v.secondaryHeat + (isJet ? 0.028 : 0.045));
       if (v.secondaryHeat >= 1) v.secondaryOverheated = true;
@@ -1425,7 +2199,6 @@ export class VehicleSystem {
     if (!v.alive || v.secondaryCooldown > 0) return false;
 
     if (v.type === 'tank') {
-      // Coaxial M240B LMG with barrel heat
       if (v.secondaryOverheated) return false;
       v.secondaryCooldown = 0.085;
       v.secondaryHeat = Math.min(1, v.secondaryHeat + 0.048);
@@ -1468,9 +2241,132 @@ export class VehicleSystem {
       return true;
     }
 
+    if (v.type === 'warship') {
+      // High-RPM Phalanx 20mm / AK-630 30mm Close-In Weapon System (CIWS) — shreds aircraft & patrol boats!
+      if (v.secondaryOverheated) return false;
+      v.secondaryCooldown = 0.06;
+      v.secondaryHeat = Math.min(1, v.secondaryHeat + 0.032);
+      if (v.secondaryHeat >= 1) v.secondaryOverheated = true;
+
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      this.tmpFireMuzzle.set(v.position.x + sinY * 4.8, v.position.y + 5.25, v.position.z + cosY * 4.8);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
+      this.tmpFireSpread
+        .set(
+          this.tmpFireDir.x + (Math.random() - 0.5) * 0.016,
+          this.tmpFireDir.y + (Math.random() - 0.5) * 0.016,
+          this.tmpFireDir.z + (Math.random() - 0.5) * 0.016
+        )
+        .normalize();
+
+      this.ballistics.spawn({
+        origin: this.tmpFireMuzzle,
+        direction: this.tmpFireSpread,
+        speed: 310,
+        gravityScale: 0.22,
+        damage: 32,
+        headshotMult: 1.5,
+        team,
+        ownerId: attackerId,
+        weaponName: v.homeTeam === 'RU' ? 'AK-630 CIWS' : 'PHALANX CIWS',
+        kind: 'bullet',
+        splashRadius: 2.2,
+        splashDamage: 26,
+        vehicleDamageMult: 0.68,
+        isPlayerOwned: isPlayer,
+      });
+      this.audio.playGunshot('lmg', this.getWeaponAudioDist(v, isPlayer));
+      return true;
+    }
+
+    if (v.type === 'patrol_boat') {
+      // Secondary Twin Heavy .50 Cal Suppressive Mount
+      if (v.secondaryOverheated) return false;
+      v.secondaryCooldown = 0.08;
+      v.secondaryHeat = Math.min(1, v.secondaryHeat + 0.036);
+      if (v.secondaryHeat >= 1) v.secondaryOverheated = true;
+
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      this.tmpFireMuzzle.set(v.position.x, v.position.y + 2.65, v.position.z);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
+      this.ballistics.spawn({
+        origin: this.tmpFireMuzzle,
+        direction: this.tmpFireDir,
+        speed: 260,
+        gravityScale: 0.38,
+        damage: 28,
+        headshotMult: 1.9,
+        team,
+        ownerId: attackerId,
+        weaponName: 'TWIN .50 CAL',
+        kind: 'bullet',
+        vehicleDamageMult: 0.32,
+        isPlayerOwned: isPlayer,
+      });
+      this.audio.playGunshot('lmg', this.getWeaponAudioDist(v, isPlayer));
+      return true;
+    }
+
+    if (v.type === 'submarine' && v.rocketsAmmo > 0 && v.subDepth <= 6.0) {
+      // Tomahawk / Kalibr Vertical Launch Cruise Missile (available when surfaced or at periscope depth <= 6m!)
+      v.secondaryCooldown = 1.6;
+      v.rocketsAmmo--;
+      v.rocketRegenTimer = 0;
+
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        this.tmpFireDir.set(Math.sin(v.turretYaw), 0.12, Math.cos(v.turretYaw)).normalize();
+      }
+      if (this.tmpFireDir.y < 0.04) {
+        this.tmpFireDir.y = 0.08;
+        this.tmpFireDir.normalize();
+      }
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      this.tmpFireMuzzle.set(
+        v.position.x + sinY * 5.2,
+        Math.max(this.terrain.waterLevel + 1.8, v.position.y + 3.4),
+        v.position.z + cosY * 5.2
+      );
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+
+      this.ballistics.spawn({
+        origin: this.tmpFireMuzzle,
+        direction: this.tmpFireDir,
+        speed: 128,
+        gravityScale: 0.24,
+        damage: 210,
+        headshotMult: 1.0,
+        team,
+        ownerId: attackerId,
+        weaponName: v.homeTeam === 'RU' ? 'KALIBR VLS MISSILE' : 'TOMAHAWK VLS MISSILE',
+        kind: 'rocket',
+        splashRadius: 13.0,
+        splashDamage: 185,
+        vehicleDamageMult: 1.95,
+        isPlayerOwned: isPlayer,
+      });
+      this.audio.playGunshot('rpg', this.getWeaponAudioDist(v, isPlayer));
+      return true;
+    }
+
     if ((v.type === 'helicopter' || v.type === 'jet') && v.rocketsAmmo > 0) {
       const isJet = v.type === 'jet';
-      // Unguided Hydra 70mm Rocket Pod Salvo (Heli) OR AGM-65 Maverick Air-to-Ground Missiles (Jet)!
       v.secondaryCooldown = isJet ? 0.34 : 0.24;
       v.rocketsAmmo--;
       v.rocketRegenTimer = 0;
@@ -1528,11 +2424,232 @@ export class VehicleSystem {
     if (v.type === 'helicopter' || v.type === 'jet') {
       this.tmpFxPos.set(v.position.x, v.position.y + 0.5, v.position.z);
       this.vfx.spawnFlares(this.tmpFxPos);
+    } else if (v.type === 'submarine') {
+      this.vfx.spawnSmokeScreen(v.position);
+      this.audio.playSonarPing();
     } else {
       this.vfx.spawnSmokeScreen(v.position);
     }
     this.audio.playSpotChirp();
     return true;
+  }
+
+  /**
+   * Authentic Combined-Arms Naval Physics for Patrol Boats, Warships & Submersible Submarines:
+   * - Buoyant wave swell pitch/roll bobbing & speed-proportional rudder turn with natural heel!
+   * - Patrol Boat: fast planing hull + [SHIFT] waterjet boost (68 km/h!) + bow lift on plane
+   * - Warship: commanding destroyer momentum (40 km/h) + steady deck gun firing platform
+   * - Submarine: true 3D ballast dive/ascend ([SHIFT] Ascend / [CTRL] Dive down to -20m, seabed-safe!)
+   * - Smooth coastline shoal deflection + OBB pier/ship collisions + Zeno's Paradox open-ocean border!
+   */
+  public driveNavalVessel(
+    v: VehicleInstance,
+    dt: number,
+    throttle: number,
+    steer: number,
+    ascendOrBoost: boolean,
+    diveInput: boolean
+  ): void {
+    v.inDeepWater = false;
+    v.throttleInput = throttle;
+
+    const isBoat = v.type === 'patrol_boat';
+    const isSub = v.type === 'submarine';
+
+    // Patrol Boat waterjet turbo boost
+    if (isBoat && ascendOrBoost && Math.abs(throttle) > 0.1) {
+      if (v.boostEnergy > 0.05) {
+        v.isBoosting = true;
+        v.boostEnergy = Math.max(0, v.boostEnergy - 0.34 * dt);
+      } else {
+        v.isBoosting = false;
+      }
+    } else {
+      v.isBoosting = false;
+      v.boostEnergy = Math.min(1, v.boostEnergy + 0.24 * dt);
+    }
+
+    // Submarine ballast depth control (SHIFT = Ascend toward 0m surface, CTRL = Dive down to 20m depth!)
+    if (isSub) {
+      const depthCmd = (diveInput ? 1 : 0) - (ascendOrBoost ? 1 : 0);
+      v.collectiveInput = -depthCmd;
+      const seabedY = this.terrain.getGroundHeightOnly(v.position.x, v.position.z);
+      const maxSafeDepth = Math.max(0, Math.min(20.0, this.terrain.waterLevel - seabedY - 2.6));
+      if (depthCmd !== 0) {
+        v.targetSubDepth = Math.max(0, Math.min(maxSafeDepth, v.targetSubDepth + depthCmd * 6.5 * dt));
+      } else {
+        v.targetSubDepth = Math.min(v.targetSubDepth, maxSafeDepth);
+      }
+      const prevDepth = v.subDepth;
+      v.subDepth += (v.targetSubDepth - v.subDepth) * Math.min(1, dt * 3.4);
+      v.verticalSpeed = (prevDepth - v.subDepth) / Math.max(0.001, dt);
+
+      // Subtle periodic active sonar ping when player drives submerged submarine
+      if (v.driverId === 'player' && v.subDepth > 2.2) {
+        v.sonarPingTimer -= dt;
+        if (v.sonarPingTimer <= 0) {
+          v.sonarPingTimer = 4.2;
+          this.audio.playSonarPing();
+        }
+      }
+    } else {
+      v.subDepth = 0;
+      v.targetSubDepth = 0;
+      v.verticalSpeed = 0;
+    }
+
+    const maxFwd = isBoat ? (v.isBoosting ? 24.5 : 18.5) : isSub ? (v.subDepth > 2.0 ? 11.5 : 13.0) : 12.2;
+    const maxRev = isBoat ? 8.5 : 5.5;
+    const accel = isBoat ? (v.isBoosting ? 18.0 : 12.5) : isSub ? 5.8 : 4.8;
+    const turnRate = isBoat ? 1.55 : isSub ? 0.68 : 0.56;
+
+    const preSinY = Math.sin(v.yaw);
+    const preCosY = Math.cos(v.yaw);
+    const curFwd = v.velocity.x * preSinY + v.velocity.z * preCosY;
+
+    // Rudder helm turning (boats turn sharply; warships & subs turn smoothly even at slow steerageway!)
+    if (Math.abs(steer) > 0.01) {
+      const steerAuth = isBoat ? Math.min(1, Math.abs(curFwd) / 3.5 + 0.38) : Math.min(1, Math.abs(curFwd) / 3.0 + 0.45);
+      const revSign = curFwd < -0.8 ? -1 : 1;
+      v.yaw = wrapAnglePi(v.yaw + steer * turnRate * steerAuth * revSign * dt);
+    }
+
+    const sinY = Math.sin(v.yaw);
+    const cosY = Math.cos(v.yaw);
+    let nextFwd = curFwd;
+    if (Math.abs(throttle) > 0.05) {
+      const targetSpd = throttle > 0 ? maxFwd * throttle : maxRev * throttle;
+      const diff = targetSpd - nextFwd;
+      nextFwd += Math.sign(diff) * Math.min(Math.abs(diff), accel * dt);
+    } else {
+      nextFwd *= Math.exp(-(isBoat ? 1.35 : 0.72) * dt);
+      if (Math.abs(nextFwd) < 0.04) nextFwd = 0;
+    }
+
+    // Hydrodynamic lateral keel resistance
+    const sideSpd = (v.velocity.x * cosY - v.velocity.z * sinY) * Math.exp(-(isBoat ? 3.8 : 5.5) * dt);
+    v.velocity.x = sinY * nextFwd + cosY * sideSpd;
+    v.velocity.z = cosY * nextFwd - sinY * sideSpd;
+
+    // Zeno's Paradox asymptotic open-ocean perimeter slowdown (frame-rate independent!)
+    const navStart = MAP_HALF - 48;
+    const navLimit = MAP_HALF + 22;
+    const prevX = v.position.x;
+    const prevZ = v.position.z;
+    const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, navStart, navLimit);
+    const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, navStart, navLimit);
+    v.borderSlowFactor = Math.min(zx.factor, zz.factor);
+
+    let candX = Math.max(-navLimit, Math.min(navLimit, zx.next));
+    let candZ = Math.max(-navLimit, Math.min(navLimit, zz.next));
+
+    // Coastline & shallow shoal grounding guard (check bow, center & stern against min keel draft!)
+    const minDraft = isBoat ? 1.2 : isSub ? Math.max(2.6, v.subDepth + 1.8) : 2.8;
+    const checkDraftAt = (tx: number, tz: number): boolean => {
+      const bowX = tx + sinY * (v.halfLength * 0.78);
+      const bowZ = tz + cosY * (v.halfLength * 0.78);
+      const stnX = tx - sinY * (v.halfLength * 0.78);
+      const stnZ = tz - cosY * (v.halfLength * 0.78);
+      const dC = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx, tz);
+      const dB = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(bowX, bowZ);
+      const dS = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(stnX, stnZ);
+      return dC >= minDraft && dB >= minDraft * 0.85 && dS >= minDraft * 0.85;
+    };
+
+    if (!checkDraftAt(candX, candZ)) {
+      // Allow smooth sliding along the coastline contour instead of hard sticking!
+      if (checkDraftAt(candX, prevZ)) {
+        candZ = prevZ;
+        v.velocity.z *= 0.25;
+      } else if (checkDraftAt(prevX, candZ)) {
+        candX = prevX;
+        v.velocity.x *= 0.25;
+      } else {
+        candX = prevX;
+        candZ = prevZ;
+        v.velocity.x *= -0.22;
+        v.velocity.z *= -0.22;
+      }
+    }
+
+    // Exact 2D OBB-vs-OBB collisions against bridge piers, concrete harbor piers & other naval vessels!
+    const waterlineY = this.terrain.waterLevel - v.subDepth;
+    const colRes = this.destruction.resolveOBBCollisions(
+      candX,
+      waterlineY,
+      candZ,
+      v.height,
+      v.halfWidth,
+      v.halfLength,
+      v.yaw,
+      this.tmpColRes,
+      false,
+      true
+    );
+    candX = colRes.x;
+    candZ = colRes.z;
+    if (colRes.hit) {
+      const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
+      if (vn < 0) {
+        v.velocity.x -= 1.2 * vn * colRes.normalX;
+        v.velocity.z -= 1.2 * vn * colRes.normalZ;
+      }
+    }
+
+    // Ship-vs-Ship OBB SAT separation
+    for (let oi = 0; oi < this.vehicles.length; oi++) {
+      const other = this.vehicles[oi];
+      if (other === v || !other.alive || !isNavalVehicle(other.type)) continue;
+      if (Math.abs(waterlineY - other.position.y) > Math.max(v.height, other.height) + 1.5) continue;
+      const hit = DestructionSystem.testOBBPairSAT(
+        candX,
+        candZ,
+        v.halfWidth,
+        v.halfLength,
+        cosY,
+        sinY,
+        other.position.x,
+        other.position.z,
+        other.halfWidth,
+        other.halfLength,
+        Math.cos(other.yaw),
+        Math.sin(other.yaw),
+        this.tmpSat
+      );
+      if (hit) {
+        candX += this.tmpSat.normalX * (this.tmpSat.pen + 0.04);
+        candZ += this.tmpSat.normalZ * (this.tmpSat.pen + 0.04);
+        const vn = v.velocity.x * this.tmpSat.normalX + v.velocity.z * this.tmpSat.normalZ;
+        if (vn < 0) {
+          v.velocity.x -= 1.15 * vn * this.tmpSat.normalX;
+          v.velocity.z -= 1.15 * vn * this.tmpSat.normalZ;
+        }
+      }
+    }
+
+    v.position.x = candX;
+    v.position.z = candZ;
+    // Ocean wave buoyancy bobbing damped out when submerged in a Submarine!
+    const surfFactor = isSub ? Math.max(0, 1 - v.subDepth / 3.0) : 1.0;
+    const swellBob =
+      (Math.sin(candX * 0.085 + candZ * 0.062 + this.waveClock * 1.45) * 0.14 +
+        Math.cos(candX * 0.14 - candZ * 0.11 + this.waveClock * 1.95) * 0.07) *
+      surfFactor;
+    v.position.y = waterlineY + swellBob;
+
+    // Realistic hull pitch (planing bow rise on Patrol Boat / dive trim on Submarine!) & rudder bank heel
+    const planingPitch = isBoat ? -Math.max(0, nextFwd / 24) * 0.10 : isSub ? (v.targetSubDepth - v.subDepth) * 0.032 : 0;
+    const swellPitch = Math.cos(candX * 0.08 + this.waveClock * 1.4) * (isBoat ? 0.028 : 0.012) * surfFactor;
+    const targetPitch = Math.max(-0.24, Math.min(0.24, planingPitch + swellPitch));
+    const targetRoll =
+      -steer * (isBoat ? 0.16 : 0.055) * Math.min(1, Math.abs(nextFwd) / 10) +
+      Math.sin(candZ * 0.09 + this.waveClock * 1.2) * (isBoat ? 0.032 : 0.014) * surfFactor;
+    v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 6);
+    v.roll += (targetRoll - v.roll) * Math.min(1, dt * 6);
+
+    const safeDt = Math.max(0.001, dt);
+    const actualFwd = ((v.position.x - prevX) * sinY + (v.position.z - prevZ) * cosY) / safeDt;
+    v.speedKmh = actualFwd * 3.6;
   }
 
   public driveGroundVehicle(v: VehicleInstance, dt: number, throttle: number, steer: number, boost: boolean): void {
@@ -2106,7 +3223,7 @@ export class VehicleSystem {
     const noseX = this.tmpVecA.x, noseY = this.tmpVecA.y, noseZ = this.tmpVecA.z;
     const upX = this.tmpVecB.x, upY = this.tmpVecB.y, upZ = this.tmpVecB.z;
     const sinH = Math.sin(v.yaw), cosH = Math.cos(v.yaw);
-    const maxJetSpd = 88; // ~317 km/h crisp combat jet pace across 440m Caspian Valley!
+    const maxJetSpd = 96; // ~346 km/h crisp combat jet pace across 880m Iron Archipelago!
 
     if (!v.hasLiftedOff) {
       // Runway taxi, braking, takeoff acceleration & rotation
@@ -2206,8 +3323,8 @@ export class VehicleSystem {
     const nextX = zx.next;
     const nextZ = zz.next;
     let nextY = prevY + v.velocity.y * dt;
-    if (nextY > 240) {
-      nextY = 240;
+    if (nextY > 260) {
+      nextY = 260;
       v.velocity.y = Math.min(0, v.velocity.y);
     }
 
@@ -2266,6 +3383,7 @@ export class VehicleSystem {
   }
 
   public update(dt: number, _soldiers: HitTargetSoldier[], camPos?: Vector3): void {
+    this.waveClock += dt;
     for (const v of this.vehicles) {
       if (!v.alive) {
         if (v.wreckTimer > 0) {
@@ -2308,6 +3426,9 @@ export class VehicleSystem {
           v.collectiveInput = 0;
           v.verticalSpeed = 0;
           v.inDeepWater = false;
+          v.subDepth = 0;
+          v.targetSubDepth = 0;
+          v.sonarPingTimer = 0;
           for (const [m, origMat] of v.savedMaterials) {
             m.material = origMat;
           }
@@ -2322,6 +3443,7 @@ export class VehicleSystem {
           if (v.rotorDisc) v.rotorDisc.setEnabled(true);
           if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(true);
           if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
+          if (v.wakeMesh) v.wakeMesh.setEnabled(false);
           v.root.rotationQuaternion = null;
           v.root.setEnabled(true);
         }
@@ -2332,19 +3454,29 @@ export class VehicleSystem {
       if (v.secondaryCooldown > 0) v.secondaryCooldown = Math.max(0, v.secondaryCooldown - dt);
       if (v.cmCooldown > 0) v.cmCooldown = Math.max(0, v.cmCooldown - dt);
 
-      // Smooth barrel heat cooling when NOT actively firing (Tank Coax, Jeep .50 cal, Heli 30mm, Jet 20mm Vulcan)
-      const isFiringHeatWpn = v.type === 'tank' ? v.secondaryCooldown > 0.005 : v.primaryCooldown > 0.005;
+      // Smooth barrel heat cooling when NOT actively firing (Tank Coax, Jeep .50 cal, Heli 30mm, Jet 20mm, Warship CIWS, Boat Autocannon)
+      const isFiringHeatWpn =
+        v.type === 'tank' || v.type === 'warship'
+          ? v.secondaryCooldown > 0.005
+          : v.type === 'patrol_boat'
+          ? v.primaryCooldown > 0.005 || v.secondaryCooldown > 0.005
+          : v.primaryCooldown > 0.005;
       if (v.secondaryHeat > 0 && !isFiringHeatWpn) {
-        const coolRate = v.type === 'tank' ? 0.34 : v.type === 'jet' ? 0.36 : v.type === 'jeep' ? 0.32 : 0.30;
+        const coolRate =
+          v.type === 'tank' ? 0.34 : v.type === 'jet' ? 0.36 : v.type === 'jeep' ? 0.32 : v.type === 'warship' ? 0.28 : 0.30;
         v.secondaryHeat = Math.max(0, v.secondaryHeat - coolRate * dt);
         if (v.secondaryOverheated && v.secondaryHeat < 0.30) {
           v.secondaryOverheated = false;
         }
       }
 
-      // Deterministic Rocket / Missile replenishment (Heli Hydra 1.8s, Jet AGM-65 2.4s)
-      if ((v.type === 'helicopter' || v.type === 'jet') && v.rocketsAmmo < v.maxRockets && v.secondaryCooldown <= 0) {
-        const regenSec = v.type === 'jet' ? 2.4 : 1.8;
+      // Deterministic Rocket / Missile replenishment (Heli Hydra 1.8s, Jet AGM-65 2.4s, Sub VLS 4.5s)
+      if (
+        (v.type === 'helicopter' || v.type === 'jet' || v.type === 'submarine') &&
+        v.rocketsAmmo < v.maxRockets &&
+        v.secondaryCooldown <= 0
+      ) {
+        const regenSec = v.type === 'submarine' ? 4.5 : v.type === 'jet' ? 2.4 : 1.8;
         v.rocketRegenTimer += dt;
         if (v.rocketRegenTimer >= regenSec) {
           v.rocketRegenTimer -= regenSec;
@@ -2369,13 +3501,36 @@ export class VehicleSystem {
         v.tailRotorDisc.rotation.z += dt * 46;
       }
 
-      // Dynamic glowing afterburner flame cone on fighter jets!
+      // Dynamic glowing afterburner flame cone aligned straight along -Z from exact nozzle lip!
       if (v.afterburnerMesh) {
         const abOn = Boolean(v.driverId && v.flightThrottle > 0.12 && !(v.driverId === 'player' && v.isFirstPersonCam));
         if (v.afterburnerMesh.isEnabled() !== abOn) v.afterburnerMesh.setEnabled(abOn);
         if (abOn) {
-          const s = 0.45 + v.flightThrottle * 1.15 + (v.highAlphaActive ? 0.35 : 0);
-          v.afterburnerMesh.scaling.set(0.7 + v.flightThrottle * 0.45, s, 0.7 + v.flightThrottle * 0.45);
+          const thr = v.flightThrottle;
+          const flicker = 1 + Math.sin(this.waveClock * 42 + v.position.x * 0.1) * 0.05;
+          const radial = (0.82 + thr * 0.20) * (v.highAlphaActive ? 1.06 : 1.0);
+          const length = (0.45 + thr * 0.72 + (v.highAlphaActive ? 0.24 : 0)) * flicker;
+          v.afterburnerMesh.scaling.set(radial, radial, length);
+        }
+      }
+
+      // Naval animations: spinning destroyer radar mast, extending/retracting submarine periscope & surface stern wake
+      if (v.radarNode) {
+        v.radarNode.rotation.y += dt * (v.driverId ? 1.85 : 0.85);
+      }
+      if (v.periscopeNode) {
+        const targetScopeY = v.subDepth <= 6.2 ? 4.65 + Math.min(2.2, v.subDepth * 0.42) : 2.95;
+        v.periscopeNode.position.y += (targetScopeY - v.periscopeNode.position.y) * Math.min(1, dt * 5.0);
+        if (v.driverId === 'player' && v.isFirstPersonCam && v.subDepth <= 6.2) {
+          v.periscopeNode.rotation.y = v.turretYaw - v.yaw;
+        }
+      }
+      if (v.wakeMesh) {
+        const speedNorm = Math.min(1.4, Math.abs(v.speedKmh) / 36);
+        const showWake = !(v.driverId === 'player' && v.isFirstPersonCam) && v.subDepth < 1.6 && speedNorm > 0.08;
+        if (v.wakeMesh.isEnabled() !== showWake) v.wakeMesh.setEnabled(showWake);
+        if (showWake) {
+          v.wakeMesh.scaling.set(0.65 + speedNorm * 0.42, 1, 0.35 + speedNorm * 0.95);
         }
       }
 
@@ -2388,23 +3543,43 @@ export class VehicleSystem {
         v.flightThrottle *= Math.pow(0.15, dt);
         v.boostEnergy = Math.min(1, v.boostEnergy + 0.22 * dt);
 
-        const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
-        const floorY = v.type === 'helicopter' || v.type === 'jet' ? Math.max(this.terrain.waterLevel + 0.4, walkY) : walkY;
-        if (v.position.y > floorY + 0.1) {
-          v.velocity.y -= 14 * dt;
-          v.position.y = Math.max(floorY, v.position.y + v.velocity.y * dt);
+        if (isNavalVehicle(v.type)) {
+          // Buoy unmanned naval hulls on ocean swells (submarines gently blow ballast back toward surface)
+          v.targetSubDepth = Math.max(0, v.targetSubDepth - 1.5 * dt);
+          v.subDepth += (v.targetSubDepth - v.subDepth) * Math.min(1, dt * 1.8);
+          v.velocity.scaleInPlace(Math.pow(0.18, dt));
+          const surfFactor = v.type === 'submarine' ? Math.max(0, 1 - v.subDepth / 3.0) : 1.0;
+          const swellBob =
+            (Math.sin(v.position.x * 0.085 + v.position.z * 0.062 + this.waveClock * 1.45) * 0.14 +
+              Math.cos(v.position.x * 0.14 - v.position.z * 0.11 + this.waveClock * 1.95) * 0.07) *
+            (v.type === 'patrol_boat' ? 1.05 : 0.62) *
+            surfFactor;
+          v.position.y = this.terrain.waterLevel - v.subDepth + swellBob;
+          const targetPitch =
+            Math.cos(v.position.x * 0.08 + this.waveClock * 1.4) * (v.type === 'patrol_boat' ? 0.024 : 0.01) * surfFactor;
+          const targetRoll =
+            Math.sin(v.position.z * 0.09 + this.waveClock * 1.2) * (v.type === 'patrol_boat' ? 0.028 : 0.012) * surfFactor;
+          v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 4);
+          v.roll += (targetRoll - v.roll) * Math.min(1, dt * 4);
         } else {
-          v.position.y = floorY;
-          v.velocity.y = 0;
-          v.velocity.scaleInPlace(Math.pow(0.05, dt));
-          v.hasLiftedOff = false;
-        }
-        if (v.type === 'helicopter' || v.type === 'jet') {
-          const levelDecay = Math.pow(0.04, dt);
-          v.pitch *= levelDecay;
-          v.roll *= levelDecay;
-          if (Math.abs(v.pitch) < 0.002) v.pitch = 0;
-          if (Math.abs(v.roll) < 0.002) v.roll = 0;
+          const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+          const floorY = v.type === 'helicopter' || v.type === 'jet' ? Math.max(this.terrain.waterLevel + 0.4, walkY) : walkY;
+          if (v.position.y > floorY + 0.1) {
+            v.velocity.y -= 14 * dt;
+            v.position.y = Math.max(floorY, v.position.y + v.velocity.y * dt);
+          } else {
+            v.position.y = floorY;
+            v.velocity.y = 0;
+            v.velocity.scaleInPlace(Math.pow(0.05, dt));
+            v.hasLiftedOff = false;
+          }
+          if (v.type === 'helicopter' || v.type === 'jet') {
+            const levelDecay = Math.pow(0.04, dt);
+            v.pitch *= levelDecay;
+            v.roll *= levelDecay;
+            if (Math.abs(v.pitch) < 0.002) v.pitch = 0;
+            if (Math.abs(v.roll) < 0.002) v.roll = 0;
+          }
         }
         v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
         v.verticalSpeed = v.velocity.y;
@@ -2414,7 +3589,13 @@ export class VehicleSystem {
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
-      const showRoot = !hideFor1P && (v.driverId === 'player' || v.type === 'helicopter' || v.type === 'jet' || distSq < 165 * 165);
+      const showRoot =
+        !hideFor1P &&
+        (v.driverId === 'player' ||
+          v.type === 'helicopter' ||
+          v.type === 'jet' ||
+          (isNavalVehicle(v.type) && distSq < 540 * 540) ||
+          distSq < 260 * 260);
       if (v.root.isEnabled() !== showRoot) {
         v.root.setEnabled(showRoot);
       }
@@ -2428,7 +3609,7 @@ export class VehicleSystem {
         }
       }
 
-      // Sync Babylon transforms (quaternion for 360° aircraft -> zero gimbal lock; Euler for ground armor!)
+      // Sync Babylon transforms (quaternion for 360° aircraft -> zero gimbal lock; Euler for ground/naval!)
       v.root.position.copyFrom(v.position);
       if (v.type === 'helicopter' || v.type === 'jet') {
         if (!v.root.rotationQuaternion) v.root.rotationQuaternion = new Quaternion();
@@ -2451,6 +3632,8 @@ export class VehicleSystem {
         if (v.barrelNode) v.barrelNode.computeWorldMatrix(true);
         if (v.mainRotorNode) v.mainRotorNode.computeWorldMatrix(true);
         if (v.tailRotorNode) v.tailRotorNode.computeWorldMatrix(true);
+        if (v.radarNode) v.radarNode.computeWorldMatrix(true);
+        if (v.periscopeNode) v.periscopeNode.computeWorldMatrix(true);
       }
     }
   }

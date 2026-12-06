@@ -2,9 +2,17 @@ import { Vector3 } from '@babylonjs/core';
 
 export type Team = 'US' | 'RU';
 export type ClassId = 'assault' | 'engineer' | 'support' | 'recon';
-export type VehicleType = 'tank' | 'jeep' | 'helicopter' | 'jet';
+export type VehicleType = 'tank' | 'jeep' | 'helicopter' | 'jet' | 'patrol_boat' | 'warship' | 'submarine';
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type GamePhase = 'LOADING' | 'MENU' | 'DEPLOY' | 'PLAYING' | 'PAUSED' | 'GAMEOVER';
+
+export function isNavalVehicle(type: VehicleType): boolean {
+  return type === 'patrol_boat' || type === 'warship' || type === 'submarine';
+}
+
+export function isAirVehicle(type: VehicleType): boolean {
+  return type === 'helicopter' || type === 'jet';
+}
 
 export interface GameSettings {
   quality: GraphicsQuality;
@@ -77,6 +85,38 @@ export interface ObjectiveDef {
   initialOwner: Team | null;
 }
 
+export type IslandId = 'US_HQ' | 'A' | 'B' | 'C' | 'D' | 'E' | 'RU_HQ';
+
+export interface IslandDef {
+  id: IslandId;
+  name: string;
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  rot: number;
+  plateauY: number;
+}
+
+export interface BridgeDef {
+  id: string;
+  from: IslandId;
+  to: IslandId;
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  cx: number;
+  cz: number;
+  rotY: number;
+  cos: number;
+  sin: number;
+  halfSpan: number;
+  deckWidth: number;
+  abutY: number;
+  crownLift: number;
+}
+
 export interface CombatantStats {
   id: string;
   name: string;
@@ -90,7 +130,7 @@ export interface CombatantStats {
   alive: boolean;
 }
 
-export const MAP_SIZE = 440; // 440m x 440m Caspian Valley
+export const MAP_SIZE = 880; // 880m x 880m Iron Archipelago (4x area vs 440m Caspian Valley!)
 export const MAP_HALF = MAP_SIZE / 2;
 export const STARTING_TICKETS = 250;
 export const MATCH_DURATION_SEC = 20 * 60;
@@ -101,20 +141,113 @@ export const TEAM_COLORS = {
   NEUTRAL: '#94a3b8',
 };
 
+export const ISLAND_DEFS: IslandDef[] = [
+  { id: 'US_HQ', name: 'US NAVAL BASE', x: -296, z: -282, rx: 86, rz: 78, rot: 0.25, plateauY: 6.8 },
+  { id: 'A', name: 'RADAR ATOLL', x: -206, z: -74, rx: 72, rz: 66, rot: -0.15, plateauY: 9.2 },
+  { id: 'B', name: 'HARBOR PLAZA', x: -128, z: 170, rx: 82, rz: 74, rot: 0.20, plateauY: 6.5 },
+  { id: 'C', name: 'CITADEL CROSSING', x: 4, z: -6, rx: 76, rz: 70, rot: 0.12, plateauY: 7.2 },
+  { id: 'D', name: 'AIRFIELD ATOLL', x: 190, z: -162, rx: 78, rz: 104, rot: 0.28, plateauY: 5.8 },
+  { id: 'E', name: 'TOWER RIDGE', x: 146, z: 136, rx: 82, rz: 74, rot: -0.22, plateauY: 18.5 },
+  { id: 'RU_HQ', name: 'RU NAVAL BASE', x: 304, z: 292, rx: 86, rz: 78, rot: 0.25, plateauY: 6.8 },
+];
+
+function islandEdgeRadius(isl: IslandDef, ux: number, uz: number): number {
+  const c = Math.cos(isl.rot);
+  const s = Math.sin(isl.rot);
+  const lx = ux * c - uz * s;
+  const lz = ux * s + uz * c;
+  return 1 / Math.hypot(lx / isl.rx, lz / isl.rz);
+}
+
+const ISLAND_BY_ID: Record<IslandId, IslandDef> = Object.fromEntries(
+  ISLAND_DEFS.map((i) => [i.id, i])
+) as Record<IslandId, IslandDef>;
+
+const BRIDGE_PAIRS: [string, IslandId, IslandId][] = [
+  ['bridge_us_a', 'US_HQ', 'A'],
+  ['bridge_a_c', 'A', 'C'],
+  ['bridge_b_c', 'B', 'C'],
+  ['bridge_c_d', 'C', 'D'],
+  ['bridge_c_e', 'C', 'E'],
+  ['bridge_e_ru', 'E', 'RU_HQ'],
+];
+
+/** Six high-clearance armored bridges connecting all 7 islands (drive over top, sail warships/subs underneath!) */
+export const ARCHIPELAGO_BRIDGES: BridgeDef[] = BRIDGE_PAIRS.map(([id, from, to]) => {
+  const a = ISLAND_BY_ID[from];
+  const b = ISLAND_BY_ID[to];
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const dist = Math.hypot(dx, dz);
+  const ux = dx / dist;
+  const uz = dz / dist;
+  const ra = islandEdgeRadius(a, ux, uz);
+  const rb = islandEdgeRadius(b, -ux, -uz);
+  // Embed abutments solidly onto each island shoreline (0.83 of island radius) -> 100% flush with graded +4.2m road embankment!
+  const x1 = a.x + ux * (ra * 0.83);
+  const z1 = a.z + uz * (ra * 0.83);
+  const x2 = b.x - ux * (rb * 0.83);
+  const z2 = b.z - uz * (rb * 0.83);
+  const span = Math.hypot(x2 - x1, z2 - z1);
+  const rotY = Math.atan2(-(z2 - z1), x2 - x1);
+  return {
+    id,
+    from,
+    to,
+    x1,
+    z1,
+    x2,
+    z2,
+    cx: (x1 + x2) * 0.5,
+    cz: (z1 + z2) * 0.5,
+    rotY,
+    cos: Math.cos(rotY),
+    sin: Math.sin(rotY),
+    halfSpan: span * 0.5,
+    deckWidth: 14.0,
+    abutY: 4.2,
+    crownLift: 8.2, // Crown at +12.4m -> ~11.2m clear headroom above waterline for Warships, Boats & Subs!
+  };
+});
+
 export const HQ_SPAWNS: Record<Team, { x: number; z: number; yaw: number }> = {
-  US: { x: -162, z: -158, yaw: Math.PI * 0.25 },
-  RU: { x: 162, z: 158, yaw: -Math.PI * 0.75 },
+  US: { x: -304, z: -292, yaw: Math.PI * 0.25 },
+  RU: { x: 312, z: 300, yaw: -Math.PI * 0.75 },
+};
+
+/** Sheltered deep-water naval berths adjacent to US & RU Naval Base piers (seabed <= -14m!) */
+export const NAVAL_BERTHS: Record<
+  Team,
+  {
+    pier: { x: number; z: number; rotY: number };
+    patrolBoat: { x: number; z: number; yaw: number };
+    warship: { x: number; z: number; yaw: number };
+    submarine: { x: number; z: number; yaw: number };
+  }
+> = {
+  US: {
+    pier: { x: -222, z: -288, rotY: 0.08 },
+    patrolBoat: { x: -188, z: -294, yaw: 0.72 },
+    warship: { x: -146, z: -316, yaw: 0.65 },
+    submarine: { x: -178, z: -234, yaw: 0.52 },
+  },
+  RU: {
+    pier: { x: 230, z: 298, rotY: 0.08 },
+    patrolBoat: { x: 196, z: 304, yaw: -2.42 },
+    warship: { x: 154, z: 326, yaw: -2.50 },
+    submarine: { x: 186, z: 244, yaw: -2.62 },
+  },
 };
 
 export const OBJECTIVES: ObjectiveDef[] = [
-  { id: 'A', name: 'RADAR OUTPOST', shortName: 'RADAR', x: -102, z: -56, radius: 22, initialOwner: 'US' },
-  { id: 'B', name: 'RUINED PLAZA', shortName: 'PLAZA', x: -46, z: 48, radius: 24, initialOwner: null },
-  { id: 'C', name: 'ARMORED BRIDGE', shortName: 'BRIDGE', x: 4, z: -4, radius: 25, initialOwner: null },
-  { id: 'D', name: 'AIRFIELD HANGAR', shortName: 'AIRFIELD', x: 74, z: -76, radius: 26, initialOwner: null },
-  { id: 'E', name: 'COMM TOWER RIDGE', shortName: 'TOWER', x: 96, z: 74, radius: 23, initialOwner: 'RU' },
+  { id: 'A', name: 'RADAR ATOLL', shortName: 'RADAR', x: -206, z: -74, radius: 28, initialOwner: 'US' },
+  { id: 'B', name: 'HARBOR PLAZA', shortName: 'PLAZA', x: -128, z: 170, radius: 30, initialOwner: null },
+  { id: 'C', name: 'CITADEL CROSSING', shortName: 'CITADEL', x: 4, z: -6, radius: 30, initialOwner: null },
+  { id: 'D', name: 'AIRFIELD ATOLL', shortName: 'AIRFIELD', x: 190, z: -162, radius: 32, initialOwner: null },
+  { id: 'E', name: 'TOWER RIDGE', shortName: 'TOWER', x: 146, z: 136, radius: 29, initialOwner: 'RU' },
 ];
 
-export const LEVOLUTION_TOWER_POS = new Vector3(96, 0, 74);
+export const LEVOLUTION_TOWER_POS = new Vector3(146, 0, 136);
 
 export const WEAPONS: Record<string, WeaponDef> = {
   m416: {

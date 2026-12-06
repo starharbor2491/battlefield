@@ -15,7 +15,16 @@ import {
   VertexData,
 } from '@babylonjs/core';
 import { AssetManager } from './AssetManager';
-import { HQ_SPAWNS, LEVOLUTION_TOWER_POS, MAP_HALF, MAP_SIZE, OBJECTIVES } from './Config';
+import {
+  ARCHIPELAGO_BRIDGES,
+  HQ_SPAWNS,
+  ISLAND_DEFS,
+  LEVOLUTION_TOWER_POS,
+  MAP_HALF,
+  MAP_SIZE,
+  NAVAL_BERTHS,
+  OBJECTIVES,
+} from './Config';
 import { ColliderBox, CylinderCollider, DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
@@ -33,15 +42,14 @@ export interface AmbientF15 {
 }
 
 /**
- * Constructs the full 440m x 440m Caspian Valley Battlefield environment:
- * - Merged Armored Warren-Truss Concrete Bridge across Caspian River (Objective C, 3 draw calls!)
- * - Merged Corrugated Airfield Hangar, Runway & Parked F-15 Eagle (Objective D, 2 draw calls!)
- * - Batched War-Torn Concrete/Brick Compounds across Plaza B, Comm Tower E & HQs (4 draw calls total!)
- * - Radar Outpost with rotating radar dish + military olive supply trucks (Objective A)
- * - 45m Levolution Steel Comm Tower Ridge (Objective E)
- * - Frostbite-style Thin-Instanced Caspian Conifer Pine & Golden-Autumn Birch Forests (4 draw calls!)
- * - Thin-Instanced Windswept Wild Meadow Grass & Riverbank Reeds (1 draw call!)
- * - Photoscanned Poly Haven Boulders, Rocks, Shrubs, Concrete Barriers, Crates & Barrels!
+ * Constructs the full 880m x 880m Iron Archipelago combined-arms battlefield environment:
+ * - Six high-clearance Warren-Truss Armored Bridges connecting all 7 islands (merged into just 3 draw calls!)
+ * - US & RU Naval Base Concrete Piers / Harbor Quays for Patrol Boats, Warships & Submarines
+ * - Merged Corrugated Airfield Hangar & 112m Runway on Airfield Atoll D
+ * - Batched War-Torn Concrete/Brick Compounds across Radar A, Plaza B, Citadel C, Tower E & Naval HQs
+ * - 45m Levolution Steel Comm Tower Ridge on Island E
+ * - Frostbite-style Thin-Instanced Pine & Golden-Autumn Birch Island Forests + Coastal Meadow Grass
+ * - Photoscanned Poly Haven Boulders, Rocks, Shrubs, Destructible Concrete Barriers, Crates & Barrels!
  */
 export class WorldBuilder {
   public shadowCasters: Mesh[] = [];
@@ -56,7 +64,7 @@ export class WorldBuilder {
   private tireMat!: PBRMaterial;
   private redBarrelMat!: PBRMaterial;
 
-  // Global static batching buckets across ALL 7 war-torn compounds (21 -> 4 draw calls!)
+  // Global static batching buckets across ALL war-torn compounds (4 draw calls total!)
   private compoundBrickParts: Mesh[] = [];
   private compoundConcParts: Mesh[] = [];
   private compoundTrimParts: Mesh[] = [];
@@ -75,12 +83,14 @@ export class WorldBuilder {
 
   public build(): void {
     this.createSharedMaterials();
-    this.buildArmoredBridge();
+    this.buildArchipelagoBridges();
     this.buildRadarOutpostA();
     this.buildRuinedPlazaB();
+    this.buildCitadelC();
     this.buildAirfieldD();
     this.buildCommTowerE();
     this.buildMainHQs();
+    this.buildNavalPiers();
     this.flushBatchedCompounds();
     this.scatterEnvironmentThinInstances();
     this.spawnAmbientWarzonePlumes();
@@ -612,21 +622,12 @@ export class WorldBuilder {
    * Objective C: Smooth Monolithic Arched Armored Warren-Truss Bridge spanning Caspian River!
    * - Flush buried highway approach ramps & low tapered wing-walls seated inside flat 3.45m earth embankments (zero exposed grey step!)
    * - Riveted gusset plates + diagonal steel Warren truss cross-braces + overhead girders
-   * - MERGED by material into just 3 GPU draw calls!
+   * - MERGED by material across ALL 6 connected archipelago bridges into just 3 GPU draw calls!
    */
-  private buildArmoredBridge(): void {
-    const root = new TransformNode('armored_bridge_root', this.scene);
-    root.position.set(4, 0, -4);
-    root.rotation.y = 0.22;
-
-    const segs = 14;
-    const totalLen = 62;
-    const segLen = totalLen / segs;
-
+  private buildArchipelagoBridges(): void {
     const asphaltDeckMat = new PBRMaterial('bridge_asphalt_mat', this.scene);
     asphaltDeckMat.albedoTexture = this.assets.textures.asphaltDiff.clone();
     asphaltDeckMat.bumpTexture = this.assets.textures.asphaltNor.clone();
-    // Color-matched closely to terrain highway asphalt (`TerrainSystem.ts`) -> zero black-slab contrast jump!
     asphaltDeckMat.albedoColor = new Color3(0.60, 0.59, 0.56);
     asphaltDeckMat.metallic = 0.02;
     asphaltDeckMat.roughness = 0.90;
@@ -636,188 +637,188 @@ export class WorldBuilder {
     const deckParts: Mesh[] = [];
     const concParts: Mesh[] = [];
     const steelParts: Mesh[] = [];
+    const roots: TransformNode[] = [];
 
-    for (let i = 0; i < segs; i++) {
-      const lx = -totalLen * 0.5 + (i + 0.5) * segLen;
-      const clampedX = Math.max(-30, Math.min(30, lx));
-      const arch = Math.cos((clampedX / 30) * Math.PI * 0.5);
-      const y = 3.4 + arch * 2.8;
-      const dydx = -2.8 * (Math.PI * 0.5 / 30) * Math.sin((clampedX / 30) * Math.PI * 0.5);
-      const slopeAngle = Math.atan(dydx);
+    for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
+      const b = ARCHIPELAGO_BRIDGES[bi];
+      const root = new TransformNode(`${b.id}_root`, this.scene);
+      root.position.set(b.cx, 0, b.cz);
+      root.rotation.y = b.rotY;
+      roots.push(root);
 
-      const deck = MeshBuilder.CreateBox(`bridge_deck_${i}`, { width: segLen + 0.45, height: 1.05, depth: 14.8 }, this.scene);
-      deck.position.set(lx, y - 0.52, 0);
-      deck.rotation.z = slopeAngle;
-      deck.parent = root;
-      deck.material = asphaltDeckMat;
-      deckParts.push(deck);
+      const totalLen = b.halfSpan * 2;
+      const segs = Math.max(14, Math.round(totalLen / 5.5));
+      const segLen = totalLen / segs;
+      const halfW = b.deckWidth * 0.5;
 
-      // Thick structural concrete girder overlapping seamlessly into under-deck (zero hairline gap!)
-      const under = MeshBuilder.CreateBox(`bridge_under_${i}`, { width: segLen + 0.38, height: 1.50, depth: 14.4 }, this.scene);
-      under.position.set(lx, y - 1.24, 0);
-      under.rotation.z = slopeAngle;
-      under.parent = root;
-      under.material = this.concreteMat;
-      concParts.push(under);
+      for (let i = 0; i < segs; i++) {
+        const lx = -b.halfSpan + (i + 0.5) * segLen;
+        const clampedX = Math.max(-b.halfSpan, Math.min(b.halfSpan, lx));
+        const arch = Math.cos((clampedX / b.halfSpan) * Math.PI * 0.5);
+        const y = b.abutY + arch * b.crownLift;
+        const dydx = -b.crownLift * ((Math.PI * 0.5) / b.halfSpan) * Math.sin((clampedX / b.halfSpan) * Math.PI * 0.5);
+        const slopeAngle = Math.atan(dydx);
 
-      for (const side of [-1, 1]) {
-        const wall = MeshBuilder.CreateBox(`bridge_rail_${i}_${side}`, { width: segLen + 0.40, height: 1.32, depth: 0.76 }, this.scene);
-        wall.position.set(lx, y + 0.52, side * 7.12);
-        wall.rotation.z = slopeAngle;
-        wall.parent = root;
-        wall.material = this.concreteMat;
-        concParts.push(wall);
+        const deck = MeshBuilder.CreateBox(`${b.id}_deck_${i}`, { width: segLen + 0.5, height: 1.0, depth: b.deckWidth + 0.4 }, this.scene);
+        deck.position.set(lx, y - 0.50, 0);
+        deck.rotation.z = slopeAngle;
+        deck.parent = root;
+        deck.material = asphaltDeckMat;
+        deckParts.push(deck);
+
+        const under = MeshBuilder.CreateBox(`${b.id}_under_${i}`, { width: segLen + 0.42, height: 1.35, depth: b.deckWidth }, this.scene);
+        under.position.set(lx, y - 1.18, 0);
+        under.rotation.z = slopeAngle;
+        under.parent = root;
+        under.material = this.concreteMat;
+        concParts.push(under);
+
+        for (const side of [-1, 1]) {
+          const wall = MeshBuilder.CreateBox(`${b.id}_rail_${i}_${side}`, { width: segLen + 0.42, height: 1.32, depth: 0.76 }, this.scene);
+          wall.position.set(lx, y + 0.52, side * (halfW + 0.12));
+          wall.rotation.z = slopeAngle;
+          wall.parent = root;
+          wall.material = this.concreteMat;
+          concParts.push(wall);
+        }
       }
 
-      if (i === 2 || i === 5 || i === 8 || i === 11) {
-        for (const side of [-4.8, 4.8]) {
-          const pier = MeshBuilder.CreateBox(`bridge_pier_${i}_${side}`, { width: 2.3, height: 12.0, depth: 2.7 }, this.scene);
-          pier.position.set(lx, y - 6.2, side);
+      // Only 2 pairs of deep-water support piers at outer quarters (±0.68 * halfSpan), leaving a HUGE wide-open
+      // central deep-water shipping channel (50m–76m wide, +11.2m clear overhead!) for Warships, Patrol Boats & Submarines!
+      const pierLxList = [-b.halfSpan * 0.68, b.halfSpan * 0.68];
+      for (let pi = 0; pi < pierLxList.length; pi++) {
+        const lx = pierLxList[pi];
+        const archDeckY = b.abutY + Math.cos((Math.abs(lx) / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
+        const pierTop = archDeckY - 0.8;
+        const pierBot = -19.5;
+        const pierH = pierTop - pierBot;
+        const pierCy = (pierTop + pierBot) * 0.5;
+        for (const sideZ of [-5.2, 5.2]) {
+          const pier = MeshBuilder.CreateBox(`${b.id}_pier_${pi}_${sideZ}`, { width: 2.6, height: pierH, depth: 2.8 }, this.scene);
+          pier.position.set(lx, pierCy, sideZ);
           pier.parent = root;
           pier.material = this.concreteMat;
           concParts.push(pier);
+
+          const wx = b.cx + lx * b.cos + sideZ * b.sin;
+          const wz = b.cz - lx * b.sin + sideZ * b.cos;
+          this.destruction.addStaticCollider(`${b.id}_pier_col_${pi}_${sideZ}`, wx, pierCy, wz, 2.7, pierH, 2.9, b.rotY);
         }
       }
-    }
 
-    // Solid concrete abutments + steel comb expansion joints + smoothly buried approach aprons & straight tapered curbs!
-    for (const dir of [-1, 1]) {
-      const abut = MeshBuilder.CreateBox(`bridge_abut_${dir}`, { width: 10.6, height: 11.5, depth: 15.2 }, this.scene);
-      abut.position.set(dir * 28.8, -2.38, 0);
-      abut.parent = root;
-      abut.material = this.concreteMat;
-      concParts.push(abut);
+      // Solid concrete abutments, expansion joints & flush sloping asphalt approach aprons meeting graded +4.2m island roads!
+      for (const dir of [-1, 1]) {
+        const abut = MeshBuilder.CreateBox(`${b.id}_abut_${dir}`, { width: 11.0, height: 16.0, depth: b.deckWidth + 1.0 }, this.scene);
+        abut.position.set(dir * (b.halfSpan + 0.4), b.abutY - 8.1, 0);
+        abut.parent = root;
+        abut.material = this.concreteMat;
+        concParts.push(abut);
 
-      // Weathered steel bridge expansion-joint plate cleanly framing the engineered deck-to-road seam!
-      const expJoint = MeshBuilder.CreateBox(`bridge_expj_${dir}`, { width: 0.85, height: 0.14, depth: 14.0 }, this.scene);
-      expJoint.position.set(dir * 29.5, 3.45, 0);
-      expJoint.parent = root;
-      expJoint.material = this.darkMetalMat;
-      steelParts.push(expJoint);
+        const expJoint = MeshBuilder.CreateBox(`${b.id}_expj_${dir}`, { width: 0.85, height: 0.14, depth: b.deckWidth }, this.scene);
+        expJoint.position.set(dir * b.halfSpan, b.abutY + 0.04, 0);
+        expJoint.parent = root;
+        expJoint.material = this.darkMetalMat;
+        steelParts.push(expJoint);
 
-      // Smooth asphalt transition apron sloping 3.46m -> 3.26m cleanly OVER the flat 3.28m highway plateau (ZERO terrain poke-through!)
-      const ramp = MeshBuilder.CreateBox(`bridge_ramp_${dir}`, { width: 5.8, height: 1.6, depth: 14.4 }, this.scene);
-      ramp.position.set(dir * 32.5, 2.56, 0);
-      ramp.rotation.z = dir * -0.036;
-      ramp.parent = root;
-      ramp.material = asphaltDeckMat;
-      deckParts.push(ramp);
+        const ramp = MeshBuilder.CreateBox(`${b.id}_ramp_${dir}`, { width: 8.2, height: 1.8, depth: b.deckWidth + 0.2 }, this.scene);
+        ramp.position.set(dir * (b.halfSpan + 3.8), b.abutY - 0.96, 0);
+        ramp.rotation.z = dir * -0.024;
+        ramp.parent = root;
+        ramp.material = asphaltDeckMat;
+        deckParts.push(ramp);
 
-      // Flush end-pilasters + smooth continuous curb tapers aligned to pilaster crown (4.60m) and buried cleanly under 3.28m earth shoulder!
+        for (const side of [-1, 1]) {
+          const pilaster = MeshBuilder.CreateBox(`${b.id}_pilaster_${dir}_${side}`, { width: 1.35, height: 2.5, depth: 1.15 }, this.scene);
+          pilaster.position.set(dir * (b.halfSpan + 0.3), b.abutY + 0.18, side * (halfW + 0.12));
+          pilaster.parent = root;
+          pilaster.material = this.concreteMat;
+          concParts.push(pilaster);
+
+          const wing = MeshBuilder.CreateBox(`${b.id}_wing_${dir}_${side}`, { width: 4.0, height: 1.45, depth: 0.72 }, this.scene);
+          wing.position.set(dir * (b.halfSpan + 2.4), b.abutY - 0.08, side * (halfW + 0.12));
+          wing.rotation.z = dir * -0.36;
+          wing.parent = root;
+          wing.material = this.concreteMat;
+          concParts.push(wing);
+        }
+      }
+
+      // Overhead Steel Warren Truss Portal Arches spanning the central section of each bridge!
+      const trussHalf = Math.min(24, b.halfSpan * 0.52);
+      const trussCols = 5;
+      const trussXs: number[] = [];
+      for (let ti = 0; ti < trussCols; ti++) {
+        trussXs.push(-trussHalf + (ti / (trussCols - 1)) * trussHalf * 2);
+      }
+      const trussTopY = b.abutY + b.crownLift + 6.4;
+      for (const ax of trussXs) {
+        const archY = b.abutY + Math.cos((Math.abs(ax) / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
+        const postH = trussTopY - archY;
+        for (const side of [-halfW, halfW]) {
+          const post = MeshBuilder.CreateBox(`${b.id}_post_${ax.toFixed(0)}_${side}`, { width: 0.62, height: postH, depth: 0.62 }, this.scene);
+          post.position.set(ax, archY + postH * 0.5, side);
+          post.parent = root;
+          post.material = this.darkMetalMat;
+          steelParts.push(post);
+        }
+        const beam = MeshBuilder.CreateBox(`${b.id}_beam_${ax.toFixed(0)}`, { width: 0.66, height: 0.66, depth: b.deckWidth + 0.6 }, this.scene);
+        beam.position.set(ax, trussTopY, 0);
+        beam.parent = root;
+        beam.material = this.darkMetalMat;
+        steelParts.push(beam);
+      }
+      for (const side of [-halfW, halfW]) {
+        const topRail = MeshBuilder.CreateBox(`${b.id}_top_${side}`, { width: trussHalf * 2 + 0.8, height: 0.56, depth: 0.56 }, this.scene);
+        topRail.position.set(0, trussTopY, side);
+        topRail.parent = root;
+        topRail.material = this.darkMetalMat;
+        steelParts.push(topRail);
+
+        for (let k = 0; k < trussXs.length - 1; k++) {
+          const x1 = trussXs[k];
+          const x2 = trussXs[k + 1];
+          const y1 = b.abutY + Math.cos((Math.abs(x1) / b.halfSpan) * Math.PI * 0.5) * b.crownLift + 0.5;
+          const y2 = trussTopY - 0.3;
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const diag = MeshBuilder.CreateBox(`${b.id}_diag_${k}_${side}`, { width: Math.hypot(dx, dy), height: 0.38, depth: 0.38 }, this.scene);
+          diag.position.set((x1 + x2) * 0.5, (y1 + y2) * 0.5, side);
+          diag.rotation.z = k % 2 === 0 ? Math.atan2(dy, dx) : -Math.atan2(dy, dx);
+          diag.parent = root;
+          diag.material = this.darkMetalMat;
+          steelParts.push(diag);
+        }
+      }
+
+      // Exact rotated OBB colliders for BOTH concrete parapets (strictly above deck elevation so ships pass beneath!)
+      const parapetMinY = b.abutY - 0.3;
+      const parapetMaxY = b.abutY + b.crownLift + 2.4;
+      const parapetCy = (parapetMinY + parapetMaxY) * 0.5;
+      const parapetH = parapetMaxY - parapetMinY;
       for (const side of [-1, 1]) {
-        const pilaster = MeshBuilder.CreateBox(`bridge_pilaster_${dir}_${side}`, { width: 1.25, height: 2.45, depth: 1.12 }, this.scene);
-        pilaster.position.set(dir * 29.8, 3.38, side * 7.12);
-        pilaster.parent = root;
-        pilaster.material = this.concreteMat;
-        concParts.push(pilaster);
-
-        const wing = MeshBuilder.CreateBox(`bridge_wing_${dir}_${side}`, { width: 3.4, height: 1.40, depth: 0.72 }, this.scene);
-        wing.position.set(dir * 31.5, 3.22, side * 7.12);
-        wing.rotation.y = 0;
-        wing.rotation.z = dir * -0.44;
-        wing.parent = root;
-        wing.material = this.concreteMat;
-        concParts.push(wing);
+        const lz = side * (halfW + 0.16);
+        const wx = b.cx + lz * b.sin;
+        const wz = b.cz + lz * b.cos;
+        this.destruction.addStaticCollider(`${b.id}_parapet_${side}`, wx, parapetCy, wz, totalLen + 3.0, parapetH, 0.92, b.rotY);
       }
     }
 
-    // Overhead Steel Warren Truss Portal Arches + Riveted Gusset Joint Plates + Diagonal Bracing!
-    const trussXs = [-16, -8, 0, 8, 16];
-    const trussTopY = 12.9;
-    for (const ax of trussXs) {
-      const archY = 3.4 + Math.cos((ax / 30) * Math.PI * 0.5) * 2.8;
-      const postH = trussTopY - archY;
-      for (const side of [-7.0, 7.0]) {
-        const post = MeshBuilder.CreateBox(`bridge_post_${ax}_${side}`, { width: 0.62, height: postH, depth: 0.62 }, this.scene);
-        post.position.set(ax, archY + postH * 0.5, side);
-        post.parent = root;
-        post.material = this.darkMetalMat;
-        steelParts.push(post);
+    for (const r of roots) r.computeWorldMatrix(true);
+    this.mergeStaticGroup(deckParts, 'archipelago_bridges_asphalt_merged', false, true, 0.24);
+    this.mergeStaticGroup(concParts, 'archipelago_bridges_concrete_merged', true, true, 0.42);
+    this.mergeStaticGroup(steelParts, 'archipelago_bridges_steel_merged', true, true, 0.40);
+    for (const r of roots) r.dispose();
+  }
 
-        // Riveted structural gusset flange plates at top & base of every vertical truss column
-        const gusTop = MeshBuilder.CreateBox(`bridge_gust_${ax}_${side}`, { width: 1.25, height: 1.05, depth: 0.74 }, this.scene);
-        gusTop.position.set(ax, trussTopY - 0.32, side);
-        gusTop.parent = root;
-        gusTop.material = this.darkMetalMat;
-        steelParts.push(gusTop);
-
-        const gusBot = MeshBuilder.CreateBox(`bridge_gusb_${ax}_${side}`, { width: 1.15, height: 0.85, depth: 0.74 }, this.scene);
-        gusBot.position.set(ax, archY + 0.55, side);
-        gusBot.parent = root;
-        gusBot.material = this.darkMetalMat;
-        steelParts.push(gusBot);
-      }
-      const beam = MeshBuilder.CreateBox(`bridge_beam_${ax}`, { width: 0.68, height: 0.68, depth: 14.6 }, this.scene);
-      beam.position.set(ax, trussTopY, 0);
-      beam.parent = root;
-      beam.material = this.darkMetalMat;
-      steelParts.push(beam);
-    }
-
-    for (const side of [-7.0, 7.0]) {
-      const topRail = MeshBuilder.CreateBox(`bridge_top_${side}`, { width: 32.8, height: 0.58, depth: 0.58 }, this.scene);
-      topRail.position.set(0, trussTopY, side);
-      topRail.parent = root;
-      topRail.material = this.darkMetalMat;
-      steelParts.push(topRail);
-
-      for (let k = 0; k < trussXs.length - 1; k++) {
-        const x1 = trussXs[k];
-        const x2 = trussXs[k + 1];
-        const y1 = 3.4 + Math.cos((x1 / 30) * Math.PI * 0.5) * 2.8 + 0.6;
-        const y2 = trussTopY - 0.3;
-        const midX = (x1 + x2) * 0.5;
-        const midY = (y1 + y2) * 0.5;
-        const dx = x2 - x1;
-        const dy = y2 - y1;
-        const len = Math.hypot(dx, dy);
-        const ang = Math.atan2(dy, dx);
-
-        const diag = MeshBuilder.CreateBox(`bridge_diag_${k}_${side}`, { width: len, height: 0.38, depth: 0.38 }, this.scene);
-        diag.position.set(midX, midY, side);
-        diag.rotation.z = k % 2 === 0 ? ang : -ang;
-        diag.parent = root;
-        diag.material = this.darkMetalMat;
-        steelParts.push(diag);
-      }
-    }
-
-    root.computeWorldMatrix(true);
-    this.mergeStaticGroup(deckParts, 'armored_bridge_asphalt_merged', false, true, 0.24);
-    this.mergeStaticGroup(concParts, 'armored_bridge_concrete_merged', true, true, 0.42);
-    this.mergeStaticGroup(steelParts, 'armored_bridge_steel_merged', true, true, 0.40);
-    root.dispose();
-
-    // Exact rotated OBB colliders for BOTH bridge concrete parapets (prevents walking/driving off the bridge!)
-    const bRot = 0.22;
-    const bCos = Math.cos(bRot);
-    const bSin = Math.sin(bRot);
-    for (const side of [-1, 1]) {
-      const lz = side * 7.18;
-      const wx = 4 + lz * bSin;
-      const wz = -4 + lz * bCos;
-      this.destruction.addStaticCollider(`bridge_parapet_${side}`, wx, 5.4, wz, 63.0, 4.6, 0.92, bRot);
-    }
-    // Exact rotated OBB colliders for the 8 under-bridge concrete piers (strictly capped below each pier's arch soffit!)
-    for (const pi of [2, 5, 8, 11]) {
-      const lx = -totalLen * 0.5 + (pi + 0.5) * segLen;
-      const archDeckY = 3.4 + Math.cos((Math.abs(lx) / 30) * Math.PI * 0.5) * 2.8;
-      const pierMinY = -4.5;
-      const pierMaxY = archDeckY - 0.72;
-      const pierH = pierMaxY - pierMinY;
-      const pierCy = (pierMinY + pierMaxY) * 0.5;
-      for (const lz of [-4.8, 4.8]) {
-        const wx = 4 + lx * bCos + lz * bSin;
-        const wz = -4 - lx * bSin + lz * bCos;
-        this.destruction.addStaticCollider(`bridge_pier_col_${pi}_${lz}`, wx, pierCy, wz, 2.35, pierH, 2.75, bRot);
-      }
-    }
-
-    // Tactical staggered sandbag fortifications & weathered Poly Haven explosive fuel drums framing both bridge approaches (clear of road & concrete wing-walls!)
-    this.addDestructibleWall('c_cover_w1', -32.5, -5.8, 6.2, 1.32, 0.95, 0.22, this.sandbagMat, 95);
-    this.addDestructibleWall('c_cover_e1', 39.5, -18.5, 6.2, 1.32, 0.95, 0.22, this.sandbagMat, 95);
-    this.addExplosiveBarrel('c_barrel_1', -27.5, 13.1);
-    this.addExplosiveBarrel('c_barrel_2', 36.0, -21.2);
+  /** Objective C: Citadel Crossing — Central Archipelago Crossroads Fortress Island */
+  private buildCitadelC(): void {
+    const obj = OBJECTIVES[2];
+    this.buildWarTornCompound('c_citadel_north', obj.x - 16, obj.z + 18, 12.2, 6.2, 8.6, 0.25, true);
+    this.buildWarTornCompound('c_citadel_south', obj.x + 18, obj.z - 16, 10.6, 5.2, 7.4, -0.45, false);
+    this.addDestructibleWall('c_cover_w1', obj.x - 18, obj.z - 12, 6.8, 1.42, 0.95, 0.35, this.sandbagMat, 100);
+    this.addDestructibleWall('c_cover_e1', obj.x + 16, obj.z + 16, 6.8, 1.42, 0.95, -0.42, this.sandbagMat, 100);
+    this.addExplosiveBarrel('c_barrel_1', obj.x - 10, obj.z + 11);
+    this.addExplosiveBarrel('c_barrel_2', obj.x + 12, obj.z - 9);
   }
 
   /** Objective A: Radar Outpost */
@@ -1115,8 +1116,8 @@ export class WorldBuilder {
     const obj = OBJECTIVES[3];
     const baseY = this.terrain.getGroundHeightOnly(obj.x, obj.z);
 
-    const runway = MeshBuilder.CreateGround('airfield_runway', { width: 18, height: 84 }, this.scene);
-    runway.position.set(obj.x + 10, baseY + 0.08, obj.z - 4);
+    const runway = MeshBuilder.CreateGround('airfield_runway', { width: 20, height: 112 }, this.scene);
+    runway.position.set(obj.x + 12, baseY + 0.08, obj.z - 4);
     runway.rotation.y = 0.28;
     const rwTex = new DynamicTexture('runway_tex', { width: 256, height: 512 }, this.scene, false);
     const ctx = rwTex.getContext();
@@ -1286,6 +1287,55 @@ export class WorldBuilder {
       this.buildWarTornCompound(`hq_cmd_${hq.team}`, hq.x - s * 20, hq.z - s * 18, 10.5, 5.4, 7.6, hq.team === 'US' ? 0.6 : -2.4, false);
       this.addDestructibleWall(`hq_gate_${hq.team}`, hq.x + s * 22, hq.z - s * 10, 7.5, 1.55, 0.9, 0.78, this.sandbagMat, 120);
     }
+  }
+
+  /** Concrete Naval Base Harbor Piers with Mooring Bollards & Pilings for US & RU Naval Fleets (2 merged draw calls!) */
+  private buildNavalPiers(): void {
+    const concParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+    const roots: TransformNode[] = [];
+
+    for (const team of ['US', 'RU'] as const) {
+      const berth = NAVAL_BERTHS[team].pier;
+      const root = new TransformNode(`naval_pier_${team}`, this.scene);
+      root.position.set(berth.x, 0, berth.z);
+      root.rotation.y = berth.rotY;
+      roots.push(root);
+
+      // Sturdy concrete pier deck extending from beach out into deep water (top surface at +1.45m above waterline)
+      const deck = MeshBuilder.CreateBox(`pier_deck_${team}`, { width: 32, height: 1.4, depth: 8.4 }, this.scene);
+      deck.position.set(0, 0.75, 0);
+      deck.parent = root;
+      deck.material = this.concreteMat;
+      concParts.push(deck);
+
+      // Deep submerged concrete pier pilings anchored down into seabed
+      for (const px of [-12, -4, 4, 12]) {
+        for (const pz of [-3.2, 3.2]) {
+          const piling = MeshBuilder.CreateCylinder(`pier_pile_${team}_${px}_${pz}`, { diameter: 0.9, height: 14, tessellation: 8 }, this.scene);
+          piling.position.set(px, -6.5, pz);
+          piling.parent = root;
+          piling.material = this.concreteMat;
+          concParts.push(piling);
+        }
+        // Steel mooring bollards along pier edge
+        for (const pz of [-3.7, 3.7]) {
+          const bollard = MeshBuilder.CreateCylinder(`pier_bol_${team}_${px}_${pz}`, { diameter: 0.36, height: 0.62, tessellation: 8 }, this.scene);
+          bollard.position.set(px, 1.72, pz);
+          bollard.parent = root;
+          bollard.material = this.darkMetalMat;
+          steelParts.push(bollard);
+        }
+      }
+
+      // Single OBB collider for pier structure (prevents ships from clipping through the concrete pier!)
+      this.destruction.addStaticCollider(`naval_pier_col_${team}`, berth.x, -0.5, berth.z, 32.0, 4.2, 8.6, berth.rotY);
+    }
+
+    for (const r of roots) r.computeWorldMatrix(true);
+    this.mergeStaticGroup(concParts, 'naval_piers_concrete_merged', true, true, 0.35);
+    this.mergeStaticGroup(steelParts, 'naval_piers_steel_merged', false, false);
+    for (const r of roots) r.dispose();
   }
 
   /**
@@ -2054,39 +2104,52 @@ export class WorldBuilder {
       return seed / 4294967296;
     };
 
-    // Shared coordinates for the 4 battlefield warzone smoke plumes (strictly open ground, tree-free & clear of Tower E base!)
+    // Shared dry-island coordinates for the 4 battlefield warzone smoke plumes (on A, B, C, E flanks!)
     const plumeSpots = [
-      { x: -54, z: 18, rotY: 0.48 },   // Near Ruined Plaza B flank
-      { x: 42, z: -26, rotY: -0.75 },  // Near Airfield D perimeter
-      { x: 74, z: 16, rotY: 1.15 },    // East ridge clear of Comm Tower E base silhouette!
-      { x: -28, z: -68, rotY: 2.25 },  // Between Radar A & Bridge C
+      { x: OBJECTIVES[0].x + 28, z: OBJECTIVES[0].z - 22, rotY: 0.48 }, // Radar Atoll A flank
+      { x: OBJECTIVES[1].x + 32, z: OBJECTIVES[1].z - 24, rotY: -0.75 }, // Harbor Plaza B flank
+      { x: OBJECTIVES[2].x - 26, z: OBJECTIVES[2].z - 22, rotY: 1.15 }, // Citadel Crossing C flank
+      { x: OBJECTIVES[4].x - 30, z: OBJECTIVES[4].z + 18, rotY: 2.25 }, // Tower Ridge E flank
     ];
 
     const isInsideAirfieldApron = (x: number, z: number): boolean => {
-      const dx = x - (OBJECTIVES[3].x + 2);
+      const dx = x - (OBJECTIVES[3].x + 4);
       const dz = z - (OBJECTIVES[3].z - 4);
       const c = Math.cos(0.28);
       const s = Math.sin(0.28);
       const lx = dx * c - dz * s;
       const lz = dx * s + dz * c;
-      return Math.abs(lx) < 32 && Math.abs(lz) < 48;
+      return Math.abs(lx) < 35 && Math.abs(lz) < 62;
+    };
+
+    const isNearBridge = (x: number, z: number, pad = 14): boolean => {
+      for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
+        const b = ARCHIPELAGO_BRIDGES[bi];
+        const dx = x - b.cx;
+        const dz = z - b.cz;
+        const lx = dx * b.cos - dz * b.sin;
+        const lz = dx * b.sin + dz * b.cos;
+        if (Math.abs(lx) < b.halfSpan + pad && Math.abs(lz) < b.deckWidth * 0.5 + pad) return true;
+      }
+      return false;
     };
 
     const isClearForProp = (x: number, z: number, minObjDist: number, checkRad = 1.5): boolean => {
-      if (Math.abs(x) > MAP_HALF - 18 || Math.abs(z) > MAP_HALF - 18) return false;
+      if (Math.abs(x) > MAP_HALF - 22 || Math.abs(z) > MAP_HALF - 22) return false;
       if (this.terrain.getRoadMask(x, z) > 0.14) return false;
-      if (Math.abs(x - this.terrain.getRiverCenterX(z)) < 16.5) return false;
+      if (isNearBridge(x, z, 11)) return false;
       if (isInsideAirfieldApron(x, z)) return false;
       for (const p of plumeSpots) {
-        if (Math.hypot(x - p.x, z - p.z) < 25.0) return false;
+        if (Math.hypot(x - p.x, z - p.z) < 22.0) return false;
       }
       for (const obj of OBJECTIVES) {
         if (Math.hypot(x - obj.x, z - obj.z) < minObjDist) return false;
       }
       for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) {
-        if (Math.hypot(x - hq.x, z - hq.z) < 38) return false;
+        if (Math.hypot(x - hq.x, z - hq.z) < 42) return false;
       }
       const gy = this.terrain.getGroundHeightOnly(x, z);
+      if (gy < 1.8) return false;
       if (!this.destruction.isCircleClear(x, gy, z, 5.0, checkRad, true)) return false;
       return true;
     };
@@ -2098,142 +2161,119 @@ export class WorldBuilder {
     const rockList: { pos: Vector3; rotY: number; scale: number }[] = [];
     const grassList: { pos: Vector3; rotY: number; scale: number }[] = [];
 
-    // 1. Multi-Species Caspian Border Woodland Groves: 195 Conifer Pines + 115 Golden-Autumn Birches clustered into organic copses!
-    const groveCenters = [
-      { x: -118, z: 48, r: 34, birchBias: 0.45 },
-      { x: -95, z: 120, r: 38, birchBias: 0.30 },
-      { x: -38, z: 96, r: 32, birchBias: 0.55 },
-      { x: 46, z: 118, r: 36, birchBias: 0.28 },
-      { x: 132, z: 62, r: 38, birchBias: 0.25 },
-      { x: 122, z: -28, r: 36, birchBias: 0.32 },
-      { x: 86, z: -102, r: 38, birchBias: 0.40 },
-      { x: -18, z: -128, r: 36, birchBias: 0.42 },
-      { x: -112, z: -32, r: 30, birchBias: 0.58 },
-      { x: -72, z: -118, r: 34, birchBias: 0.35 },
-      { x: 16, z: 54, r: 24, birchBias: 0.62 },
-      { x: 34, z: -66, r: 26, birchBias: 0.55 },
-      { x: -146, z: -10, r: 32, birchBias: 0.35 },
-      { x: 146, z: 10, r: 34, birchBias: 0.25 },
-    ];
-    for (let i = 0; i < 1250; i++) {
-      let x: number;
-      let z: number;
-      let groveBirchBias = 0.38;
-      if (rand() < 0.78) {
-        const g = groveCenters[Math.floor(rand() * groveCenters.length)];
-        const ang = rand() * Math.PI * 2;
-        const rad = Math.pow(rand(), 0.75) * g.r;
-        x = g.x + Math.cos(ang) * rad;
-        z = g.z + Math.sin(ang) * rad;
-        groveBirchBias = g.birchBias;
-      } else {
-        x = (rand() - 0.5) * (MAP_SIZE - 36);
-        z = (rand() - 0.5) * (MAP_SIZE - 36);
-      }
-      if (!isClearForProp(x, z, 23, 1.8)) continue;
-      // Preserve clean tactical sightline along the ridge approach toward Comm Tower E
-      if (x > 22 && x < 68 && z > 18 && z < 56) continue;
+    // Helper: pick a random point distributed across our 7 archipelago islands!
+    const sampleIslandPoint = (marginScale = 0.84): { x: number; z: number } => {
+      const isl = ISLAND_DEFS[Math.floor(rand() * ISLAND_DEFS.length)];
+      const ang = rand() * Math.PI * 2;
+      const rad = Math.sqrt(rand()) * marginScale;
+      const lx = Math.cos(ang) * isl.rx * rad;
+      const lz = Math.sin(ang) * isl.rz * rad;
+      const c = Math.cos(isl.rot);
+      const s = Math.sin(isl.rot);
+      return { x: isl.x + lx * c + lz * s, z: isl.z - lx * s + lz * c };
+    };
+
+    // 1. Multi-Species Coastal Island Woodland Groves: 240 Conifer Pines + 135 Golden-Autumn Birches across all 7 islands!
+    for (let i = 0; i < 2400; i++) {
+      const pt = sampleIslandPoint(0.84);
+      const x = pt.x;
+      const z = pt.z;
+      if (!isClearForProp(x, z, 24, 1.8)) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
-      if (y < 2.2 || y > 24.5) continue;
+      if (y < 2.6 || y > 24.5) continue;
       if (this.terrain.getNormalAt(x, z).y < 0.74) continue;
 
       const rotY = rand() * Math.PI * 2;
-      const sc = 0.78 + rand() * 0.62;
-      const dRiver = Math.abs(x - this.terrain.getRiverCenterX(z));
-      const preferBirch = (dRiver < 56 && rand() < groveBirchBias + 0.14) || (y < 11.5 && rand() < groveBirchBias);
-      if (preferBirch && birchList.length < 115) {
+      const sc = 0.80 + rand() * 0.65;
+      const preferBirch = y < 10.5 && rand() < 0.40;
+      if (preferBirch && birchList.length < 135) {
         const col = this.destruction.addCylinderCollider(`tree_birch_${birchList.length + 1}`, x, z, 0.38 * sc, y - 0.5, y + 7.5);
         birchList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc * 0.96, collider: col });
-      } else if (pineList.length < 195) {
+      } else if (pineList.length < 240) {
         const col = this.destruction.addCylinderCollider(`tree_pine_${pineList.length + 1}`, x, z, 0.44 * sc, y - 0.5, y + 8.5);
         pineList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc, collider: col });
       }
-      if (pineList.length >= 195 && birchList.length >= 115) break;
+      if (pineList.length >= 240 && birchList.length >= 135) break;
     }
 
-    // 2. Photoscanned Poly Haven Shrubs (`ph_shrub`) clustered around forest margins & boulders (clear of open roadsides!)
-    for (let i = 0; i < 360; i++) {
-      const x = (rand() - 0.5) * (MAP_SIZE - 42);
-      const z = (rand() - 0.5) * (MAP_SIZE - 42);
-      if (!isClearForProp(x, z, 18, 1.0)) continue;
-      if (this.terrain.getRoadMask(x, z) > 0.04) continue;
-      const y = this.terrain.getGroundHeightOnly(x, z);
-      if (y < 1.8 || y > 18.0) continue;
-      if (this.terrain.getNormalAt(x, z).y < 0.80) continue;
-      shrubList.push({ pos: new Vector3(x, y - 0.14, z), rotY: rand() * Math.PI * 2, scale: 0.65 + rand() * 0.45 });
-      if (shrubList.length >= 96) break;
+    // 2. Photoscanned Poly Haven Shrubs (`ph_shrub`) clustered on dry island slopes
+    for (let i = 0; i < 640; i++) {
+      const pt = sampleIslandPoint(0.85);
+      if (!isClearForProp(pt.x, pt.z, 19, 1.0)) continue;
+      if (this.terrain.getRoadMask(pt.x, pt.z) > 0.04) continue;
+      const y = this.terrain.getGroundHeightOnly(pt.x, pt.z);
+      if (y < 2.2 || y > 18.0) continue;
+      if (this.terrain.getNormalAt(pt.x, pt.z).y < 0.80) continue;
+      shrubList.push({ pos: new Vector3(pt.x, y - 0.14, pt.z), rotY: rand() * Math.PI * 2, scale: 0.68 + rand() * 0.48 });
+      if (shrubList.length >= 120) break;
     }
 
-    // 3. Photoscanned Poly Haven Boulders (`ph_boulder`) & Rocks (`ph_rock`) — strictly on dry gentle slopes, clear of roads/HQs/trees!
-    for (let i = 0; i < 520; i++) {
-      const x = (rand() - 0.5) * (MAP_SIZE - 56);
-      const z = (rand() - 0.5) * (MAP_SIZE - 56);
+    // 3. Photoscanned Poly Haven Coastal Boulders (`ph_boulder`) & Rocks (`ph_rock`) along island beaches & rocky headlands!
+    for (let i = 0; i < 900; i++) {
+      const pt = sampleIslandPoint(0.92);
+      const x = pt.x;
+      const z = pt.z;
       if (this.terrain.getRoadMask(x, z) > 0.10) continue;
+      if (isNearBridge(x, z, 12)) continue;
       if (isInsideAirfieldApron(x, z)) continue;
-      const dRiver = Math.abs(x - this.terrain.getRiverCenterX(z));
-      if (dRiver < 16.5) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
-      if (y < 1.4 || y > 19.0) continue;
-      if (this.terrain.getNormalAt(x, z).y < 0.84) continue;
-      if (dRiver < 26 || y > 7.0 || rand() < 0.24) {
+      if (y < 0.6 || y > 19.0) continue;
+      if (this.terrain.getNormalAt(x, z).y < 0.82) continue;
+      if (y < 3.6 || y > 8.0 || rand() < 0.28) {
         let tooClose = false;
         for (const obj of OBJECTIVES) if (Math.hypot(x - obj.x, z - obj.z) < 22) tooClose = true;
-        for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) if (Math.hypot(x - hq.x, z - hq.z) < 40) tooClose = true;
+        for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) if (Math.hypot(x - hq.x, z - hq.z) < 42) tooClose = true;
         if (!tooClose && !this.destruction.isCircleClear(x, y, z, 2.5, 2.2, true)) tooClose = true;
         if (!tooClose) {
-          for (const tr of birchList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.5) { tooClose = true; break; }
+          for (const tr of birchList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.0) { tooClose = true; break; }
         }
         if (!tooClose) {
-          for (const tr of pineList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.5) { tooClose = true; break; }
+          for (const tr of pineList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.0) { tooClose = true; break; }
         }
         if (!tooClose) {
-          const sc = 0.75 + rand() * 1.10;
+          const sc = 0.78 + rand() * 1.15;
           const item = { pos: new Vector3(x, y - 0.55 * sc, z), rotY: rand() * Math.PI * 2, scale: sc };
-          if (boulderList.length < 48 && rand() < 0.55) {
+          if (boulderList.length < 64 && rand() < 0.55) {
             boulderList.push(item);
             this.destruction.addCylinderCollider(`boulder_${boulderList.length}`, x, z, 0.85 * sc, y - 0.5, y + 1.85 * sc);
-          } else if (rockList.length < 44) {
+          } else if (rockList.length < 56) {
             rockList.push(item);
             this.destruction.addCylinderCollider(`rock_${rockList.length}`, x, z, 0.62 * sc, y - 0.5, y + 1.45 * sc);
           }
         }
       }
-      if (boulderList.length >= 48 && rockList.length >= 44) break;
+      if (boulderList.length >= 64 && rockList.length >= 56) break;
     }
 
-    // 4. Dense Fine-Bladed Windswept Wild Meadow Grass & Riverbank Reeds clustered in organic meadow swaths (5,800 tufts, 1 draw call!)
-    for (let i = 0; i < 22000; i++) {
-      const isCentral = i < 13000;
-      const x = isCentral ? (rand() - 0.5) * 230 : (rand() - 0.5) * (MAP_SIZE - 46);
-      const z = isCentral ? (rand() - 0.5) * 230 : (rand() - 0.5) * (MAP_SIZE - 46);
+    // 4. Dense Fine-Bladed Windswept Coastal Meadow Grass clustered across all 7 islands (6,400 tufts, 1 draw call!)
+    for (let i = 0; i < 26000; i++) {
+      const pt = sampleIslandPoint(0.86);
+      const x = pt.x;
+      const z = pt.z;
       const swath = Math.sin(x * 0.045) * Math.cos(z * 0.041) + Math.sin((x + z) * 0.028) * 0.5;
-      if (swath < -0.25 && rand() < 0.72) continue;
-      const roadM = this.terrain.getRoadMask(x, z);
-      if (roadM > 0.17) continue;
+      if (swath < -0.25 && rand() < 0.70) continue;
+      if (this.terrain.getRoadMask(x, z) > 0.17) continue;
       if (isInsideAirfieldApron(x, z)) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
-      if (y < 0.42 || y > 16.5) continue;
-      const dRiver = Math.abs(x - this.terrain.getRiverCenterX(z));
-      if (dRiver < 11.8) continue;
-      const isReed = dRiver < 20.5;
+      if (y < 2.2 || y > 17.5) continue;
+      const isCoastal = y < 4.0;
       grassList.push({
         pos: new Vector3(x, y - 0.08, z),
         rotY: rand() * Math.PI * 2,
-        scale: isReed ? 1.18 + rand() * 0.72 : 0.90 + rand() * 0.88,
+        scale: isCoastal ? 1.14 + rand() * 0.72 : 0.90 + rand() * 0.88,
       });
-      if (grassList.length >= 5800) break;
+      if (grassList.length >= 6400) break;
     }
 
-    // 5. Destructible Poly Haven Concrete Jersey Barriers & Wooden Military Supply Crates fortifying Objectives A, B, D, E & Bridgeheads!
-    // STRICTLY grounded on dry terrain, off paved roads, clear of Bridge C / river / runway / hangar / Comm Tower legs!
+    // 5. Destructible Poly Haven Concrete Jersey Barriers & Wooden Military Supply Crates fortifying Objectives A–E!
     const barrierList: { pos: Vector3; rotY: number; scale: number; collider: ColliderBox; centerPos: Vector3 }[] = [];
     const crateList: { pos: Vector3; rotY: number; scale: number; collider: ColliderBox; centerPos: Vector3 }[] = [];
 
     const tryAddBarrier = (bx: number, bz: number, rotY: number) => {
       if (this.terrain.getRoadMask(bx, bz) > 0.14) return;
-      if (Math.abs(bx - this.terrain.getRiverCenterX(bz)) < 15.5) return;
+      if (isNearBridge(bx, bz, 8)) return;
       const by = this.terrain.getGroundHeightOnly(bx, bz);
-      if (by < 1.6) return;
+      if (by < 2.4) return;
       if (this.terrain.getNormalAt(bx, bz).y < 0.80) return;
       if (!this.destruction.isCircleClear(bx, by, bz, 1.8, 1.85, true)) return;
       const col = this.destruction.addStaticCollider(`barrier_col_${barrierList.length + 1}`, bx, by + 0.56, bz, 2.45, 1.15, 0.72, rotY);
@@ -2242,9 +2282,9 @@ export class WorldBuilder {
 
     const tryAddCrate = (cx: number, cz: number, rotY: number) => {
       if (this.terrain.getRoadMask(cx, cz) > 0.14) return;
-      if (Math.abs(cx - this.terrain.getRiverCenterX(cz)) < 15.5) return;
+      if (isNearBridge(cx, cz, 8)) return;
       const cy = this.terrain.getGroundHeightOnly(cx, cz);
-      if (cy < 1.6) return;
+      if (cy < 2.4) return;
       if (this.terrain.getNormalAt(cx, cz).y < 0.80) return;
       if (!this.destruction.isCircleClear(cx, cy, cz, 1.6, 1.35, true)) return;
       const col = this.destruction.addStaticCollider(`crate_col_${crateList.length + 1}`, cx, cy + 0.54, cz, 1.16, 1.05, 0.98, rotY);
@@ -2252,11 +2292,9 @@ export class WorldBuilder {
     };
 
     for (const obj of OBJECTIVES) {
-      // NEVER drop radial barriers/crates over Bridge C or the Caspian River!
-      if (obj.id === 'C') continue;
       for (let k = 0; k < 6; k++) {
         const ang = (k / 6) * Math.PI * 2 + 0.35;
-        const r = obj.id === 'E' ? 14.5 + (k % 2) * 4.0 : 11.5 + (k % 2) * 4.5;
+        const r = obj.id === 'E' ? 14.5 + (k % 2) * 4.0 : 12.5 + (k % 2) * 4.5;
         const bx = obj.x + Math.cos(ang) * r;
         const bz = obj.z + Math.sin(ang) * r;
         if (obj.id === 'D' && isInsideAirfieldApron(bx, bz)) continue;
@@ -2264,23 +2302,12 @@ export class WorldBuilder {
       }
       for (let k = 0; k < 3; k++) {
         const ang = (k / 3) * Math.PI * 2 + 1.1;
-        const r = obj.id === 'E' ? 12.8 : 8.4;
+        const r = obj.id === 'E' ? 12.8 : 9.2;
         const cx = obj.x + Math.cos(ang) * r;
         const cz = obj.z + Math.sin(ang) * r;
         if (obj.id === 'D' && isInsideAirfieldApron(cx, cz)) continue;
         tryAddCrate(cx, cz, ang);
       }
-    }
-
-    // Neatly fortified dry-ground defensive positions flanking West & East approaches to Armored Bridge C
-    const bridgeDefenses: [number, number, number][] = [
-      [-34, 12, 0.35],
-      [-33, -7, -0.32],
-      [42, -2, -0.25],
-      [40, -21, 0.42],
-    ];
-    for (const [bx, bz, rot] of bridgeDefenses) {
-      tryAddBarrier(bx, bz, rot);
     }
 
     this.buildThinInstancedPineForest(pineList);
@@ -2341,21 +2368,21 @@ export class WorldBuilder {
 
   /**
    * Rising dramatic oil-fire warzone smoke pillars grounded by sculpted charred IFV/BTR wrecks
-   * and blast-scorched craters directly beneath every plume (ZERO smoke rising from empty grass or plain boxes!).
+   * and blast-scorched craters directly beneath every plume on dry island terrain!
    */
   private spawnAmbientWarzonePlumes(): void {
     const spots = [
-      { x: -54, z: 18, rotY: 0.48 },   // Near Ruined Plaza B flank
-      { x: 42, z: -26, rotY: -0.75 },  // Near Airfield D perimeter
-      { x: 74, z: 16, rotY: 1.15 },    // East ridge clear of Comm Tower E base silhouette!
-      { x: -28, z: -68, rotY: 2.25 },  // Between Radar A & Bridge C
+      { x: OBJECTIVES[0].x + 28, z: OBJECTIVES[0].z - 22, rotY: 0.48 },
+      { x: OBJECTIVES[1].x + 32, z: OBJECTIVES[1].z - 24, rotY: -0.75 },
+      { x: OBJECTIVES[2].x - 26, z: OBJECTIVES[2].z - 22, rotY: 1.15 },
+      { x: OBJECTIVES[4].x - 30, z: OBJECTIVES[4].z + 18, rotY: 2.25 },
     ];
 
     const charredMat = new PBRMaterial('bf_charred_wreck_pbr', this.scene);
     charredMat.albedoTexture = this.assets.textures.steelDiff;
     charredMat.bumpTexture = this.assets.textures.armorNor;
     charredMat.bumpTexture.level = 0.9;
-    charredMat.albedoColor = new Color3(0.055, 0.052, 0.048); // Deep soot-charred blackened steel
+    charredMat.albedoColor = new Color3(0.055, 0.052, 0.048);
     charredMat.metallic = 0.36;
     charredMat.roughness = 0.88;
     charredMat.emissiveColor = new Color3(0.012, 0.003, 0.0);
@@ -2387,9 +2414,8 @@ export class WorldBuilder {
       const gy = this.terrain.getGroundHeightOnly(sp.x, sp.z);
       const root = new TransformNode(`wreck_root_${i}`, this.scene);
       root.position.set(sp.x, gy - 0.10, sp.z);
-      root.rotation.set(0.06, sp.rotY, -0.09); // Listed sideways as if blown off its suspension!
+      root.rotation.set(0.06, sp.rotY, -0.09);
 
-      // Sculpted charred BTR/IFV armored hull: lower boat-hull + sloped upper glacis + side armor sponsons + blown open hatch & gun barrel!
       const lowerHull = MeshBuilder.CreateBox(`wreck_lhull_${i}`, { width: 2.55, height: 0.82, depth: 5.6 }, this.scene);
       lowerHull.position.set(0, 0.56, 0);
       lowerHull.parent = root;
@@ -2402,7 +2428,6 @@ export class WorldBuilder {
       upperDeck.material = charredMat;
       wreckParts.push(upperDeck);
 
-      // Sloped armored glacis nose plate
       const glacis = MeshBuilder.CreateBox(`wreck_glacis_${i}`, { width: 2.25, height: 0.24, depth: 1.65 }, this.scene);
       glacis.position.set(0, 1.12, 2.15);
       glacis.rotation.x = 0.44;
@@ -2410,7 +2435,6 @@ export class WorldBuilder {
       glacis.material = charredMat;
       wreckParts.push(glacis);
 
-      // Canted blown-open rear troop ramp + jagged roof hatch
       const rearRamp = MeshBuilder.CreateBox(`wreck_ramp_${i}`, { width: 1.9, height: 0.16, depth: 1.45 }, this.scene);
       rearRamp.position.set(0, 0.62, -2.95);
       rearRamp.rotation.x = -0.58;
@@ -2425,7 +2449,6 @@ export class WorldBuilder {
       blownHatch.material = charredMat;
       wreckParts.push(blownHatch);
 
-      // Blown-off sloped IFV turret + 30mm autocannon lying beside the charred hull!
       const blownTurret = MeshBuilder.CreateCylinder(`wreck_tur_${i}`, { diameterTop: 1.25, diameterBottom: 1.80, height: 0.64, tessellation: 8 }, this.scene);
       blownTurret.position.set(1.75, 0.34, -1.6);
       blownTurret.rotation.set(0.32, 0.65, 0.45);
@@ -2440,7 +2463,6 @@ export class WorldBuilder {
       autocannon.material = charredMat;
       wreckParts.push(autocannon);
 
-      // 8x8 armored BTR roadwheels
       for (const sx of [-1.36, 1.36]) {
         for (const sz of [-2.0, -0.68, 0.68, 2.0]) {
           const wheel = MeshBuilder.CreateCylinder(`wreck_wh_${i}_${sx}_${sz}`, { diameter: 0.96, height: 0.44, tessellation: 10 }, this.scene);
@@ -2458,17 +2480,14 @@ export class WorldBuilder {
       }
       root.dispose();
 
-      // Solid OBB collider hugging the charred IFV hull
       this.destruction.addStaticCollider(`warzone_wreck_col_${i}`, sp.x, gy + 0.88, sp.z, 2.65, 1.85, 5.6, sp.rotY);
 
-      // Ground blast scorch decal
       const scorch = MeshBuilder.CreateDisc(`wreck_scorch_${i}`, { radius: 6.2, tessellation: 16 }, this.scene);
       scorch.rotation.x = Math.PI * 0.5;
       scorch.position.set(sp.x, gy + 0.08, sp.z);
       scorch.material = scorchMat;
       scorchParts.push(scorch);
 
-      // Rising wind-sheared oil smoke plume emitting directly from the burning engine bay!
       this.vfx.spawnPersistentSmokePlume(new Vector3(sp.x, gy + 1.15, sp.z), 1.45);
     }
 
@@ -2476,7 +2495,7 @@ export class WorldBuilder {
     this.mergeStaticGroup(scorchParts, 'warzone_scorches_merged', false, false);
   }
 
-  /** Periodic F-16D Fighting Falcon supersonic air-superiority flybys + glowing afterburner! */
+  /** Periodic F-16D/F-15E supersonic air-superiority flybys sweeping across the 880m Iron Archipelago! */
   private setupAmbientF15(): void {
     const inst = this.assets.instantiate('jet_f15', 'flyby_f15', false);
     if (!inst) return;
@@ -2492,25 +2511,25 @@ export class WorldBuilder {
     abMat.emissiveColor = new Color3(1.0, 0.56, 0.14);
     abMat.diffuseColor = Color3.Black();
     abMat.disableLighting = true;
+    abMat.backFaceCulling = false;
     abMat.alpha = 0.85;
     const cone = MeshBuilder.CreateCylinder(
       'f16_afterburner',
-      { diameterTop: 0.78, diameterBottom: 0.06, height: 3.6, tessellation: 10 },
+      { diameterTop: 0.84, diameterBottom: 0.06, height: 3.6, tessellation: 10 },
       this.scene
     );
     cone.rotation.x = Math.PI * 0.5;
-    cone.position.set(0, -0.08, -8.5);
+    cone.position.set(0, -0.16, -9.2);
     cone.material = abMat;
     cone.parent = inst.root;
 
-    // Begin an immediate dramatic F-16D flyby over Bridge C right at Main Menu start!
     inst.root.setEnabled(true);
     this.ambientF15 = {
       root: inst.root,
       active: true,
-      progress: 0.36,
-      startPos: new Vector3(-240, 46, -110),
-      endPos: new Vector3(240, 46, 110),
+      progress: 0.38,
+      startPos: new Vector3(-480, 56, -210),
+      endPos: new Vector3(480, 56, 210),
       cooldown: 16,
       isAirstrike: false,
       bombsDropped: false,
@@ -2524,8 +2543,8 @@ export class WorldBuilder {
     this.ambientF15.isAirstrike = true;
     this.ambientF15.bombsDropped = false;
     this.ambientF15.strikeTarget = target.clone();
-    this.ambientF15.startPos = new Vector3(target.x - 260, 56, target.z - 160);
-    this.ambientF15.endPos = new Vector3(target.x + 260, 56, target.z + 160);
+    this.ambientF15.startPos = new Vector3(target.x - 420, 62, target.z - 260);
+    this.ambientF15.endPos = new Vector3(target.x + 420, 62, target.z + 260);
     this.ambientF15.root.setEnabled(true);
     return true;
   }
@@ -2548,14 +2567,14 @@ export class WorldBuilder {
         jet.progress = 0;
         jet.isAirstrike = false;
         jet.bombsDropped = false;
-        const zOff = (Math.random() - 0.5) * 140;
-        jet.startPos.set(-280, 64 + Math.random() * 20, zOff - 90);
-        jet.endPos.set(280, 64 + Math.random() * 20, zOff + 90);
+        const zOff = (Math.random() - 0.5) * 260;
+        jet.startPos.set(-490, 72 + Math.random() * 24, zOff - 140);
+        jet.endPos.set(490, 72 + Math.random() * 24, zOff + 140);
         jet.root.setEnabled(true);
         onJetFlybySound();
       }
     } else {
-      jet.progress += dt * 0.24;
+      jet.progress += dt * 0.16;
       Vector3.LerpToRef(jet.startPos, jet.endPos, jet.progress, this.tmpJetPos);
       jet.root.position.copyFrom(this.tmpJetPos);
       jet.endPos.subtractToRef(jet.startPos, this.tmpJetDir);

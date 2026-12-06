@@ -45,6 +45,7 @@ export interface CylinderCollider {
   maxY: number;
   active: boolean;
   treeIndex?: number;
+  destructibleId?: string;
 }
 
 export interface CircleResolveResult {
@@ -235,6 +236,9 @@ export class DestructionSystem {
     if (item.collider) {
       item.collider.destructibleId = item.id;
       item.collider.destructibleKind = item.kind;
+    }
+    if (item.cylinder) {
+      item.cylinder.destructibleId = item.id;
     }
     this.items.push(item);
   }
@@ -823,10 +827,12 @@ export class DestructionSystem {
    * Exact swept 3D line segment intersection against all active OBB AND cylinder colliders (zero-GC!).
    * Returns closest hit fraction `t` in [0, 1], or -1 if clear.
    */
-  public raycastColliders(a: Vector3, b: Vector3, includeCylinders = true): number {
+  public raycastColliders(a: Vector3, b: Vector3, includeCylinders = true, skipDestructibles = false): number {
     let bestT = 2.0;
     for (let i = 0; i < this.colliders.length; i++) {
-      const t = this.raycastSingleCollider(a, b, this.colliders[i]);
+      const col = this.colliders[i];
+      if (skipDestructibles && col.destructibleId) continue;
+      const t = this.raycastSingleCollider(a, b, col);
       if (t >= 0 && t < bestT) bestT = t;
     }
     if (includeCylinders) {
@@ -843,6 +849,7 @@ export class DestructionSystem {
       for (let i = 0; i < this.cylinders.length; i++) {
         const cyl = this.cylinders[i];
         if (!cyl.active) continue;
+        if (skipDestructibles && cyl.destructibleId) continue;
         if (segMaxY < cyl.minY || segMinY > cyl.maxY) continue;
         if (
           segMaxX < cyl.cx - cyl.radius ||

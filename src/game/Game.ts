@@ -18,13 +18,14 @@ import { AISystem } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  ARCHIPELAGO_BRIDGES,
   ClassId,
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
-  OBJECTIVES,
   VehicleType,
   WEAPONS,
+  isNavalVehicle,
 } from './Config';
 import { ConquestMode } from './ConquestMode';
 import { DestructionSystem } from './DestructionSystem';
@@ -40,7 +41,7 @@ import { WorldBuilder } from './WorldBuilder';
 /**
  * BATTLEFIELD: IRON HORIZON — Master Babylon.js Combined-Arms Engine
  * Optimized for hyperrealistic 60–240 FPS rendering on Apple Silicon MacBooks and desktop GPUs.
- * Purely skill-based, instant-deploy Conquest Large with zero persistent storage or accounts.
+ * Purely skill-based, instant-deploy Conquest Large across the 880m Iron Archipelago (Land, Sea & Air).
  */
 export class BattlefieldGame {
   public engine: Engine;
@@ -80,6 +81,7 @@ export class BattlefieldGame {
   private scoreboardOpen = false;
   private smoothedFps = 60;
   private lastThermalState = false;
+  private lastUnderwaterState = false;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.engine = new Engine(canvas, true, {
@@ -103,17 +105,17 @@ export class BattlefieldGame {
     this.instrumentation.captureInterFrameTime = false;
     this.instrumentation.captureActiveMeshesEvaluationTime = false;
     this.instrumentation.captureRenderTargetsRenderTime = false;
-    this.scene.clearColor = new Color4(0.68, 0.73, 0.77, 1);
+    this.scene.clearColor = new Color4(0.68, 0.74, 0.79, 1);
     this.scene.collisionsEnabled = false;
     this.scene.fogMode = Scene.FOGMODE_EXP2;
-    this.scene.fogColor = new Color3(0.68, 0.73, 0.77);
-    this.scene.fogDensity = 0.00215;
+    this.scene.fogColor = new Color3(0.68, 0.74, 0.79);
+    this.scene.fogDensity = 0.00105;
 
-    this.camera = new FreeCamera('main_cam', new Vector3(-60, 38, -80), this.scene);
+    this.camera = new FreeCamera('main_cam', new Vector3(-160, 78, -200), this.scene);
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 1800;
+    this.camera.maxZ = 2400;
     this.camera.fov = (this.settings.fov * Math.PI) / 180;
-    this.camera.setTarget(new Vector3(4, 5, -4));
+    this.camera.setTarget(new Vector3(4, 6, -6));
 
     this.audio = new AudioManager();
 
@@ -134,6 +136,7 @@ export class BattlefieldGame {
         this.player.forceLeaveVehicle();
         this.player.clearInputs();
         this.syncThermalPostFX(false);
+        this.syncUnderwaterPostFX(false);
         this.player.alive = false;
         this.player.stats.alive = false;
         this.viewModel.setVisible(false);
@@ -143,6 +146,7 @@ export class BattlefieldGame {
         this.player.forceLeaveVehicle();
         this.player.clearInputs();
         this.syncThermalPostFX(false);
+        this.syncUnderwaterPostFX(false);
         this.player.alive = false;
         this.player.stats.alive = false;
         this.viewModel.setVisible(false);
@@ -189,7 +193,7 @@ export class BattlefieldGame {
     this.assets = new AssetManager(this.scene);
     await this.assets.loadAll((pct, label) => this.hud.setLoadingProgress(pct, label));
 
-    this.hud.setLoadingProgress(96, 'BUILDING CASPIAN VALLEY & COMBINED-ARMS FLEET...');
+    this.hud.setLoadingProgress(96, 'BUILDING IRON ARCHIPELAGO & COMBINED-ARMS FLEET...');
 
     this.terrain = new TerrainSystem(this.scene, this.assets);
     this.vfx = new VFXSystem(this.scene);
@@ -286,8 +290,8 @@ export class BattlefieldGame {
     this.applyGraphicsQuality();
 
     // Preload ALL 6 first-person weapons + optics and force synchronous WebGL shader compilation
-    // AFTER one hidden pipeline warm-up frame so CSM & ACES defines match 100% and tanks/rifles NEVER miss Frame 1!
-    this.hud.setLoadingProgress(98, 'PRECOMPILING PBR WEAPON & ARMOR SHADERS...');
+    // including ALL instanced RPG-7 / M67 / Torpedo projectile pool meshes so Frame 1 NEVER misses!
+    this.hud.setLoadingProgress(98, 'PRECOMPILING PBR WEAPON, NAVAL & ARMOR SHADERS...');
     await this.viewModel.preloadAll();
     this.viewModel.setVisible(true);
     this.viewModel.equip(WEAPONS.m416);
@@ -297,7 +301,7 @@ export class BattlefieldGame {
         if (m.isEnabled()) m.alwaysSelectAsActiveMesh = true;
       }
     }
-    await this.assets.precompileMeshes(this.scene.meshes);
+    await this.assets.precompileMeshes([...this.scene.meshes, ...this.ballistics.getPoolMeshes()]);
     this.scene.render();
     this.viewModel.setVisible(false);
     for (const v of this.vehicles.vehicles) {
@@ -315,7 +319,6 @@ export class BattlefieldGame {
   }
 
   private setupLightingAndIBL(): void {
-    // Real Poly Haven 1K Outdoor Warzone HDRI for physically accurate metallic & glass reflections!
     try {
       const hdrTex = new HDRCubeTexture('./textures/env_sky.hdr', this.scene, 64, false, true, false, true);
       this.scene.environmentTexture = hdrTex;
@@ -324,14 +327,12 @@ export class BattlefieldGame {
       console.warn('[Game] HDRI fallback active:', e);
     }
 
-    // Iconic BF3/BF4 Caspian Border Golden-Hour NE quartering-front backlighting (synced 1:1 with TerrainSystem.sunDirection!)
     this.sunLight = new DirectionalLight('sun_light', new Vector3(-0.56, -0.23, -0.79).normalize(), this.scene);
     this.sunLight.position = new Vector3(145, 72, 205);
     this.sunLight.diffuse = new Color3(1.0, 0.84, 0.62);
     this.sunLight.specular = new Color3(1.0, 0.88, 0.68);
     this.sunLight.intensity = 4.10;
 
-    // Cool sky + warm earth hemisphere fill for rich golden-hour shadow/highlight contrast without black crush!
     this.hemiLight = new HemisphericLight('hemi_fill', new Vector3(0, 1, 0), this.scene);
     this.hemiLight.diffuse = new Color3(0.48, 0.66, 0.92);
     this.hemiLight.groundColor = new Color3(0.32, 0.28, 0.21);
@@ -339,12 +340,11 @@ export class BattlefieldGame {
   }
 
   private setupCascadedShadowsAndPostFX(): void {
-    // 2048px 2-Cascade Shadow Maps — crisp shadows with natural sky-bounce fill (no pitch-black shadow crush!)
     this.csm = new CascadedShadowGenerator(2048, this.sunLight);
     this.csm.numCascades = 2;
     this.csm.stabilizeCascades = true;
     this.csm.lambda = 0.76;
-    this.csm.shadowMaxZ = 165;
+    this.csm.shadowMaxZ = 185;
     this.csm.cascadeBlendPercentage = 0.14;
     this.csm.bias = 0.0007;
     this.csm.normalBias = 0.018;
@@ -355,12 +355,10 @@ export class BattlefieldGame {
       this.csm.addShadowCaster(m, false);
     }
 
-    // Cinematic Battlefield ACES Filmic Rendering Pipeline
     const pipe = new DefaultRenderingPipeline('bf_cinematic_pipe', true, this.scene, [this.camera]);
     pipe.fxaaEnabled = true;
     pipe.samples = 2;
 
-    // ACES Filmic Tone Mapping + BF3/BF4 cool-cobalt shadow / warm-amber highlight grade!
     pipe.imageProcessingEnabled = true;
     pipe.imageProcessing.toneMappingEnabled = true;
     pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
@@ -376,14 +374,12 @@ export class BattlefieldGame {
     pipe.imageProcessing.colorCurvesEnabled = true;
     pipe.imageProcessing.colorCurves = curves;
 
-    // HDR Bloom on explosions, muzzle flashes, tracers & golden sun glints
     pipe.bloomEnabled = true;
     pipe.bloomThreshold = 0.88;
     pipe.bloomWeight = 0.30;
     pipe.bloomKernel = 48;
     pipe.bloomScale = 0.5;
 
-    // Crisp sharpening for PBR bark, cliff strata, asphalt & gunmetal
     pipe.sharpenEnabled = true;
     pipe.sharpen.edgeAmount = 0.22;
     pipe.sharpen.colorAmount = 1.0;
@@ -391,10 +387,58 @@ export class BattlefieldGame {
     this.pipeline = pipe;
   }
 
+  private applyDaylightAtmosphere(): void {
+    this.sunLight.intensity = 4.10;
+    this.hemiLight.diffuse.set(0.48, 0.66, 0.92);
+    this.hemiLight.intensity = 0.58;
+    this.scene.environmentIntensity = 0.82;
+    this.scene.clearColor.set(0.68, 0.74, 0.79, 1);
+    this.scene.fogColor.set(0.68, 0.74, 0.79);
+    this.scene.fogDensity = 0.00105;
+    if (this.pipeline) {
+      const ip = this.pipeline.imageProcessing;
+      ip.exposure = 1.08;
+      ip.contrast = 1.18;
+      if (ip.colorCurves) {
+        ip.colorCurves.globalSaturation = 12;
+        ip.colorCurves.highlightsHue = 34;
+        ip.colorCurves.highlightsDensity = 24;
+        ip.colorCurves.shadowsHue = 216;
+        ip.colorCurves.shadowsDensity = 24;
+      }
+    }
+  }
+
+  /** Switches abyssal underwater cerulean fog & caustic ambiance when diving below the waves in a Submarine! */
+  private syncUnderwaterPostFX(active: boolean): void {
+    if (active === this.lastUnderwaterState || !this.pipeline) return;
+    this.lastUnderwaterState = active;
+    if (this.lastThermalState) return;
+    const ip = this.pipeline.imageProcessing;
+    if (active) {
+      this.sunLight.intensity = 1.75;
+      this.hemiLight.diffuse.set(0.16, 0.58, 0.74);
+      this.hemiLight.intensity = 0.72;
+      this.scene.environmentIntensity = 0.42;
+      this.scene.clearColor.set(0.03, 0.16, 0.25, 1);
+      this.scene.fogColor.set(0.04, 0.22, 0.34);
+      this.scene.fogDensity = 0.0135;
+      ip.exposure = 1.02;
+      ip.contrast = 1.14;
+      if (ip.colorCurves) {
+        ip.colorCurves.globalSaturation = 16;
+        ip.colorCurves.highlightsHue = 192;
+        ip.colorCurves.highlightsDensity = 28;
+        ip.colorCurves.shadowsHue = 210;
+        ip.colorCurves.shadowsDensity = 34;
+      }
+    } else {
+      this.applyDaylightAtmosphere();
+    }
+  }
+
   /**
-   * True White-Hot BF4 FLIR Thermal Imaging:
-   * Drops ambient/sun/IBL illumination so cold concrete, sandbags & terrain fall into dark slate monochrome
-   * while live soldiers, hot vehicle armor/engines, and active explosions blaze incandescent white-hot!
+   * True White-Hot BF4 FLIR Thermal Imaging (Tank Gunner Optic, Warship Aegis FCS & Submarine Periscope):
    */
   private syncThermalPostFX(active: boolean): void {
     if (active === this.lastThermalState || !this.pipeline) return;
@@ -411,6 +455,7 @@ export class BattlefieldGame {
       this.hemiLight.intensity = 0.38;
       this.scene.environmentIntensity = 0.28;
       this.scene.fogColor.set(0.08, 0.10, 0.09);
+      this.scene.fogDensity = 0.0014;
       ip.exposure = 0.92;
       ip.contrast = 1.54;
       if (curves) {
@@ -420,27 +465,17 @@ export class BattlefieldGame {
         curves.shadowsHue = 152;
         curves.shadowsDensity = 16;
       }
+    } else if (this.lastUnderwaterState) {
+      this.lastUnderwaterState = false;
+      this.syncUnderwaterPostFX(true);
     } else {
-      this.sunLight.intensity = 4.10;
-      this.hemiLight.intensity = 0.58;
-      this.scene.environmentIntensity = 0.82;
-      this.scene.fogColor.set(0.68, 0.73, 0.77);
-      ip.exposure = 1.08;
-      ip.contrast = 1.18;
-      if (curves) {
-        curves.globalSaturation = 12;
-        curves.highlightsHue = 34;
-        curves.highlightsDensity = 24;
-        curves.shadowsHue = 216;
-        curves.shadowsDensity = 24;
-      }
+      this.applyDaylightAtmosphere();
     }
   }
 
   public applyGraphicsQuality(): void {
     const q = this.settings.quality;
     const dpr = window.devicePixelRatio || 1;
-    // Monotonic hardware scaling across both 1x monitors & 2x Retina MacBooks (no DPR inversion on Low/Med!)
     if (q === 'low') {
       this.engine.setHardwareScalingLevel(1.25);
       if (this.pipeline) {
@@ -458,7 +493,6 @@ export class BattlefieldGame {
       }
       if (this.csm) this.csm.filteringQuality = CascadedShadowGenerator.QUALITY_MEDIUM;
     } else {
-      // HIGH: razor-crisp Retina cap at 1.5x max + 2x MSAA + FXAA so M1/M2/M3/M4 MacBooks scream at 120-240 FPS!
       this.engine.setHardwareScalingLevel(1 / Math.min(dpr, 1.5));
       if (this.pipeline) {
         this.pipeline.bloomEnabled = true;
@@ -475,6 +509,7 @@ export class BattlefieldGame {
     if (phase !== 'PLAYING') {
       this.scoreboardOpen = false;
       this.syncThermalPostFX(false);
+      this.syncUnderwaterPostFX(false);
       this.player?.clearInputs();
       this.player?.releasePointerLock();
       this.audio.updateVehicleEngine('none', 0);
@@ -494,10 +529,12 @@ export class BattlefieldGame {
     else if (spawnId === 'VEH_JEEP') deployVehType = 'jeep';
     else if (spawnId === 'VEH_HELI') deployVehType = 'helicopter';
     else if (spawnId === 'VEH_JET') deployVehType = 'jet';
+    else if (spawnId === 'VEH_BOAT') deployVehType = 'patrol_boat';
+    else if (spawnId === 'VEH_SHIP') deployVehType = 'warship';
+    else if (spawnId === 'VEH_SUB') deployVehType = 'submarine';
 
     if (deployVehType) {
-      // Prefer unmanned US vehicles staged inside US HQ staging yard (< 58m), then unmanned anywhere,
-      // then reclaim an AI-driven friendly vehicle so a human player deploying into armor/air ALWAYS gets their vehicle!
+      const hqRadius = isNavalVehicle(deployVehType) ? 195 : 80;
       const avail =
         this.vehicles.vehicles.find(
           (v) =>
@@ -505,7 +542,7 @@ export class BattlefieldGame {
             v.homeTeam === 'US' &&
             v.type === deployVehType &&
             !v.driverId &&
-            Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < 58
+            Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < hqRadius
         ) ??
         this.vehicles.vehicles.find(
           (v) => v.alive && v.homeTeam === 'US' && v.type === deployVehType && !v.driverId
@@ -530,8 +567,10 @@ export class BattlefieldGame {
             ? 'AIRFIELD D // STRIKE FIGHTER'
             : deployVehType === 'helicopter'
             ? 'AIRBORNE // ATTACK GUNSHIP'
+            : isNavalVehicle(deployVehType)
+            ? 'NAVAL FLEET // SEA COMMAND'
             : 'ARMOR DEPLOYED',
-          `${avail.name} — COMMANDING SECTOR ADVANCE`
+          `${avail.name} — COMMANDING ARCHIPELAGO ADVANCE`
         );
         return;
       }
@@ -544,14 +583,14 @@ export class BattlefieldGame {
         const ang = Math.random() * Math.PI * 2;
         sx = obj.def.x + Math.cos(ang) * 9;
         sz = obj.def.z + Math.sin(ang) * 9;
-        yaw = Math.atan2(4 - sx, -4 - sz);
+        yaw = Math.atan2(4 - sx, -6 - sz);
       }
     }
 
     this.player.spawn(new Vector3(sx, 0, sz), yaw, classId);
     this.setPhase('PLAYING');
     this.player.requestPointerLock();
-    this.hud.showCenterBanner('DEPLOYED // CONQUEST LARGE', `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–E`);
+    this.hud.showCenterBanner('DEPLOYED // IRON ARCHIPELAGO', `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–E`);
   }
 
   private matchTimers = new Set<number>();
@@ -572,6 +611,7 @@ export class BattlefieldGame {
     this.audio.cancelPendingEffects();
     this.player.forceLeaveVehicle();
     this.syncThermalPostFX(false);
+    this.syncUnderwaterPostFX(false);
     this.ballistics.reset();
     this.vfx.clearActiveDebris();
     this.vfx.clearRubble();
@@ -647,7 +687,6 @@ export class BattlefieldGame {
   private readonly onPlayerSuppressCb = (amt: number) => this.player.addSuppression(amt);
   private readonly onPlayerShakeCb = (amt: number) => this.player.addScreenShake(amt);
   private readonly onObjectiveCapturedCb = (obj: any, newOwner: 'US' | 'RU', playerInside: boolean) => {
-    // Credit every live squad bot on the capturing team inside the flag radius for PTFO scoreboard telemetry!
     const capRad = obj.def.radius + 5;
     for (let i = 0; i < this.ai.bots.length; i++) {
       const bot = this.ai.bots[i];
@@ -671,7 +710,7 @@ export class BattlefieldGame {
       }
     }
   };
-  private readonly menuTarget = new Vector3(6, 9, -2);
+  private readonly menuTarget = new Vector3(4, 8, -6);
   private readonly deployTarget = new Vector3(4, 4, 4);
 
   private buildCombatTargets() {
@@ -721,7 +760,6 @@ export class BattlefieldGame {
         this.player.update(dt, vehTargets);
       }
 
-      // Zero-GC reusable combatant positions buffer
       const totalCombatants = 1 + this.ai.bots.length;
       if (this.cachedCombatants.length !== totalCombatants) {
         this.cachedCombatants = [
@@ -739,38 +777,45 @@ export class BattlefieldGame {
       if (this.conquest.winner && (this.phase === 'PLAYING' || this.phase === 'DEPLOY')) {
         this.player.forceLeaveVehicle();
         this.syncThermalPostFX(false);
+        this.syncUnderwaterPostFX(false);
         this.hud.showGameOver(this.conquest.winner, this.conquest, this.player);
         this.setPhase('GAMEOVER');
       }
 
       if (this.phase === 'MENU') {
         this.syncThermalPostFX(false);
+        this.syncUnderwaterPostFX(false);
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
-        this.menuOrbitAngle += dt * 0.10;
-        const r = 84;
+        this.menuOrbitAngle += dt * 0.075;
+        const r = 245;
         this.camera.position.set(
-          Math.cos(this.menuOrbitAngle) * r + 8,
-          28 + Math.sin(this.menuOrbitAngle * 1.4) * 3.5,
-          Math.sin(this.menuOrbitAngle) * r + 4
+          Math.cos(this.menuOrbitAngle) * r + 4,
+          74 + Math.sin(this.menuOrbitAngle * 1.4) * 7.5,
+          Math.sin(this.menuOrbitAngle) * r - 6
         );
         this.camera.setTarget(this.menuTarget);
         this.camera.fov = (56 * Math.PI) / 180;
       } else if (this.phase === 'DEPLOY') {
         this.syncThermalPostFX(false);
+        this.syncUnderwaterPostFX(false);
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
-        this.camera.position.set(-10, 168, -48);
+        this.camera.position.set(-16, 415, -108);
         this.camera.setTarget(this.deployTarget);
-        this.camera.fov = (48 * Math.PI) / 180;
+        this.camera.fov = (52 * Math.PI) / 180;
         this.hud.updateDeployScreen(this.conquest, this.terrain, this.ai, this.vehicles, dt);
       } else if (this.phase === 'PLAYING') {
+        const cv = this.player.currentVehicle;
         const thermalOn = Boolean(
-          this.player.currentVehicle?.type === 'tank' &&
-            this.player.currentVehicle.isFirstPersonCam &&
-            this.player.currentVehicle.isThermalOptic
+          cv &&
+            cv.isFirstPersonCam &&
+            cv.isThermalOptic &&
+            (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
         );
+        const underwaterOn = !thermalOn && this.camera.position.y < this.terrain.waterLevel - 0.08;
         this.syncThermalPostFX(thermalOn);
+        this.syncUnderwaterPostFX(underwaterOn);
         this.hud.updateCombatHUD(
           dt,
           this.smoothedFps,
@@ -835,6 +880,7 @@ export class BattlefieldGame {
         vehiclesAlive: this.vehicles.vehicles.filter((v) => v.alive).length,
         towerState: this.destruction.towerState,
         playerHp: Math.round(this.player.hp),
+        playerScore: this.player.stats.score,
         playerClass: this.player.stats.classId,
         playerPos: [
           Number(this.player.position.x.toFixed(1)),
@@ -842,6 +888,7 @@ export class BattlefieldGame {
           Number(this.player.position.z.toFixed(1)),
         ],
         inVehicle: this.player.currentVehicle?.name ?? null,
+        underwaterFx: this.lastUnderwaterState,
         hasLocalStorageWrites: window.localStorage.length,
       }),
       getPlayerState: () => {
@@ -849,6 +896,7 @@ export class BattlefieldGame {
         const veh = this.player.currentVehicle;
         return {
           alive: this.player.alive,
+          score: this.player.stats.score,
           pos: [
             Number(this.player.position.x.toFixed(2)),
             Number(this.player.position.y.toFixed(2)),
@@ -885,6 +933,7 @@ export class BattlefieldGame {
           inVehicleHomeTeam: veh?.homeTeam ?? null,
           inVehicleFirstPerson: veh?.isFirstPersonCam ?? false,
           inVehicleThermal: veh?.isThermalOptic ?? false,
+          subDepth: veh ? Number(veh.subDepth.toFixed(2)) : 0,
         };
       },
       getVehicles: () =>
@@ -911,6 +960,7 @@ export class BattlefieldGame {
           flightThrottle: Number(v.flightThrottle.toFixed(2)),
           hasLiftedOff: v.hasLiftedOff,
           highAlphaActive: v.highAlphaActive,
+          subDepth: Number(v.subDepth.toFixed(2)),
           borderSlowFactor: Number(v.borderSlowFactor.toFixed(3)),
           boostEnergy: Number(v.boostEnergy.toFixed(2)),
           secondaryHeat: Number(v.secondaryHeat.toFixed(2)),
@@ -944,12 +994,41 @@ export class BattlefieldGame {
             v.yaw,
             true
           );
-          return { id: v.id, clear, waterDepth: Number(this.terrain.getWaterDepthAt(v.position.x, v.position.y, v.position.z).toFixed(2)) };
+          return {
+            id: v.id,
+            type: v.type,
+            clear,
+            waterDepth: Number(this.terrain.getWaterDepthAt(v.position.x, v.position.y, v.position.z).toFixed(2)),
+          };
         });
-        const bridgeCenterDeckY = Number(this.terrain.getBridgeDeckHeight(4, -4).toFixed(2));
-        const bridgeUnderGroundY = Number(this.terrain.getGroundHeightOnly(4, -4).toFixed(2));
-        const underBridgeWalk = this.terrain.getWalkableHeightAt(4, bridgeUnderGroundY, -4);
-        const onBridgeWalk = this.terrain.getWalkableHeightAt(4, bridgeCenterDeckY, -4);
+        // Audit ALL 6 archipelago bridges for soffit clearance (zero terrain pokethrough) + shipping headroom!
+        const bridgeAudits = ARCHIPELAGO_BRIDGES.map((br) => {
+          const centerDeckY = Number(this.terrain.getBridgeDeckHeight(br.cx, br.cz).toFixed(2));
+          const centerGroundY = Number(this.terrain.getGroundHeightOnly(br.cx, br.cz).toFixed(2));
+          const underWalk = this.terrain.getWalkableHeightAt(br.cx, centerGroundY, br.cz);
+          const onWalk = this.terrain.getWalkableHeightAt(br.cx, centerDeckY, br.cz);
+          let maxPokethrough = -99;
+          for (let s = -9; s <= 9; s++) {
+            const frac = s / 10; // [-0.9, +0.9] inner bridge deck
+            const sx = br.cx + br.cos * (frac * br.halfSpan);
+            const sz = br.cz - br.sin * (frac * br.halfSpan);
+            const deckY = this.terrain.getBridgeDeckHeight(sx, sz);
+            const gY = this.terrain.getGroundHeightOnly(sx, sz);
+            const poke = gY - (deckY - 0.5);
+            if (poke > maxPokethrough) maxPokethrough = poke;
+          }
+          return {
+            id: br.id,
+            span: Number((br.halfSpan * 2).toFixed(1)),
+            centerDeckY,
+            centerGroundY,
+            shippingHeadroomM: Number((centerDeckY - 1.05 - this.terrain.waterLevel).toFixed(2)),
+            maxTerrainAboveSoffitM: Number(maxPokethrough.toFixed(2)),
+            zeroPokethrough: maxPokethrough <= 0.05,
+            underBridgeStaysUnder: !underWalk.onBridge && underWalk.y < centerDeckY - 2,
+            onBridgeStaysOn: onWalk.onBridge && Math.abs(onWalk.y - centerDeckY) < 0.05,
+          };
+        });
         return {
           colliderCount: this.destruction.colliders.length,
           activeColliderCount: activeColliders.length,
@@ -959,10 +1038,9 @@ export class BattlefieldGame {
           vehiclesClearCount: vehicleChecks.filter((vc) => vc.clear).length,
           blockedVehicles: vehicleChecks.filter((vc) => !vc.clear).map((vc) => vc.id),
           vehicleChecks,
-          bridgeCenterDeckY,
-          bridgeUnderGroundY,
-          underBridgeStaysUnder: !underBridgeWalk.onBridge && underBridgeWalk.y < bridgeCenterDeckY - 2,
-          onBridgeStaysOn: onBridgeWalk.onBridge && Math.abs(onBridgeWalk.y - bridgeCenterDeckY) < 0.05,
+          bridgeCount: bridgeAudits.length,
+          allBridgesClean: bridgeAudits.every((b) => b.zeroPokethrough && b.underBridgeStaysUnder && b.onBridgeStaysOn),
+          bridgeAudits,
           waterLevel: this.terrain.waterLevel,
         };
       },
@@ -997,7 +1075,7 @@ export class BattlefieldGame {
         this.player.enterVehicle(veh);
         veh.isFirstPersonCam = firstPerson;
         if (type === 'helicopter') {
-          veh.position.set(-34, this.terrain.getHeightAt(-34, -26) + 27, -26);
+          veh.position.set(-72, Math.max(0, this.terrain.getHeightAt(-72, -52)) + 30, -52);
           veh.yaw = 0.78;
           veh.turretYaw = 0.78;
           veh.turretPitch = -0.15;
@@ -1008,7 +1086,7 @@ export class BattlefieldGame {
           veh.velocity.set(14, 0, 14);
           this.player.syncVehicleCamera(0.78, 0.08);
         } else if (type === 'jet') {
-          veh.position.set(-40, this.terrain.getHeightAt(-40, -30) + 52, -30);
+          veh.position.set(-96, Math.max(0, this.terrain.getHeightAt(-96, -78)) + 58, -78);
           veh.yaw = 0.72;
           veh.turretYaw = 0.72;
           veh.pitch = -0.05;
@@ -1018,21 +1096,51 @@ export class BattlefieldGame {
           veh.velocity.set(Math.sin(0.72) * 58, 2, Math.cos(0.72) * 58);
           this.player.syncVehicleCamera(0.72, -0.04);
         } else if (type === 'tank') {
-          veh.position.set(-46, this.terrain.getHeightAt(-46, -22), -22);
+          veh.position.set(-16, this.terrain.getHeightAt(-16, -12), -12);
           veh.yaw = 0.80;
           veh.turretYaw = 0.96;
           this.player.syncVehicleCamera(0.96, 0.04);
         } else if (type === 'jeep') {
-          veh.position.set(-62, this.terrain.getHeightAt(-62, -26), -26);
+          veh.position.set(-24, this.terrain.getHeightAt(-24, -18), -18);
           veh.yaw = 0.76;
           veh.turretYaw = 0.94;
           this.player.syncVehicleCamera(0.94, 0.04);
+        } else if (type === 'patrol_boat') {
+          veh.position.set(-92, this.terrain.waterLevel, -162);
+          veh.yaw = 0.42;
+          veh.turretYaw = 0.42;
+          veh.velocity.set(Math.sin(0.42) * 14, 0, Math.cos(0.42) * 14);
+          this.player.syncVehicleCamera(0.42, 0.08);
+        } else if (type === 'warship') {
+          veh.position.set(-78, this.terrain.waterLevel, -126);
+          veh.yaw = 0.16;
+          veh.turretYaw = 0.25;
+          veh.velocity.set(Math.sin(0.16) * 8, 0, Math.cos(0.16) * 8);
+          this.player.syncVehicleCamera(0.25, 0.08);
+        } else if (type === 'submarine') {
+          veh.position.set(-116, this.terrain.waterLevel, -110);
+          veh.subDepth = 0;
+          veh.targetSubDepth = 0;
+          veh.yaw = 0.58;
+          veh.turretYaw = 0.58;
+          veh.velocity.set(Math.sin(0.58) * 7, 0, Math.cos(0.58) * 7);
+          this.player.syncVehicleCamera(0.58, 0.08);
         }
         return true;
       },
+      setSubDepth: (depthMeters: number) => {
+        const v = this.player.currentVehicle;
+        if (v && v.type === 'submarine') {
+          const d = Math.max(0, Math.min(20, depthMeters));
+          v.subDepth = d;
+          v.targetSubDepth = d;
+          v.position.y = this.terrain.waterLevel - d;
+        }
+      },
       setTankThermal: (on: boolean) => {
-        if (this.player.currentVehicle?.type === 'tank') {
-          this.player.currentVehicle.isThermalOptic = on;
+        const v = this.player.currentVehicle;
+        if (v && (v.type === 'tank' || v.type === 'warship' || v.type === 'submarine')) {
+          v.isThermalOptic = on;
         }
       },
       exitVehicle: () => {
@@ -1128,6 +1236,9 @@ export class BattlefieldGame {
           this.stepSimulation(0.016);
           this.scene.render();
         }
+      },
+      renderOnly: () => {
+        this.scene.render();
       },
     };
   }

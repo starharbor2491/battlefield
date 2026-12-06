@@ -17,9 +17,11 @@ import {
   ClassId,
   CombatantStats,
   GameSettings,
+  HQ_SPAWNS,
   MAP_HALF,
   WEAPONS,
   WeaponDef,
+  isNavalVehicle,
   stepZenoBorderCoord,
   wrapAnglePi,
 } from './Config';
@@ -268,8 +270,9 @@ export class PlayerController {
     }
 
     if (this.currentVehicle.isFirstPersonCam && !this.isFreeLooking) {
-      const minZ = this.currentVehicle.type === 'tank' ? 1.5 : 1.0;
-      const maxZ = this.currentVehicle.type === 'tank' ? 10.0 : 4.0;
+      const vt = this.currentVehicle.type;
+      const minZ = vt === 'tank' ? 1.5 : vt === 'warship' || vt === 'submarine' ? 1.2 : 1.0;
+      const maxZ = vt === 'tank' ? 10.0 : vt === 'warship' || vt === 'submarine' ? 8.0 : 4.0;
       this.vehicleOpticZoom = Math.max(minZ, Math.min(maxZ, this.vehicleOpticZoom * zoomMul));
     } else {
       const distMul = Math.exp(clamped * 0.0018);
@@ -330,10 +333,11 @@ export class PlayerController {
           if (!this.currentVehicle.isFirstPersonCam) {
             this.currentVehicle.isThermalOptic = false;
           } else {
+            const vt = this.currentVehicle.type;
             this.vehicleOpticZoom =
-              this.currentVehicle.type === 'tank'
+              vt === 'tank' || vt === 'warship' || vt === 'submarine'
                 ? 2.0
-                : this.currentVehicle.type === 'jeep'
+                : vt === 'jeep' || vt === 'patrol_boat'
                 ? 1.4
                 : 1.15;
           }
@@ -344,7 +348,12 @@ export class PlayerController {
         if (!this.isSwimming) {
           this.isCrouching = !this.isCrouching;
         }
-      } else if (e.code === 'KeyT' && this.currentVehicle?.type === 'tank') {
+      } else if (
+        e.code === 'KeyT' &&
+        (this.currentVehicle?.type === 'tank' ||
+          this.currentVehicle?.type === 'warship' ||
+          this.currentVehicle?.type === 'submarine')
+      ) {
         if (!this.currentVehicle.isFirstPersonCam) {
           this.currentVehicle.isFirstPersonCam = true;
           this.currentVehicle.isThermalOptic = true;
@@ -1026,13 +1035,23 @@ export class PlayerController {
       }
 
       this.position.set(chosenX, v.position.y, chosenZ);
-      if (v.position.y > chosenFloorY + 6.5) {
+      const isNaval = isNavalVehicle(v.type);
+      const exitWaterDepth = this.terrain.getWaterDepthAt(chosenX, chosenFloorY, chosenZ);
+      if (isNaval && exitWaterDepth > 1.0) {
+        // Safely exit naval craft into surface swimming beside the hull (never plunge to -21.5m ocean floor!)
+        this.position.y = this.terrain.waterLevel - 1.05;
+        this.isParachuting = false;
+        this.grounded = false;
+        this.isSwimming = true;
+      } else if (v.position.y > chosenFloorY + 6.5) {
         this.isParachuting = true;
         this.grounded = false;
+        this.isSwimming = false;
       } else {
         this.position.y = chosenFloorY;
         this.isParachuting = false;
         this.grounded = true;
+        this.isSwimming = false;
       }
 
       this.yaw = isAir ? v.yaw : v.turretYaw;
@@ -1040,11 +1059,10 @@ export class PlayerController {
       this.velocity.set(0, 0, 0);
       this.isAds = false;
       this.isAdsToggled = false;
-      this.isSwimming = false;
       this.lastDamageTimer = 0;
       this.damageFlash = 0;
       this.suppression = 0;
-      this.viewModel.setVisible(true);
+      this.viewModel.setVisible(!this.isSwimming);
       this.audio.updateVehicleEngine('none', 0);
       return;
     }
@@ -1061,7 +1079,7 @@ export class PlayerController {
     if (!v) return;
     const isAir = v.type === 'helicopter' || v.type === 'jet';
     const defYaw = isAir ? v.yaw : v.turretYaw;
-    const defPitch = v.type === 'jet' ? -0.10 : v.type === 'helicopter' ? 0.08 : 0.04;
+    const defPitch = v.type === 'jet' ? -0.10 : v.type === 'helicopter' ? 0.08 : isNavalVehicle(v.type) ? 0.06 : 0.04;
     this.vehCamYaw = wrapAnglePi(yaw ?? defYaw);
     this.vehCamPitch = isAir ? wrapAnglePi(pitch ?? defPitch) : Math.max(-0.55, Math.min(0.42, pitch ?? defPitch));
     this.orbitYaw = this.vehCamYaw;
@@ -1083,7 +1101,7 @@ export class PlayerController {
       this.currentVehicle.isThermalOptic = false;
     }
 
-    // Eject ANY previous AI driver (friendly OR hostile RU!) cleanly beside the hull so enemy vehicles can always be hijacked!
+    // Eject ANY previous AI driver (friendly OR hostile RU!) cleanly beside the hull with full OBB collision check!
     const prevDriverId = veh.driverId;
     const wasEnemyVeh = veh.homeTeam === 'RU' || veh.team === 'RU';
     let hijackedEnemyBot = false;
@@ -1093,9 +1111,22 @@ export class PlayerController {
         if (bot.stats.team === 'RU') hijackedEnemyBot = true;
         bot.vehicle = null;
         const sideD = Math.max(veh.halfWidth, 1.5) + 2.3;
-        const ex = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, veh.position.x + Math.cos(veh.yaw) * sideD));
-        const ez = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, veh.position.z - Math.sin(veh.yaw) * sideD));
-        const ey = this.terrain.getWalkableHeightAt(ex, veh.position.y, ez).y;
+        const rawEx = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, veh.position.x + Math.cos(veh.yaw) * sideD));
+        const rawEz = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, veh.position.z - Math.sin(veh.yaw) * sideD));
+        const col = this.destruction.resolveCircleCollisions(
+          rawEx,
+          veh.position.y,
+          rawEz,
+          1.8,
+          0.52,
+          this.tmpColRes,
+          false,
+          true
+        );
+        const ex = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, col.x));
+        const ez = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, col.z));
+        const walkY = this.terrain.getWalkableHeightAt(ex, veh.position.y, ez).y;
+        const ey = isNavalVehicle(veh.type) ? Math.max(this.terrain.waterLevel - 1.12, walkY) : walkY;
         bot.position.set(ex, ey, ez);
         bot.root.setEnabled(bot.alive);
         bot.root.position.copyFrom(bot.position);
@@ -1108,7 +1139,12 @@ export class PlayerController {
     veh.turretPitch = 0;
     veh.isThermalOptic = false;
     this.currentVehicle = veh;
-    this.vehicleOpticZoom = veh.type === 'tank' ? 2.0 : veh.type === 'jeep' ? 1.4 : 1.15;
+    this.vehicleOpticZoom =
+      veh.type === 'tank' || veh.type === 'warship' || veh.type === 'submarine'
+        ? 2.0
+        : veh.type === 'jeep' || veh.type === 'patrol_boat'
+        ? 1.4
+        : 1.15;
     this.syncVehicleCamera();
     this.isAds = false;
     this.isAdsToggled = false;
@@ -1121,11 +1157,10 @@ export class PlayerController {
     this.viewModel.setVisible(false);
     this.audio.playSpotChirp();
 
+    // Score awarded ONCE via onScoreEvent callback (which credits player.addScore + HUD feed!)
     if (hijackedEnemyBot) {
-      this.addScore(150);
       this.onScoreEvent?.(`ENEMY ${veh.name} HIJACKED`, 150);
     } else if (wasEnemyVeh) {
-      this.addScore(100);
       this.onScoreEvent?.(`ENEMY ${veh.name} CAPTURED`, 100);
     }
   }
@@ -1418,6 +1453,34 @@ export class PlayerController {
           highAlphaHeld
         );
         this.audio.updateVehicleEngine('jet', Math.min(1, Math.max(v.flightThrottle, v.velocity.length() / 75)));
+      } else if (isNavalVehicle(v.type)) {
+        const fwdIn =
+          (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+          (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+        const steerIn =
+          (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+          (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        const ascendOrBoost =
+          this.keys.has('ShiftLeft') ||
+          this.keys.has('ShiftRight') ||
+          (v.type === 'submarine' && this.keys.has('Space'));
+        const diveHeld =
+          v.type === 'submarine' &&
+          (this.keys.has('ControlLeft') || this.keys.has('ControlRight') || this.keys.has('KeyZ'));
+        this.vehicles.driveNavalVessel(v, dt, fwdIn, steerIn, ascendOrBoost, diveHeld);
+        if (!this.isFreeLooking) {
+          const slewYaw = v.type === 'warship' ? 3.2 : v.type === 'submarine' ? 4.8 : 7.2;
+          const yawDiff = wrapAnglePi(this.vehCamYaw - v.turretYaw);
+          v.turretYaw = wrapAnglePi(
+            v.turretYaw + Math.max(-slewYaw * dt, Math.min(slewYaw * dt, yawDiff * Math.min(1, dt * 14)))
+          );
+          const wantElev = Math.max(-0.26, Math.min(0.45, -this.vehCamPitch));
+          v.turretPitch += (wantElev - v.turretPitch) * Math.min(1, dt * 14);
+        }
+        this.audio.updateVehicleEngine(
+          v.type,
+          Math.min(1, Math.abs(v.speedKmh) / (v.type === 'patrol_boat' ? 70 : 42))
+        );
       } else {
         const fwdIn =
           (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
@@ -1453,11 +1516,12 @@ export class PlayerController {
       const wantPrimary = (this.mouseLeft || this.mouseLeftQueued) && !this.isFreeLooking;
       const wantSecondary = (this.mouseRight || this.mouseRightQueued) && !this.isFreeLooking;
       if (wantPrimary || wantSecondary) {
-        const targetPt = this.computeCrosshairTargetPoint(280);
+        const targetPt = this.computeCrosshairTargetPoint(isNavalVehicle(v.type) ? 380 : 280);
         const aimDir = this.tmpRay.direction;
         if (wantPrimary) {
           const fired = this.vehicles.fireVehiclePrimary(v, 'player', 'US', true, aimDir, targetPt);
-          if (fired && v.type === 'tank') this.addScreenShake(0.55);
+          if (fired && (v.type === 'tank' || v.type === 'warship')) this.addScreenShake(0.52);
+          else if (fired && v.type === 'submarine') this.addScreenShake(0.28);
         }
         if (wantSecondary) {
           this.vehicles.fireVehicleSecondary(v, 'player', 'US', true, aimDir, targetPt);
@@ -1540,7 +1604,7 @@ export class PlayerController {
       }
     }
 
-    // 2. Exact Circle-vs-Vehicle-OBB collision pushout (tight hull fit around Tanks, Humvees, Helicopters & Fighter Jets!)
+    // 2. Exact Circle-vs-Vehicle-OBB collision pushout (tight hull fit around all ground, air & naval vehicles!)
     const infR = 0.44;
     for (let i = 0; i < this.vehicles.vehicles.length; i++) {
       const veh = this.vehicles.vehicles[i];
@@ -1596,7 +1660,7 @@ export class PlayerController {
       }
     }
 
-    // 3. Steep cliff slope clamp: slide along contour instead of scaling 75° vertical mountains!
+    // 3. Steep cliff slope clamp: slide along contour instead of scaling 75° vertical cliffs!
     const candFloorY = this.terrain.getWalkableHeightAt(px, this.position.y, pz).y;
     const norm = this.terrain.getNormalAtToRef(px, pz, this.tmpNorm, this.position.y);
     if (this.grounded && !this.isSwimming && norm.y < 0.65 && candFloorY > this.position.y + 0.12) {
@@ -1617,7 +1681,7 @@ export class PlayerController {
     this.position.x = Math.max(-infBorderLimit, Math.min(infBorderLimit, px));
     this.position.z = Math.max(-infBorderLimit, Math.min(infBorderLimit, pz));
 
-    // 4. Context-aware floor height & Caspian River swimming physics!
+    // 4. Context-aware floor height & ocean swimming physics!
     const walkSurf = this.terrain.getWalkableHeightAt(this.position.x, this.position.y, this.position.z);
     const floorY = walkSurf.y;
     const waterDepth = this.terrain.getWaterDepthAt(this.position.x, this.position.y, this.position.z);
@@ -1676,8 +1740,8 @@ export class PlayerController {
       !Number.isFinite(this.velocity.y) ||
       !Number.isFinite(this.velocity.z)
     ) {
-      const safeX = -215;
-      const safeZ = 152;
+      const safeX = HQ_SPAWNS.US.x;
+      const safeZ = HQ_SPAWNS.US.z;
       this.position.set(safeX, this.terrain.getHeightAt(safeX, safeZ) + 0.1, safeZ);
       this.velocity.set(0, 0, 0);
       this.grounded = true;
@@ -1716,7 +1780,7 @@ export class PlayerController {
       Math.hypot(this.velocity.x, this.velocity.z) * 0.002;
     this.currentSpread += (targetSpread - this.currentSpread) * Math.min(1, dt * 10);
 
-    // Hide 3D viewmodel cleanly during sniper 6x scope OR swimming!
+    // Hide 3D viewmodel cleanly during sniper/LMG scope OR swimming!
     const scopedActive = this.isAds && Boolean(this.getActiveWeapon().isScoped);
     this.viewModel.setVisible(!scopedActive && !this.isSwimming);
 
@@ -1795,6 +1859,7 @@ export class PlayerController {
       }
 
       const isAircraft = v.type === 'helicopter' || v.type === 'jet';
+      const isNaval = isNavalVehicle(v.type);
       const viewYaw = this.isFreeLooking ? this.orbitYaw : this.vehCamYaw;
       const viewPitch = this.isFreeLooking ? this.orbitPitch : this.vehCamPitch;
 
@@ -1835,6 +1900,44 @@ export class PlayerController {
         );
         this.camera.setTarget(this.tmpCamTarget);
         const targetDeg = Math.max(16, Math.min(72, this.settings.fov / this.vehicleOpticZoom));
+        this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
+      } else if (isNaval && v.isFirstPersonCam && !this.isFreeLooking) {
+        // 1st-Person Naval FCS / Bridge Optic / Submarine Periscope (above waves!) & Deep Underwater Sonar Viewport!
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+        this.camera.upVector.set(0, 1, 0);
+        const cosP = Math.cos(v.turretPitch);
+        this.tmpCamDir.set(Math.sin(v.turretYaw) * cosP, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cosP);
+        const sinH = Math.sin(v.yaw);
+        const cosH = Math.cos(v.yaw);
+        let eyeX = v.position.x + sinH * 1.6;
+        let eyeY = v.position.y + 3.4;
+        let eyeZ = v.position.z + cosH * 1.6;
+        if (v.type === 'warship') {
+          eyeX = v.position.x + sinH * 5.2;
+          eyeY = v.position.y + 7.5;
+          eyeZ = v.position.z + cosH * 5.2;
+        } else if (v.type === 'submarine') {
+          if (v.subDepth <= 6.2) {
+            // Genuine Periscope Optic elevated just above ocean swells while hull hides beneath the waves!
+            eyeX = v.position.x + sinH * 4.2;
+            eyeY = this.terrain.waterLevel + 1.55;
+            eyeZ = v.position.z + cosH * 4.2;
+          } else {
+            // Deep-Dive Bow Sonar Viewport underwater
+            eyeX = v.position.x + sinH * 10.5;
+            eyeY = v.position.y + 2.2;
+            eyeZ = v.position.z + cosH * 10.5;
+          }
+        }
+        this.camera.position.set(eyeX + shakeX * 0.35, eyeY + shakeY * 0.35, eyeZ);
+        this.tmpCamTarget.set(
+          this.camera.position.x + this.tmpCamDir.x * 80,
+          this.camera.position.y + this.tmpCamDir.y * 80,
+          this.camera.position.z + this.tmpCamDir.z * 80
+        );
+        this.camera.setTarget(this.tmpCamTarget);
+        const minFov = v.type === 'patrol_boat' ? 16 : 8.5;
+        const targetDeg = Math.max(minFov, Math.min(70, this.settings.fov / this.vehicleOpticZoom));
         this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
       } else if (isAircraft) {
         // Authentic UTG 360° Unclamped Quaternion Flight Camera (ZERO gimbal lock across vertical loops & barrel rolls!)
@@ -1904,7 +2007,7 @@ export class PlayerController {
             (((this.settings.fov + 4 + speedFov) * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 8);
         }
       } else {
-        // Ground Vehicle 360° Orbital Chase Camera & Alt Free-Look with Scroll Distance + Wall Pull-In!
+        // Ground & Naval 360° Orbital Chase Camera & Alt Free-Look with Scroll Distance + Wall/Seabed Pull-In!
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
         const cosP = Math.cos(viewPitch);
@@ -1913,16 +2016,48 @@ export class PlayerController {
         const cosY = Math.cos(viewYaw);
         this.tmpCamDir.set(sinY * cosP, -sinP, cosY * cosP);
 
-        const baseDist = (v.type === 'tank' ? 10.8 : 8.4) * this.vehicleChaseDist;
-        const sideOff = this.isFreeLooking ? 0 : v.type === 'tank' ? 0.85 : 1.15;
-        const liftOff = this.isFreeLooking ? 0.6 : v.type === 'tank' ? 2.25 : 1.65;
-        this.tmpCamPivot.set(this.vehFollowPivot.x, this.vehFollowPivot.y + 2.35, this.vehFollowPivot.z);
+        const baseDist =
+          (v.type === 'warship'
+            ? 32.0
+            : v.type === 'submarine'
+            ? 23.5
+            : v.type === 'patrol_boat'
+            ? 14.5
+            : v.type === 'tank'
+            ? 10.8
+            : 8.4) * this.vehicleChaseDist;
+        const sideOff = this.isFreeLooking || isNaval ? 0 : v.type === 'tank' ? 0.85 : 1.15;
+        const liftOff = this.isFreeLooking
+          ? 0.8
+          : v.type === 'warship'
+          ? 7.2
+          : v.type === 'submarine'
+          ? v.subDepth > 2.0
+            ? 3.2
+            : 4.5
+          : v.type === 'patrol_boat'
+          ? 3.2
+          : v.type === 'tank'
+          ? 2.25
+          : 1.65;
+        const anchorY = v.type === 'warship' ? 4.8 : v.type === 'submarine' ? 2.4 : v.type === 'patrol_boat' ? 2.2 : 2.35;
+        this.tmpCamPivot.set(this.vehFollowPivot.x, this.vehFollowPivot.y + anchorY, this.vehFollowPivot.z);
 
         const cx = this.tmpCamPivot.x - this.tmpCamDir.x * baseDist + cosY * sideOff;
         let cy = this.tmpCamPivot.y - this.tmpCamDir.y * baseDist + liftOff;
         const cz = this.tmpCamPivot.z - this.tmpCamDir.z * baseDist - sinY * sideOff;
-        const minCamY = this.terrain.getWalkableHeightAt(cx, v.position.y + 2.0, cz).y + 1.35;
-        if (cy < minCamY) cy = minCamY;
+
+        if (isNaval) {
+          const seabedY = this.terrain.getGroundHeightOnly(cx, cz);
+          const minY =
+            v.type === 'submarine' && v.subDepth > 1.8
+              ? seabedY + 1.4
+              : Math.max(seabedY + 1.4, this.terrain.waterLevel + 1.1);
+          if (cy < minY) cy = minY;
+        } else {
+          const minCamY = this.terrain.getWalkableHeightAt(cx, v.position.y + 2.0, cz).y + 1.35;
+          if (cy < minCamY) cy = minCamY;
+        }
         this.tmpCamPos.set(cx, cy, cz);
 
         const tWall = this.destruction.raycastColliders(this.tmpCamPivot, this.tmpCamPos);
@@ -1940,9 +2075,9 @@ export class PlayerController {
           this.camera.setTarget(this.tmpCamPivot);
         } else {
           this.tmpCamTarget.set(
-            this.tmpCamPivot.x + this.tmpCamDir.x * 38,
-            this.tmpCamPivot.y + this.tmpCamDir.y * 38,
-            this.tmpCamPivot.z + this.tmpCamDir.z * 38
+            this.tmpCamPivot.x + this.tmpCamDir.x * (isNaval ? 58 : 38),
+            this.tmpCamPivot.y + this.tmpCamDir.y * (isNaval ? 58 : 38),
+            this.tmpCamPivot.z + this.tmpCamDir.z * (isNaval ? 58 : 38)
           );
           this.camera.setTarget(this.tmpCamTarget);
         }

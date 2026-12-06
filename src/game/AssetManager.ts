@@ -4,6 +4,7 @@ import {
   AssetContainer,
   Color3,
   DynamicTexture,
+  InstancedMesh,
   Matrix,
   Mesh,
   Node,
@@ -383,10 +384,12 @@ export class AssetManager {
   public async precompileMeshes(meshes: AbstractMesh[]): Promise<void> {
     const seen = new Set<string>();
     const tasks: Promise<void>[] = [];
-    for (const m of meshes) {
+    for (const raw of meshes) {
+      const m = raw instanceof InstancedMesh ? raw.sourceMesh : raw;
       if (!(m instanceof Mesh) || m.getTotalVertices() === 0 || !m.material) continue;
+      raw.computeWorldMatrix(true);
       m.computeWorldMatrix(true);
-      const nonUniform = m.nonUniformScaling ? 1 : 0;
+      const nonUniform = raw.nonUniformScaling || m.nonUniformScaling ? 1 : 0;
       const key = `${m.material.uniqueId}_${m.skeleton ? 1 : 0}_${m.hasThinInstances ? 1 : 0}_${m.receiveShadows ? 1 : 0}_${nonUniform}_${m.isVerticesDataPresent(VertexBuffer.UVKind) ? 1 : 0}_${m.isVerticesDataPresent(VertexBuffer.ColorKind) ? 1 : 0}_${m.isVerticesDataPresent(VertexBuffer.TangentKind) ? 1 : 0}`;
       if (seen.has(key)) continue;
       seen.add(key);

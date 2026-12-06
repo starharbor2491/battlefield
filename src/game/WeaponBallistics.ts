@@ -1,4 +1,5 @@
 import {
+  AbstractMesh,
   Color3,
   Matrix,
   Mesh,
@@ -17,7 +18,7 @@ import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 
-export type ProjectileKind = 'bullet' | 'rocket' | 'tank_shell' | 'grenade' | 'bomb';
+export type ProjectileKind = 'bullet' | 'rocket' | 'tank_shell' | 'grenade' | 'bomb' | 'torpedo';
 
 export interface ProjectileSpawn {
   origin: Vector3;
@@ -127,10 +128,13 @@ export class WeaponBallistics {
   private tmpColRes = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
 
   private rocketMat: StandardMaterial;
+  private torpedoWakeMat: StandardMaterial;
+  private torpedoBodyMat: PBRMaterial;
   private grenadeMat: PBRMaterial;
   private c4Mat: PBRMaterial;
   private c4LedMat: StandardMaterial;
   private projSeq = 0;
+  private allPoolMeshes: AbstractMesh[] = [];
 
   // Zero-GC pre-allocated ordnance mesh pools (eliminates runtime CreateBox/instantiate/dispose churn!)
   private ordnancePools: Record<Exclude<ProjectileKind, 'bullet'>, TransformNode[]> = {
@@ -138,6 +142,7 @@ export class WeaponBallistics {
     tank_shell: [],
     bomb: [],
     grenade: [],
+    torpedo: [],
   };
 
   constructor(
@@ -198,6 +203,19 @@ export class WeaponBallistics {
     this.rocketMat = new StandardMaterial('rocket_glow', this.scene);
     this.rocketMat.emissiveColor = new Color3(1.0, 0.62, 0.18);
     this.rocketMat.disableLighting = true;
+    this.rocketMat.backFaceCulling = false;
+
+    this.torpedoWakeMat = new StandardMaterial('torpedo_wake_glow', this.scene);
+    this.torpedoWakeMat.emissiveColor = new Color3(0.75, 0.96, 1.0);
+    this.torpedoWakeMat.diffuseColor = Color3.Black();
+    this.torpedoWakeMat.disableLighting = true;
+    this.torpedoWakeMat.backFaceCulling = false;
+    this.torpedoWakeMat.alpha = 0.85;
+
+    this.torpedoBodyMat = new PBRMaterial('torpedo_body_pbr', this.scene);
+    this.torpedoBodyMat.albedoColor = new Color3(0.14, 0.22, 0.16);
+    this.torpedoBodyMat.metallic = 0.55;
+    this.torpedoBodyMat.roughness = 0.36;
 
     this.grenadeMat = new PBRMaterial('grenade_pbr', this.scene);
     this.grenadeMat.albedoColor = new Color3(0.20, 0.25, 0.16);
@@ -213,56 +231,99 @@ export class WeaponBallistics {
     this.c4LedMat.emissiveColor = new Color3(1.0, 0.15, 0.08);
     this.c4LedMat.disableLighting = true;
 
-    // Pre-warm ordnance pools (8 rockets, 6 tank shells, 4 jet bombs, 4 frag grenades -> zero runtime GPU churn!)
+    // Pre-warm ordnance pools (8 rockets, 6 tank shells, 6 torpedoes, 4 jet bombs, 4 frag grenades -> zero runtime GPU churn!)
     for (let i = 0; i < 8; i++) this.releaseOrdnanceMesh('rocket', this.createOrdnanceNode('rocket'));
     for (let i = 0; i < 6; i++) this.releaseOrdnanceMesh('tank_shell', this.createOrdnanceNode('tank_shell'));
+    for (let i = 0; i < 6; i++) this.releaseOrdnanceMesh('torpedo', this.createOrdnanceNode('torpedo'));
     for (let i = 0; i < 4; i++) this.releaseOrdnanceMesh('bomb', this.createOrdnanceNode('bomb'));
     for (let i = 0; i < 4; i++) this.releaseOrdnanceMesh('grenade', this.createOrdnanceNode('grenade'));
+  }
+
+  /** Returns all pooled ordnance meshes so Game.init() compiles their PBR shaders synchronously before Frame 1! */
+  public getPoolMeshes(): AbstractMesh[] {
+    return this.allPoolMeshes;
   }
 
   private createOrdnanceNode(kind: Exclude<ProjectileKind, 'bullet'>): TransformNode {
     const seq = ++this.projSeq;
     if (kind === 'rocket') {
       const pivot = new TransformNode(`pool_rkt_pivot_${seq}`, this.scene);
-      const rInst = this.assets.instantiate('weapon_rocket', `pool_rkt_${seq}`, false);
+      // Use cloneMaterials=true (Mesh, not InstancedMesh) + alwaysSelectAsActiveMesh=true so RPG-7 warhead renders from Frame 1!
+      const rInst = this.assets.instantiate('weapon_rocket', `pool_rkt_${seq}`, true);
       if (rInst) {
-        // weapon_rocket.glb is authored upright (+Y = warhead nose, -Y = rocket motor tail, total length = 0.433m).
-        // Normalize along its true longest axis (targetHeight -> 0.92m), then pitch +90 deg around X inside
+        // weapon_rocket.glb is authored upright (+Y = warhead nose, -Y = rocket motor tail).
+        // Normalize along its true longest axis (targetHeight -> 0.96m), then pitch +90 deg around X inside
         // an unscaled pivot so the warhead nose strictly points along local +Z (matching pivot.lookAt()!).
-        const rawNorm = this.assets.normalizeTransform(rInst.root, { targetHeight: 0.92, groundAtZero: false });
+        const rawNorm = this.assets.normalizeTransform(rInst.root, { targetHeight: 0.96, groundAtZero: false });
         if (rawNorm.size.y >= Math.max(rawNorm.size.x, rawNorm.size.z) * 1.15) {
           rInst.root.rotation.set(Math.PI * 0.5, 0, 0);
         } else {
           const rotY = this.assets.detectWeaponForwardRotY(rInst.root);
-          this.assets.normalizeTransform(rInst.root, { targetLength: 0.92, rotY, groundAtZero: false });
+          this.assets.normalizeTransform(rInst.root, { targetLength: 0.96, rotY, groundAtZero: false });
           rInst.root.rotation.set(0, 0, 0);
         }
         rInst.root.parent = pivot;
-        for (const rm of rInst.meshes) rm.isPickable = false;
+        for (const rm of rInst.meshes) {
+          rm.isPickable = false;
+          rm.alwaysSelectAsActiveMesh = true;
+          this.allPoolMeshes.push(rm);
+        }
 
-        // Tapered glowing rocket motor exhaust plume parented directly on the unscaled pivot behind the tail nozzle (-Z)
+        // Tapered glowing rocket motor exhaust plume seated flush behind the rocket tail nozzle (-Z)
         const plume = MeshBuilder.CreateCylinder(
           `pool_rkt_plume_${seq}`,
-          { diameterTop: 0.11, diameterBottom: 0.02, height: 0.68, tessellation: 8 },
+          { diameterTop: 0.11, diameterBottom: 0.02, height: 0.64, tessellation: 8 },
           this.scene
         );
         plume.material = this.rocketMat;
         plume.rotation.x = Math.PI * 0.5;
-        plume.position.set(0, 0, -0.74);
+        plume.position.set(0, 0, -0.76);
         plume.parent = pivot;
         plume.isPickable = false;
+        plume.alwaysSelectAsActiveMesh = true;
+        this.allPoolMeshes.push(plume);
         return pivot;
       }
       const m = MeshBuilder.CreateBox(`pool_ord_${seq}`, { width: 0.14, height: 0.14, depth: 0.95 }, this.scene);
       m.material = this.rocketMat;
       m.parent = pivot;
       m.isPickable = false;
+      m.alwaysSelectAsActiveMesh = true;
+      this.allPoolMeshes.push(m);
+      return pivot;
+    }
+    if (kind === 'torpedo') {
+      const pivot = new TransformNode(`pool_torp_pivot_${seq}`, this.scene);
+      const body = MeshBuilder.CreateCylinder(
+        `pool_torp_body_${seq}`,
+        { diameterTop: 0.42, diameterBottom: 0.46, height: 3.4, tessellation: 10 },
+        this.scene
+      );
+      body.rotation.x = Math.PI * 0.5;
+      body.material = this.torpedoBodyMat;
+      body.parent = pivot;
+      body.isPickable = false;
+      body.alwaysSelectAsActiveMesh = true;
+      const wake = MeshBuilder.CreateCylinder(
+        `pool_torp_wake_${seq}`,
+        { diameterTop: 0.36, diameterBottom: 0.06, height: 4.8, tessellation: 8 },
+        this.scene
+      );
+      wake.rotation.x = Math.PI * 0.5;
+      wake.position.set(0, 0, -3.9);
+      wake.material = this.torpedoWakeMat;
+      wake.parent = pivot;
+      wake.isPickable = false;
+      wake.alwaysSelectAsActiveMesh = true;
+      this.allPoolMeshes.push(body, wake);
       return pivot;
     }
     if (kind === 'tank_shell') {
       const m = MeshBuilder.CreateBox(`pool_shell_${seq}`, { width: 0.18, height: 0.18, depth: 3.2 }, this.scene);
       m.material = this.rocketMat;
       m.isPickable = false;
+      m.alwaysSelectAsActiveMesh = true;
+      this.allPoolMeshes.push(m);
       return m;
     }
     if (kind === 'bomb') {
@@ -272,17 +333,25 @@ export class WeaponBallistics {
       m.rotation.x = Math.PI * 0.5;
       m.parent = pivot;
       m.isPickable = false;
+      m.alwaysSelectAsActiveMesh = true;
+      this.allPoolMeshes.push(m);
       return pivot;
     }
-    const gInst = this.assets.instantiate('weapon_grenade', `pool_frag_${seq}`, false);
+    const gInst = this.assets.instantiate('weapon_grenade', `pool_frag_${seq}`, true);
     if (gInst) {
       this.assets.normalizeTransform(gInst.root, { targetHeight: 0.22, groundAtZero: false });
-      for (const gm of gInst.meshes) gm.isPickable = false;
+      for (const gm of gInst.meshes) {
+        gm.isPickable = false;
+        gm.alwaysSelectAsActiveMesh = true;
+        this.allPoolMeshes.push(gm);
+      }
       return gInst.root;
     }
     const m = MeshBuilder.CreateSphere(`pool_frag_${seq}`, { diameter: 0.22, segments: 8 }, this.scene);
     m.material = this.grenadeMat;
     m.isPickable = false;
+    m.alwaysSelectAsActiveMesh = true;
+    this.allPoolMeshes.push(m);
     return m;
   }
 
@@ -342,7 +411,7 @@ export class WeaponBallistics {
     slot.vel.set(this.tmpDir.x * spec.speed, this.tmpDir.y * spec.speed, this.tmpDir.z * spec.speed);
     slot.gravity = 9.81 * spec.gravityScale;
     slot.age = 0;
-    slot.maxAge = spec.kind === 'grenade' ? 2.4 : spec.kind === 'bullet' ? 2.6 : 5.5;
+    slot.maxAge = spec.kind === 'grenade' ? 2.4 : spec.kind === 'bullet' ? 2.6 : spec.kind === 'torpedo' ? 11.0 : 6.5;
     slot.damage = spec.damage;
     slot.headshotMult = spec.headshotMult;
     slot.team = spec.team;
@@ -583,6 +652,15 @@ export class WeaponBallistics {
         continue;
       }
 
+      // Heavyweight Submarine Torpedoes maintain hydro-cruise depth just beneath ocean surface (never leap out of water!)
+      if (p.kind === 'torpedo') {
+        const ceilingY = this.terrain.waterLevel - 1.1;
+        if (p.pos.y > ceilingY) {
+          p.pos.y = ceilingY;
+          if (p.vel.y > 0) p.vel.y = 0;
+        }
+      }
+
       if (p.mesh) {
         p.mesh.position.copyFrom(p.pos);
         if (p.vel.lengthSquared() > 0.1) {
@@ -592,7 +670,7 @@ export class WeaponBallistics {
       }
 
       // Supersonic bullet near-miss crack & suppression against the player!
-      if (!p.snappedPlayer && !p.isPlayerOwned && p.team === 'RU') {
+      if (!p.snappedPlayer && !p.isPlayerOwned && p.team === 'RU' && p.kind === 'bullet') {
         const dPlayer = this.pointToSegmentDist(this.tmpPlayerEye, p.prevPos, p.pos);
         if (dPlayer < 3.4) {
           p.snappedPlayer = true;
@@ -601,121 +679,169 @@ export class WeaponBallistics {
         }
       }
 
-      let hit = false;
+      // TRUE PARAMETRIC EARLIEST-HIT ORDERING along swept segment [prevPos -> pos]:
+      // Guarantees bullets/shells/rockets NEVER penetrate solid walls, boulders, trees, barriers, or tanks into soldiers behind cover!
+      type HitCategory = 'none' | 'static' | 'destructible' | 'terrain' | 'vehicle' | 'soldier';
+      let bestCat: HitCategory = 'none';
+      let bestT = 2.0;
+      let bestItemIdx = -1;
+      let bestVehIdx = -1;
+      let bestSoldierIdx = -1;
+      let bestHeadshot = false;
 
-      // 1. True Vertical-Capsule Soldier Body + Precision Head-Sphere Hitbox along swept segment (zero-GC!)
+      // A. Static Buildings, Hangars, Bridge Parapets/Piers, Boulders & Trees (skip destructibles tested in Step B)
+      const tStatic = this.destruction.raycastColliders(p.prevPos, p.pos, true, true);
+      if (tStatic >= 0 && tStatic < bestT) {
+        bestT = tStatic;
+        bestCat = 'static';
+      }
+
+      // B. Destructible Walls, Concrete Barriers, Wooden Crates, Explosive Barrels & Comm Tower Legs
+      const items = this.destruction.items;
+      const segDx = p.pos.x - p.prevPos.x;
+      const segDy = p.pos.y - p.prevPos.y;
+      const segDz = p.pos.z - p.prevPos.z;
+      const segLenSq = segDx * segDx + segDy * segDy + segDz * segDz || 1e-6;
+
+      for (let ii = 0; ii < items.length; ii++) {
+        const item = items[ii];
+        if (item.destroyed) continue;
+        if (item.collider && item.collider.active) {
+          const tCol = this.destruction.raycastSingleCollider(p.prevPos, p.pos, item.collider);
+          if (tCol >= 0 && tCol < bestT) {
+            bestT = tCol;
+            bestCat = 'destructible';
+            bestItemIdx = ii;
+          }
+        } else {
+          const minBY = item.position.y - 0.72;
+          const maxBY = item.position.y + 0.72;
+          if ((p.prevPos.y < minBY && p.pos.y < minBY) || (p.prevPos.y > maxBY && p.pos.y > maxBY)) continue;
+          if (this.pointToSegmentDist(item.position, p.prevPos, p.pos) <= item.radius) {
+            const tProj = Math.max(
+              0,
+              Math.min(
+                1,
+                ((item.position.x - p.prevPos.x) * segDx +
+                  (item.position.y - p.prevPos.y) * segDy +
+                  (item.position.z - p.prevPos.z) * segDz) /
+                  segLenSq
+              )
+            );
+            if (tProj < bestT) {
+              bestT = tProj;
+              bestCat = 'destructible';
+              bestItemIdx = ii;
+            }
+          }
+        }
+      }
+
+      // C. Terrain / Seabed / Bridge Surface Impact (exact linear entry interpolation!)
+      const groundY =
+        p.kind === 'torpedo'
+          ? this.terrain.getGroundHeightOnly(p.pos.x, p.pos.z)
+          : this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z).y;
+      if (p.pos.y <= groundY) {
+        const prevClear = p.prevPos.y - groundY;
+        const currPen = groundY - p.pos.y;
+        const tGround = prevClear > 0 ? Math.max(0, Math.min(1, prevClear / (prevClear + currPen))) : 0;
+        if (tGround < bestT) {
+          bestT = tGround;
+          bestCat = 'terrain';
+        }
+      }
+
+      // D. Oriented Vehicle Hull Hitbox (exact local OBB slab test -> returns exact parametric tVeh!)
+      for (let vi = 0; vi < vehicles.length; vi++) {
+        const v = vehicles[vi];
+        if (!v.alive || (v.team !== null && v.team === p.team)) continue;
+        const tVeh = this.segmentIntersectsVehicleOBB(p.prevPos, p.pos, v);
+        if (tVeh >= 0 && tVeh < bestT) {
+          bestT = tVeh;
+          bestCat = 'vehicle';
+          bestVehIdx = vi;
+        }
+      }
+
+      // E. True Vertical-Capsule Soldier Body + Precision Head-Sphere Hitbox along CLAMPED [prevPos -> earliestCoverPt]!
+      const clampT = bestCat !== 'none' ? bestT : 1.0;
+      Vector3.LerpToRef(p.prevPos, p.pos, clampT, this.tmpClosest);
       for (let si = 0; si < soldiers.length; si++) {
         const s = soldiers[si];
         if (!s.alive || s.id === p.ownerId || s.team === p.team) continue;
         this.tmpHead.set(s.position.x, s.position.y + s.height - 0.16, s.position.z);
-        const distHead = this.pointToSegmentDist(this.tmpHead, p.prevPos, p.pos);
+        const distHead = this.pointToSegmentDist(this.tmpHead, p.prevPos, this.tmpClosest);
         const isHeadshot = distHead <= 0.21;
         const distBody = isHeadshot
           ? distHead
           : this.segmentToVerticalSegmentDist(
               p.prevPos,
-              p.pos,
+              this.tmpClosest,
               s.position.x,
               s.position.y + 0.18,
               s.position.y + s.height - 0.22,
               s.position.z
             );
         if (isHeadshot || distBody <= 0.35) {
-          const dmg = p.damage * (isHeadshot ? p.headshotMult : 1.0);
-          this.tmpHitDir.copyFrom(p.vel).normalize();
-          this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
-          this.tmpCenter.set(s.position.x, isHeadshot ? s.position.y + s.height - 0.16 : s.position.y + s.height * 0.55, s.position.z);
-          s.onHit(dmg, isHeadshot, p.ownerId, p.weaponName, this.tmpHitDir);
+          const hitY = isHeadshot ? s.position.y + s.height - 0.16 : s.position.y + s.height * 0.55;
+          const tSol = Math.max(
+            0,
+            Math.min(
+              1,
+              ((s.position.x - p.prevPos.x) * segDx + (hitY - p.prevPos.y) * segDy + (s.position.z - p.prevPos.z) * segDz) /
+                segLenSq
+            )
+          );
+          if (tSol < bestT) {
+            bestT = tSol;
+            bestCat = 'soldier';
+            bestSoldierIdx = si;
+            bestHeadshot = isHeadshot;
+          }
+        }
+      }
+
+      // Resolve ONLY the single earliest parametric hit!
+      let hit = false;
+      if (bestCat !== 'none') {
+        hit = true;
+        Vector3.LerpToRef(p.prevPos, p.pos, Math.min(1, bestT), this.tmpImpactPt);
+        p.pos.copyFrom(this.tmpImpactPt);
+        this.tmpHitDir.copyFrom(p.vel).normalize();
+        this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
+
+        if (bestCat === 'soldier' && bestSoldierIdx >= 0) {
+          const s = soldiers[bestSoldierIdx];
+          const dmg = p.damage * (bestHeadshot ? p.headshotMult : 1.0);
+          this.tmpCenter.set(
+            s.position.x,
+            bestHeadshot ? s.position.y + s.height - 0.16 : s.position.y + s.height * 0.55,
+            s.position.z
+          );
+          s.onHit(dmg, bestHeadshot, p.ownerId, p.weaponName, this.tmpHitDir);
           this.vfx.spawnImpact(this.tmpCenter, this.tmpNegDir, 'blood');
-          hit = true;
-          break;
-        }
-      }
-
-      // 2. Oriented Vehicle Hull Hitbox (exact local OBB slab test + authentic rear-armor critical damage!)
-      if (!hit) {
-        for (let vi = 0; vi < vehicles.length; vi++) {
-          const v = vehicles[vi];
-          if (!v.alive || (v.team !== null && v.team === p.team)) continue;
-          const tVeh = this.segmentIntersectsVehicleOBB(p.prevPos, p.pos, v);
-          if (tVeh >= 0) {
-            Vector3.LerpToRef(p.prevPos, p.pos, tVeh, this.tmpImpactPt);
-            p.pos.copyFrom(this.tmpImpactPt);
-            this.tmpHitDir.copyFrom(p.vel).normalize();
-            this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
-            const isRear = Vector3.Dot(this.tmpHitDir, v.forward) > 0.45;
-            const dmg = p.damage * p.vehicleDamageMult * (isRear ? 1.55 : 1.0);
-            v.onHit(dmg, p.ownerId, p.weaponName, p.pos, isRear);
-            this.vfx.spawnImpact(p.pos, this.tmpNegDir, 'metal');
-            hit = true;
-            break;
-          }
-        }
-      }
-
-      // 3. Exact OBB / tight-cylinder check for destructible walls, concrete barriers, wooden crates, explosive barrels & Comm Tower legs!
-      if (!hit) {
-        const items = this.destruction.items;
-        let bestItemIdx = -1;
-        let bestItemT = 2.0;
-        for (let ii = 0; ii < items.length; ii++) {
-          const item = items[ii];
-          if (item.destroyed) continue;
-          if (item.collider && item.collider.active) {
-            const tCol = this.destruction.raycastSingleCollider(p.prevPos, p.pos, item.collider);
-            if (tCol >= 0 && tCol < bestItemT) {
-              bestItemT = tCol;
-              bestItemIdx = ii;
-            }
-          } else {
-            // Explosive barrels without OBB collider: tight height-checked radius
-            const minBY = item.position.y - 0.72;
-            const maxBY = item.position.y + 0.72;
-            if ((p.prevPos.y < minBY && p.pos.y < minBY) || (p.prevPos.y > maxBY && p.pos.y > maxBY)) continue;
-            if (this.pointToSegmentDist(item.position, p.prevPos, p.pos) <= item.radius) {
-              bestItemT = 0.5;
-              bestItemIdx = ii;
-              break;
-            }
-          }
-        }
-        if (bestItemIdx >= 0) {
+        } else if (bestCat === 'vehicle' && bestVehIdx >= 0) {
+          const v = vehicles[bestVehIdx];
+          const isRear = Vector3.Dot(this.tmpHitDir, v.forward) > 0.45;
+          const dmg = p.damage * p.vehicleDamageMult * (isRear ? 1.55 : 1.0);
+          v.onHit(dmg, p.ownerId, p.weaponName, p.pos, isRear);
+          this.vfx.spawnImpact(p.pos, this.tmpNegDir, 'metal');
+        } else if (bestCat === 'destructible' && bestItemIdx >= 0) {
           const item = items[bestItemIdx];
-          Vector3.LerpToRef(p.prevPos, p.pos, Math.min(1, bestItemT), this.tmpImpactPt);
-          p.pos.copyFrom(this.tmpImpactPt);
-          this.tmpHitDir.copyFrom(p.vel).normalize();
           this.destruction.applyDamage(
             item.id,
             p.damage * (p.kind === 'bullet' ? 0.95 : 2.2),
             this.tmpImpactPt,
             this.tmpHitDir
           );
-          hit = true;
-        }
-      }
-
-      // 4. Swept Segment-vs-OBB Check against all Static Building, Hangar, Parapet, Barrier & Wreck Colliders!
-      if (!hit) {
-        const tHit = this.destruction.raycastColliders(p.prevPos, p.pos);
-        if (tHit >= 0) {
-          Vector3.LerpToRef(p.prevPos, p.pos, tHit, this.tmpImpactPt);
-          p.pos.copyFrom(this.tmpImpactPt);
-          this.tmpHitDir.copyFrom(p.vel).normalize();
-          this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);
+        } else if (bestCat === 'static') {
           this.vfx.spawnImpact(this.tmpImpactPt, this.tmpNegDir, 'concrete');
-          hit = true;
-        }
-      }
-
-      // 5. Check Terrain / Bridge impact (context-aware so shots under Bridge C fly cleanly underneath!)
-      if (!hit) {
-        const groundY = this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z).y;
-        if (p.pos.y <= groundY) {
+        } else if (bestCat === 'terrain') {
           p.pos.y = groundY;
           if (p.kind === 'bullet') {
             this.vfx.spawnImpact(p.pos, Vector3.UpReadOnly as Vector3, 'dirt');
           }
-          hit = true;
         }
       }
 

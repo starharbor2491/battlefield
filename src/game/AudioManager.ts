@@ -507,7 +507,58 @@ export class AudioManager {
     src.stop(now + 3.5);
   }
 
-  public updateVehicleEngine(mode: 'none' | 'tank' | 'jeep' | 'helicopter' | 'jet', speedNorm: number): void {
+  public playTorpedoLaunch(distance = 0, pan = 0): void {
+    const isNear = distance <= 10;
+    if (!this.canEmitVoice(isNear ? 'p_torp' : 'ai_torp', 120, isNear)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const atten = distance <= 8 ? 1.0 : Math.max(0.05, 1 / (1 + distance * 0.02));
+    const now = this.ctx.currentTime;
+    // Compressed-air pneumatic launch thump + underwater cavitation rush
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'bandpass';
+    lp.frequency.setValueAtTime(520, now);
+    lp.frequency.exponentialRampToValueAtTime(140, now + 0.85);
+    lp.Q.value = 1.6;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(atten * 0.68, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.92);
+    const p = this.ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(p);
+    p.connect(this.masterGain);
+    this.trackVoice(src, p);
+    src.start(now);
+    src.stop(now + 0.96);
+    this.playSynthPunch(62, atten * 0.65, 0.22);
+  }
+
+  public playSonarPing(): void {
+    if (!this.canEmitVoice('sonar', 1600, true)) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1320, now);
+    osc.frequency.exponentialRampToValueAtTime(1295, now + 0.72);
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.018);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.75);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    this.trackVoice(osc, g);
+    osc.start(now);
+    osc.stop(now + 0.78);
+  }
+
+  public updateVehicleEngine(
+    mode: 'none' | 'tank' | 'jeep' | 'helicopter' | 'jet' | 'patrol_boat' | 'warship' | 'submarine',
+    speedNorm: number
+  ): void {
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
@@ -576,6 +627,13 @@ export class AudioManager {
           0.1
         );
       }
+    } else if (mode === 'patrol_boat' || mode === 'warship' || mode === 'submarine') {
+      if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      const baseFreq = mode === 'patrol_boat' ? 76 : mode === 'warship' ? 32 : 28;
+      const range = mode === 'patrol_boat' ? 92 : mode === 'warship' ? 26 : 18;
+      const gain = mode === 'patrol_boat' ? 0.10 + speedNorm * 0.05 : mode === 'warship' ? 0.13 : 0.08 + speedNorm * 0.03;
+      this.vehicleOsc.frequency.setTargetAtTime(baseFreq + speedNorm * range, now, 0.10);
+      this.vehicleGain.gain.setTargetAtTime(gain, now, 0.12);
     } else {
       if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.1);
       const baseFreq = mode === 'tank' ? 38 : 66;

@@ -15,14 +15,19 @@ import {
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  ARCHIPELAGO_BRIDGES,
+  BridgeDef,
   ClassId,
   CombatantStats,
   HQ_SPAWNS,
+  ISLAND_DEFS,
+  IslandId,
   MAP_HALF,
   RU_CALLSIGNS,
   Team,
   US_CALLSIGNS,
   WEAPONS,
+  isNavalVehicle,
 } from './Config';
 import { ConquestMode } from './ConquestMode';
 import { DestructionSystem } from './DestructionSystem';
@@ -66,19 +71,30 @@ export interface BotAgent {
   vehStuckTimer: number;
   vehRecoverTimer: number;
   vehRecoverSteer: number;
+  navalWaypointIdx: number;
 }
+
+const NAVAL_PATROL_WAYPOINTS: ReadonlyArray<{ x: number; z: number }> = [
+  { x: -80, z: -240 }, // South-West Deep Strait (between US_HQ, A, C, D)
+  { x: 60, z: -295 },  // South Ocean Channel (south of Airfield D)
+  { x: 305, z: -20 },  // East Pelagic Strait (between D, E, RU_HQ)
+  { x: 55, z: 285 },   // North-East Channel (between B, E, RU_HQ)
+  { x: -305, z: 75 },  // West Deep Ocean (between A & B)
+  { x: -95, z: 52 },   // Inner Archipelago Basin (between A, B, C)
+];
 
 /**
  * 31-Bot Combined-Arms Tactical Battlefield AI (16v16 = 32 Total Combatants!):
  * - Every bot uses our real rigged, animated Mixamo Soldier.glb (`Idle`, `Walk`, `Run`)
  * - Hardware-instanced merged 3D GLB class weapons (4 draw calls total across all 31 bots!)
  * - Distinct US Multicam/Cyan-Visor vs RU Spetsnaz-Dark/Crimson-Visor military uniforms
- * - Squad objective attacking & defending across Objectives A–E with tactical crouching
- * - AI Tank Commanders, Jeep Gunners & CAS Attack Helicopter Pilots crew team vehicles; AI Engineers fire real RPG-7 rockets!
- * - Staggered 4.5 Hz LOS scanning, zero-GC hot loop & far-distance skeleton throttling for locked 120–240 FPS on Apple Silicon!
+ * - 7-Island Archipelago BFS bridge routing across all 6 high-clearance armored bridges
+ * - AI Tank Commanders, Jeep Gunners, CAS Attack Helicopter Pilots & Naval Captains (Patrol Boat, Warship, Submarine)
+ * - Staggered 4.5 Hz LOS scanning, zero-GC hot loop & far-distance skeleton throttling!
  */
 export class AISystem {
   public bots: BotAgent[] = [];
+  private nextBridgeTable = new Map<string, BridgeDef>();
   private muzzleMat: StandardMaterial;
   private muzzleMaster: Mesh;
   private botGunMat: PBRMaterial;
@@ -120,6 +136,7 @@ export class AISystem {
     private audio: AudioManager,
     private shadowCasters: Mesh[]
   ) {
+    this.buildIslandBridgeGraph();
     // Crisp additive feathered star-flash texture (replaces yellow sphere chest blob!)
     const mfTex = new DynamicTexture('bot_muzzle_star_tex', 64, this.scene, false);
     mfTex.hasAlpha = true;
@@ -174,6 +191,30 @@ export class AISystem {
     this.initSharedTeamMaterials();
     this.initMergedBotWeaponMasters();
     this.spawnAllBots();
+  }
+
+  /** Precomputes zero-GC BFS shortest-bridge next-hop table between every pair of the 7 archipelago islands. */
+  private buildIslandBridgeGraph(): void {
+    const adj = new Map<IslandId, Array<{ next: IslandId; bridge: BridgeDef }>>();
+    for (const isl of ISLAND_DEFS) adj.set(isl.id, []);
+    for (const b of ARCHIPELAGO_BRIDGES) {
+      adj.get(b.from)?.push({ next: b.to, bridge: b });
+      adj.get(b.to)?.push({ next: b.from, bridge: b });
+    }
+    for (const start of ISLAND_DEFS) {
+      const visited = new Set<IslandId>([start.id]);
+      const queue: Array<{ node: IslandId; firstBridge: BridgeDef | null }> = [{ node: start.id, firstBridge: null }];
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        for (const edge of adj.get(cur.node) ?? []) {
+          if (visited.has(edge.next)) continue;
+          visited.add(edge.next);
+          const first = cur.firstBridge ?? edge.bridge;
+          this.nextBridgeTable.set(`${start.id}->${edge.next}`, first);
+          queue.push({ node: edge.next, firstBridge: first });
+        }
+      }
+    }
   }
 
   /**
@@ -427,10 +468,25 @@ export class AISystem {
       vehStuckTimer: 0,
       vehRecoverTimer: 0,
       vehRecoverSteer: idx % 2 === 0 ? 1 : -1,
+      navalWaypointIdx: idx % NAVAL_PATROL_WAYPOINTS.length,
     };
 
     this.assignInitialMidfieldPosition(bot, idx);
     this.bots.push(bot);
+  }
+
+  private pickDryPointNear(cx: number, cz: number, minR: number, maxR: number, salt = 0): Vector3 {
+    for (let attempt = 0; attempt < 12; attempt++) {
+      const ang = Math.random() * Math.PI * 2 + salt + attempt * 0.7;
+      const rad = minR + Math.random() * (maxR - minR);
+      const x = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cx + Math.cos(ang) * rad));
+      const z = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cz + Math.sin(ang) * rad));
+      const gy = this.terrain.getGroundHeightOnly(x, z);
+      if (gy > 2.2) {
+        return new Vector3(x, gy, z);
+      }
+    }
+    return new Vector3(cx, Math.max(2.5, this.terrain.getGroundHeightOnly(cx, cz)), cz);
   }
 
   private assignInitialMidfieldPosition(bot: BotAgent, idx: number): void {
@@ -439,15 +495,8 @@ export class AISystem {
       bot.position.copyFrom(p);
     } else {
       const obj = this.conquest.objectives[idx % this.conquest.objectives.length];
-      const sideBias = bot.stats.team === 'US' ? -24 : 24;
-      let rx = obj.def.x + sideBias + (Math.random() - 0.5) * 26;
-      const rz = obj.def.z + sideBias * 0.7 + (Math.random() - 0.5) * 26;
-      const riverX = this.terrain.getRiverCenterX(rz);
-      if (Math.abs(rx - riverX) < 18 && Math.hypot(rx - 4, rz + 4) > 16) {
-        rx = riverX + (rx >= riverX ? 22 : -22);
-      }
-      const ry = this.terrain.getHeightAt(rx, rz);
-      bot.position.set(rx, ry, rz);
+      const p = this.pickDryPointNear(obj.def.x, obj.def.z, 8, 28, idx * 1.1);
+      bot.position.copyFrom(p);
     }
     bot.root.position.copyFrom(bot.position);
     this.pickNextObjective(bot);
@@ -462,59 +511,70 @@ export class AISystem {
       cx = pick.def.x;
       cz = pick.def.z;
     }
-    const ang = Math.random() * Math.PI * 2 + salt;
-    const rad = 6 + Math.random() * 12;
-    let x = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cx + Math.cos(ang) * rad));
-    const z = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cz + Math.sin(ang) * rad));
-    const riverX = this.terrain.getRiverCenterX(z);
-    if (Math.abs(x - riverX) < 18 && Math.hypot(x - 4, z + 4) > 16) {
-      x = riverX + (x >= riverX ? 22 : -22);
-    }
-    return new Vector3(x, this.terrain.getHeightAt(x, z), z);
+    return this.pickDryPointNear(cx, cz, 6, 22, salt);
   }
 
   /**
-   * Routes infantry squads & AI vehicles cleanly across Armored Bridge C (4, -4, rotY=+0.22)
-   * using two-stage collinear lead-in waypoints (-46.5, 7.6) -> (-31, 4) -> (4, -4) -> (39, -12) -> (54.5, -15.6)
-   * so AI tanks and Humvees line up squarely parallel to the concrete parapets BEFORE climbing the ramp!
+   * Routes infantry squads & AI ground vehicles cleanly across ALL 6 connected archipelago bridges
+   * using precomputed island-graph BFS + collinear abutment lead-in/lead-out staging waypoints!
    */
-  private getRiverSafeTarget(pos: Vector3, dest: Vector3, out: Vector3, isVehicle = false): Vector3 {
-    const sideHere = pos.x - this.terrain.getRiverCenterX(pos.z);
-    const sideDest = dest.x - this.terrain.getRiverCenterX(dest.z);
-    const destNearBridge = Math.hypot(dest.x - 4, dest.z + 4) < 30;
-    const bCos = Math.cos(0.22);
-    const bSin = Math.sin(0.22);
-    const lx = (pos.x - 4) * bCos - (pos.z + 4) * bSin;
-    const lz = (pos.x - 4) * bSin + (pos.z + 4) * bCos;
-    const onBridgeCorridor = Math.abs(lz) < 5.0 && Math.abs(lx) < 37;
+  private getArchipelagoRouteTarget(pos: Vector3, dest: Vector3, out: Vector3, isVehicle = false): Vector3 {
+    const curIsl = this.terrain.getNearestIsland(pos.x, pos.z);
+    const dstIsl = this.terrain.getNearestIsland(dest.x, dest.z);
+    if (curIsl.id === dstIsl.id) {
+      return out.copyFrom(dest);
+    }
 
-    if ((sideHere * sideDest < 0 || (isVehicle && destNearBridge)) && !onBridgeCorridor) {
-      if (isVehicle) {
-        const leadX = sideHere < 0 ? -46.5 : 54.5;
-        const leadZ = sideHere < 0 ? 7.6 : -15.6;
-        const rampX = sideHere < 0 ? -31.0 : 39.0;
-        const rampZ = sideHere < 0 ? 4.0 : -12.0;
-        const alignedWithAxis = Math.abs(lz) < 4.5 && (sideHere < 0 ? lx < -28 : lx > 28);
-        if (!alignedWithAxis && Math.hypot(pos.x - leadX, pos.z - leadZ) > 9.5) {
-          return out.set(leadX, 0, leadZ);
-        }
-        if (Math.hypot(pos.x - rampX, pos.z - rampZ) > 7.5) {
-          return out.set(rampX, 0, rampZ);
-        }
-        return out.set(4, 0, -4);
-      }
-      const entryX = sideHere < 0 ? -31 : 39;
-      const entryZ = sideHere < 0 ? 4 : -12;
-      if (Math.hypot(pos.x - entryX, pos.z - entryZ) > 8.5) {
-        return out.set(entryX, 0, entryZ);
-      }
-      return out.set(4, 0, -4);
+    const bridge = this.nextBridgeTable.get(`${curIsl.id}->${dstIsl.id}`);
+    if (!bridge) {
+      return out.copyFrom(dest);
     }
-    if (onBridgeCorridor && sideHere * sideDest < 0) {
-      // Already aligned on the bridge deck: steer straight down the bridge centerline toward the far lead-out!
-      return sideHere < 0 ? out.set(50, 0, -14.5) : out.set(-42, 0, 6.5);
+
+    const forward = bridge.from === curIsl.id;
+    const ax = forward ? bridge.x1 : bridge.x2;
+    const az = forward ? bridge.z1 : bridge.z2;
+    const bx = forward ? bridge.x2 : bridge.x1;
+    const bz = forward ? bridge.z2 : bridge.z1;
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len;
+    const uz = dz / len;
+
+    // Project agent position into bridge centerline coordinates
+    const lx = (pos.x - bridge.cx) * bridge.cos - (pos.z - bridge.cz) * bridge.sin;
+    const lz = (pos.x - bridge.cx) * bridge.sin + (pos.z - bridge.cz) * bridge.cos;
+    const onCorridor = Math.abs(lz) < 5.2 && Math.abs(lx) <= bridge.halfSpan + 5.0;
+
+    // Far lead-out point solidly on destination island road beyond far abutment
+    const farLeadX = bx + ux * 16;
+    const farLeadZ = bz + uz * 16;
+
+    if (onCorridor) {
+      return out.set(farLeadX, 0, farLeadZ);
     }
-    return out.copyFrom(dest);
+
+    const nearLeadDist = isVehicle ? 16 : 9;
+    const nearLeadX = ax - ux * nearLeadDist;
+    const nearLeadZ = az - uz * nearLeadDist;
+    const distNearLead = Math.hypot(pos.x - nearLeadX, pos.z - nearLeadZ);
+    const distAbut = Math.hypot(pos.x - ax, pos.z - az);
+
+    if (isVehicle) {
+      const aligned = Math.abs(lz) < 4.5 && (forward ? lx < -bridge.halfSpan + 4 : lx > bridge.halfSpan - 4);
+      if (!aligned && distNearLead > 9.5) {
+        return out.set(nearLeadX, 0, nearLeadZ);
+      }
+      if (distAbut > 8.5) {
+        return out.set(ax, 0, az);
+      }
+      return out.set(farLeadX, 0, farLeadZ);
+    }
+
+    if (distAbut > 9.0) {
+      return out.set(ax, 0, az);
+    }
+    return out.set(farLeadX, 0, farLeadZ);
   }
 
   private pickNextObjective(bot: BotAgent): void {
@@ -647,7 +707,7 @@ export class AISystem {
     playerTeam: Team,
     isZoomed = false
   ): void {
-    const botCullDist = isZoomed ? 235 : 112;
+    const botCullDist = isZoomed ? 275 : 145;
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {
@@ -667,7 +727,7 @@ export class AISystem {
         continue;
       }
 
-      // Dynamic zoom-aware culling: 112m hip-fire keeps drawCalls < 170 on Apple Silicon, 235m when scoped/optic for valley sniping!
+      // Dynamic zoom-aware culling: 145m hip-fire keeps drawCalls < 175, 275m when scoped/optic for island-to-island sniping!
       const distToPlayer = Vector3.Distance(bot.position, playerPos);
       const showBot = !bot.vehicle && distToPlayer < botCullDist;
       if (bot.root.isEnabled() !== showBot) bot.root.setEnabled(showBot);
@@ -698,14 +758,13 @@ export class AISystem {
       if (bot.fireCooldown > 0) bot.fireCooldown -= dt;
       if (bot.rpgCooldown > 0) bot.rpgCooldown -= dt;
 
-      // AI bots crew unmanned team Tanks, Armored Jeeps, AND Attack Helicopters (live CAS air support!)
+      // AI bots crew unmanned team Tanks, Jeeps, Attack Helicopters, AND Naval Fleet (Patrol Boats, Warships, Submarines)!
       if (!bot.vehicle && Math.random() < dt * 0.28) {
         const vehs = this.vehicles.vehicles;
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
           if (!v.alive || v.homeTeam !== bot.stats.team || v.driverId) continue;
           if (v.type === 'helicopter') {
-            // RU Mi-28 Havoc launches CAS patrols right away; US AH-1Z stays available at HQ early for player!
             const canPilotHeli =
               (v.homeTeam === 'RU' && bot.id === 'ru_bot_1') ||
               (v.homeTeam === 'US' && bot.id === 'us_bot_1' && elapsedSec > 45);
@@ -716,8 +775,27 @@ export class AISystem {
               bot.root.setEnabled(false);
               break;
             }
+          } else if (isNavalVehicle(v.type)) {
+            // RU naval fleet deploys across the archipelago right away; US fleet stays reserved for player during opening 75s!
+            const canCaptainNaval =
+              (v.homeTeam === 'RU' &&
+                ((v.type === 'patrol_boat' && bot.id === 'ru_bot_2') ||
+                  (v.type === 'warship' && bot.id === 'ru_bot_3') ||
+                  (v.type === 'submarine' && bot.id === 'ru_bot_4'))) ||
+              (v.homeTeam === 'US' &&
+                elapsedSec > 75 &&
+                ((v.type === 'patrol_boat' && bot.id === 'us_bot_2') ||
+                  (v.type === 'warship' && bot.id === 'us_bot_3') ||
+                  (v.type === 'submarine' && bot.id === 'us_bot_4')));
+            if (canCaptainNaval) {
+              v.driverId = bot.id;
+              v.team = bot.stats.team;
+              bot.vehicle = v;
+              bot.root.setEnabled(false);
+              bot.navalWaypointIdx = v.homeTeam === 'RU' ? 2 : 0;
+              break;
+            }
           } else if (v.type === 'tank' || v.type === 'jeep') {
-            // Keep primary US HQ Abrams (us_tank_1) available for player Direct HQ Deploy during opening 45s!
             if (v.id === 'us_tank_1' && elapsedSec < 45) continue;
             if (Vector3.Distance(bot.position, v.position) < 28) {
               v.driverId = bot.id;
@@ -730,13 +808,19 @@ export class AISystem {
         }
       }
 
-      // Staggered ~4.5 Hz enemy visibility & terrain/AABB LOS scan (50x faster than 240 Hz O(N^2) scanning!)
-      this.tmpEye.set(bot.position.x, bot.position.y + (bot.vehicle ? 2.2 : 1.5), bot.position.z);
+      // Staggered ~4.5 Hz enemy visibility & terrain/AABB LOS scan
+      this.tmpEye.set(bot.position.x, bot.position.y + (bot.vehicle ? 2.6 : 1.5), bot.position.z);
       bot.scanTimer -= dt;
       if (bot.scanTimer <= 0) {
         bot.scanTimer = 0.20 + (bi % 5) * 0.015;
         let found = false;
-        let bestDist = bot.vehicle ? (bot.vehicle.type === 'helicopter' ? 165 : 140) : 95;
+        let bestDist = bot.vehicle
+          ? bot.vehicle.type === 'warship'
+            ? 215
+            : isNavalVehicle(bot.vehicle.type) || bot.vehicle.type === 'helicopter'
+            ? 180
+            : 145
+          : 100;
 
         if (playerAlive && bot.stats.team !== playerTeam) {
           if (distToPlayer < bestDist) {
@@ -754,7 +838,7 @@ export class AISystem {
           if (!other.alive || other.stats.team === bot.stats.team) continue;
           const d = Vector3.Distance(bot.position, other.position);
           if (d < bestDist) {
-            const aimY = other.isCrouching ? 0.78 : 1.05;
+            const aimY = other.vehicle ? 2.2 : other.isCrouching ? 0.78 : 1.05;
             this.tmpTargetEye.set(other.position.x, other.position.y + aimY, other.position.z);
             if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
               bestDist = d;
@@ -774,15 +858,16 @@ export class AISystem {
         this.tmpNearestPos.copyFrom(bot.cachedEnemyPos);
       }
 
-      // AI Engineers engage visible CREWED enemy armor/aircraft with real anti-tank RPG-7 rockets (never grief unmanned runway jets!)
+      // AI Engineers engage visible CREWED enemy armor/aircraft/ships with real anti-tank RPG-7 rockets!
       if (!bot.vehicle && bot.stats.classId === 'engineer' && bot.rpgCooldown <= 0) {
         const vehs = this.vehicles.vehicles;
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
           if (!v.alive || !v.driverId || v.team === bot.stats.team || !v.team) continue;
+          if (v.type === 'submarine' && v.subDepth > 2.5) continue;
           const dv = Vector3.Distance(bot.position, v.position);
-          if (dv > 14 && dv < 88) {
-            this.tmpTargetEye.set(v.position.x, v.position.y + 1.4, v.position.z);
+          if (dv > 14 && dv < 95) {
+            this.tmpTargetEye.set(v.position.x, v.position.y + 1.6, v.position.z);
             if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
               this.tmpAim
                 .set(
@@ -821,11 +906,10 @@ export class AISystem {
         }
       }
 
-      // AI COMBINED-ARMS VEHICLE COMMANDERS (Tanks, Jeeps & CAS Attack Helicopters!)
+      // AI COMBINED-ARMS VEHICLE COMMANDERS (Tanks, Jeeps, CAS Helicopters, Patrol Boats, Warships & Submarines!)
       if (bot.vehicle) {
         const v = bot.vehicle;
         if (!v.alive) {
-          // Vehicle destroyed with AI crew aboard -> credit crew KIA directly to the attacker who destroyed the vehicle!
           if (this.activeOnBotKilled) {
             this.killBot(
               bot,
@@ -850,23 +934,23 @@ export class AISystem {
         bot.position.copyFrom(v.position);
 
         if (v.type === 'helicopter') {
-          // Sweeping CAS Attack Helicopter patrol orbit across Caspian Valley (30mm cannon strafing runs!)
-          const orbitAngle = elapsedSec * 0.24 + (v.homeTeam === 'RU' ? 0 : Math.PI);
-          const orbitX = Math.cos(orbitAngle) * 112;
-          const orbitZ = Math.sin(orbitAngle) * 86;
-          const groundBelow = this.terrain.getGroundHeightOnly(v.position.x, v.position.z);
-          const targetAlt = Math.max(30, groundBelow + 24);
+          // Sweeping CAS Attack Helicopter patrol orbit across the 880m Iron Archipelago!
+          const orbitAngle = elapsedSec * 0.18 + (v.homeTeam === 'RU' ? 0 : Math.PI);
+          const orbitX = Math.cos(orbitAngle) * 215;
+          const orbitZ = Math.sin(orbitAngle) * 185;
+          const groundBelow = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(v.position.x, v.position.z));
+          const targetAlt = Math.max(34, groundBelow + 26);
           const climb = Math.max(-1, Math.min(1, (targetAlt - v.position.y) * 0.14));
           const dxH = orbitX - v.position.x;
           const dzH = orbitZ - v.position.z;
           const desiredYaw =
-            hasNearestEnemy && nearestEnemyDist < 120
+            hasNearestEnemy && nearestEnemyDist < 150
               ? Math.atan2(this.tmpNearestPos.x - v.position.x, this.tmpNearestPos.z - v.position.z)
               : Math.atan2(dxH, dzH);
           const diffH = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
           const yawIn = Math.max(-1, Math.min(1, diffH * 1.4));
           this.vehicles.flyHelicopter(v, dt, 0.72, yawIn, climb, 0.12);
-          if (hasNearestEnemy && nearestEnemyDist < 145 && Math.abs(diffH) < 0.45 && v.primaryCooldown <= 0) {
+          if (hasNearestEnemy && nearestEnemyDist < 165 && Math.abs(diffH) < 0.45 && v.primaryCooldown <= 0) {
             this.tmpAim
               .set(
                 this.tmpNearestPos.x - v.position.x,
@@ -879,21 +963,111 @@ export class AISystem {
           continue;
         }
 
+        if (isNavalVehicle(v.type)) {
+          // AI Naval Captain: navigates deep shipping channels around islands & under bridges, engaging enemy vessels & shores!
+          const wp = NAVAL_PATROL_WAYPOINTS[bot.navalWaypointIdx % NAVAL_PATROL_WAYPOINTS.length];
+          const dxW = wp.x - v.position.x;
+          const dzW = wp.z - v.position.z;
+          if (Math.hypot(dxW, dzW) < 42) {
+            bot.navalWaypointIdx = (bot.navalWaypointIdx + 1) % NAVAL_PATROL_WAYPOINTS.length;
+          }
+          const desiredYaw = Math.atan2(dxW, dzW);
+          const diffW = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
+          let steer = Math.max(-1, Math.min(1, diffW * 1.45));
+          let throttle = Math.abs(diffW) > 1.25 ? 0.35 : 0.78;
+
+          // Deep-water forward feeler probes so AI vessels steer cleanly around island shores & bridge piers!
+          const probeLen = v.type === 'warship' ? 32 : v.type === 'submarine' ? 28 : 20;
+          const minDraft = v.type === 'patrol_boat' ? 2.0 : 4.2;
+          const frontClear = this.terrain.isNavigableWater(
+            v.position.x + Math.sin(v.yaw) * probeLen,
+            v.position.z + Math.cos(v.yaw) * probeLen,
+            minDraft
+          );
+          if (!frontClear) {
+            const leftClear = this.terrain.isNavigableWater(
+              v.position.x + Math.sin(v.yaw - 0.65) * probeLen,
+              v.position.z + Math.cos(v.yaw - 0.65) * probeLen,
+              minDraft
+            );
+            const rightClear = this.terrain.isNavigableWater(
+              v.position.x + Math.sin(v.yaw + 0.65) * probeLen,
+              v.position.z + Math.cos(v.yaw + 0.65) * probeLen,
+              minDraft
+            );
+            steer = rightClear && !leftClear ? 1.0 : leftClear && !rightClear ? -1.0 : bot.vehRecoverSteer;
+            throttle = !leftClear && !rightClear ? -0.55 : 0.4;
+          }
+
+          let ascendSub = false;
+          let diveSub = false;
+          if (v.type === 'submarine') {
+            // Cycle smoothly between periscope patrol (-3.6m) and stealth deep cruise (-9.5m)
+            const desiredSubDepth = Math.sin(elapsedSec * 0.14 + bi) > 0.1 ? 3.6 : 9.5;
+            if (v.subDepth < desiredSubDepth - 0.5) diveSub = true;
+            else if (v.subDepth > desiredSubDepth + 0.5) ascendSub = true;
+          }
+
+          this.vehicles.driveNavalVessel(v, dt, throttle, steer, ascendSub, diveSub);
+
+          // Target nearest enemy naval craft or visible shore enemy
+          let hasShipTarget = false;
+          let targetDist = v.type === 'warship' ? 210 : 175;
+          const vehs = this.vehicles.vehicles;
+          for (let vi = 0; vi < vehs.length; vi++) {
+            const ev = vehs[vi];
+            if (!ev.alive || !ev.driverId || ev.team === bot.stats.team || !ev.team) continue;
+            const d = Vector3.Distance(v.position, ev.position);
+            if (d < targetDist) {
+              targetDist = d;
+              this.tmpToEnemy.set(
+                ev.position.x - v.position.x,
+                ev.position.y + 1.8 - (v.position.y + 3.0),
+                ev.position.z - v.position.z
+              );
+              hasShipTarget = true;
+            }
+          }
+          if (!hasShipTarget && hasNearestEnemy && nearestEnemyDist < targetDist) {
+            targetDist = nearestEnemyDist;
+            this.tmpToEnemy.set(
+              this.tmpNearestPos.x - v.position.x,
+              this.tmpNearestPos.y - (v.position.y + 3.0),
+              this.tmpNearestPos.z - v.position.z
+            );
+            hasShipTarget = true;
+          }
+
+          if (hasShipTarget) {
+            v.turretYaw = Math.atan2(this.tmpToEnemy.x, this.tmpToEnemy.z);
+            v.turretPitch = Math.atan2(this.tmpToEnemy.y, Math.hypot(this.tmpToEnemy.x, this.tmpToEnemy.z));
+            this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
+            if (v.primaryCooldown <= 0) {
+              this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
+            } else if (v.secondaryCooldown <= 0 && targetDist < 140) {
+              this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
+            }
+          } else {
+            v.turretYaw = v.yaw;
+          }
+          continue;
+        }
+
         const obj = this.conquest.objectives[bot.targetObjectiveIdx];
         this.tmpObjDest.set(obj.def.x, 0, obj.def.z);
         const distObj = Math.hypot(this.tmpObjDest.x - v.position.x, this.tmpObjDest.z - v.position.z);
         if (distObj < 20) this.pickNextObjective(bot);
 
-        this.getRiverSafeTarget(v.position, this.tmpObjDest, this.tmpNav, true);
-        // Riverbank guardrail: if NOT on the bridge deck and 9m ahead drops into water, steer cleanly to the near bridgehead!
+        this.getArchipelagoRouteTarget(v.position, this.tmpObjDest, this.tmpNav, true);
+        // Coastal shoreline guardrail: if NOT on a bridge deck and 9.5m ahead drops into ocean, pull back toward island center!
         const walkNow = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z);
         if (!walkNow.onBridge) {
           const lookX = v.position.x + Math.sin(v.yaw) * 9.5;
           const lookZ = v.position.z + Math.cos(v.yaw) * 9.5;
           const lookY = this.terrain.getWalkableHeightAt(lookX, v.position.y, lookZ);
           if (!lookY.onBridge && this.terrain.getWaterDepthAt(lookX, lookY.y, lookZ) > 0.30) {
-            const side = v.position.x - this.terrain.getRiverCenterX(v.position.z);
-            this.tmpNav.set(side < 0 ? -36 : 44, 0, side < 0 ? 5 : -13);
+            const isl = this.terrain.getNearestIsland(v.position.x, v.position.z);
+            this.tmpNav.set(isl.x, 0, isl.z);
           }
         }
         const navDx = this.tmpNav.x - v.position.x;
@@ -903,7 +1077,7 @@ export class AISystem {
         let steer = Math.max(-1, Math.min(1, diff * 1.8));
         let throttle = distObj > 16 ? (Math.abs(diff) > 1.1 ? 0.25 : 0.85) : 0;
 
-        // Forward OBB obstacle avoidance feeler probes + automatic reverse-out stuck recovery (never wedge on bunkers/parapets!)
+        // Forward OBB obstacle avoidance feeler probes + automatic reverse-out stuck recovery
         if (throttle > 0.1) {
           this.tmpProbeStart.set(v.position.x, v.position.y + 1.3, v.position.z);
           const probeLen = v.type === 'tank' ? 8.5 : 7.0;
@@ -969,10 +1143,10 @@ export class AISystem {
           );
           v.turretYaw = Math.atan2(this.tmpToEnemy.x, this.tmpToEnemy.z);
           v.turretPitch = Math.atan2(this.tmpToEnemy.y, Math.hypot(this.tmpToEnemy.x, this.tmpToEnemy.z));
-          if (nearestEnemyDist < 125 && v.primaryCooldown <= 0) {
+          if (nearestEnemyDist < 130 && v.primaryCooldown <= 0) {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
             this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
-          } else if (v.type === 'tank' && nearestEnemyDist < 75 && v.secondaryCooldown <= 0) {
+          } else if (v.type === 'tank' && nearestEnemyDist < 80 && v.secondaryCooldown <= 0) {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
             this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
           }
@@ -1073,7 +1247,7 @@ export class AISystem {
         }
       } else {
         bot.isCrouching = false;
-        this.getRiverSafeTarget(bot.position, bot.waypoint, this.tmpNav);
+        this.getArchipelagoRouteTarget(bot.position, bot.waypoint, this.tmpNav);
         const ndx = this.tmpNav.x - bot.position.x;
         const ndz = this.tmpNav.z - bot.position.z;
         const nlen = Math.hypot(ndx, ndz) || 1;

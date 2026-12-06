@@ -151,7 +151,7 @@
       <div class="optic-bottom-bar">
         <div class="optic-shell-status">
           <div class="optic-bar-head">
-            <span class="optic-label">120MM APFSDS-T</span>
+            <span class="optic-label" id="tank-optic-shell-lbl">120MM APFSDS-T</span>
             <span id="tank-shell-ready">READY</span>
           </div>
           <div class="optic-reload-track"><div id="tank-reload-fill"></div></div>
@@ -184,7 +184,7 @@
           <span class="optic-sub">HULL / TURRET</span>
         </div>
         <div class="optic-controls-hint">
-          <span>[LMB] 120MM • [RMB] COAX</span>
+          <span id="tank-optic-ctrl-hint">[LMB] 120MM • [RMB] COAX</span>
           <span>[SCROLL] ZOOM • [T] FLIR • [C] 3P</span>
         </div>
       </div>
@@ -225,7 +225,7 @@
     <div class="veh-ctrl-dock">
       <div class="veh-ctrl-bar tank-bar">
         <span><b>WASD</b> DRIVE</span>
-        <span><b>LMB</b> 120MM</span>
+        <span id="tank-3p-lmb-hint"><b>LMB</b> 120MM</span>
         <span><b>RMB</b> COAX</span>
         <span><b>C</b> 1P</span>
         <span><b>T</b> FLIR</span>
@@ -373,6 +373,48 @@
     </div>
   </div>
 
+  <!-- Naval Fleet Command HUD (Patrol Boats, Destroyers/Warships & Attack Submarines) -->
+  <div id="naval-hud" class="hidden">
+    <div class="naval-1p-optic"></div>
+    <div id="naval-vessel-tag">ARLEIGH BURKE DDG // AEGIS FCS</div>
+    <div class="naval-reticle">
+      <svg class="naval-reticle-svg" viewBox="0 0 180 140" width="180" height="140">
+        <!-- Naval Rangefinder Horizontal Lead Stadia -->
+        <line x1="16" y1="70" x2="64" y2="70" stroke="rgba(125, 211, 252, 0.90)" stroke-width="1.8" />
+        <line x1="116" y1="70" x2="164" y2="70" stroke="rgba(125, 211, 252, 0.90)" stroke-width="1.8" />
+        <line x1="34" y1="64" x2="34" y2="76" stroke="rgba(125, 211, 252, 0.72)" stroke-width="1.3" />
+        <line x1="50" y1="66" x2="50" y2="74" stroke="rgba(125, 211, 252, 0.72)" stroke-width="1.3" />
+        <line x1="130" y1="66" x2="130" y2="74" stroke="rgba(125, 211, 252, 0.72)" stroke-width="1.3" />
+        <line x1="146" y1="64" x2="146" y2="76" stroke="rgba(125, 211, 252, 0.72)" stroke-width="1.3" />
+        <!-- Vertical Elevation Stadia -->
+        <line x1="90" y1="24" x2="90" y2="54" stroke="rgba(125, 211, 252, 0.78)" stroke-width="1.5" />
+        <line x1="90" y1="86" x2="90" y2="116" stroke="rgba(125, 211, 252, 0.78)" stroke-width="1.5" />
+        <line x1="83" y1="98" x2="97" y2="98" stroke="rgba(240, 248, 255, 0.72)" stroke-width="1.3" />
+        <line x1="85" y1="108" x2="95" y2="108" stroke="rgba(240, 248, 255, 0.56)" stroke-width="1.2" />
+        <!-- Central Aiming Diamond & Pip -->
+        <polygon points="90,58 102,70 90,82 78,70" fill="none" stroke="#38bdf8" stroke-width="1.8" />
+        <circle cx="90" cy="70" r="2.2" fill="#fbbf24" />
+      </svg>
+      <div class="naval-reticle-readout">
+        <span id="naval-reticle-status">127MM RDY</span>
+        <span id="naval-depth-pill" class="hidden">SURFACE 0.0M</span>
+      </div>
+    </div>
+    <div class="veh-ctrl-dock">
+      <div class="veh-ctrl-bar naval-bar" id="naval-ctrl-bar">
+        <span><b>WASD</b> HELM</span>
+        <span><b>LMB</b> 127MM</span>
+        <span><b>RMB</b> CIWS</span>
+        <span><b>C</b> 1P FCS</span>
+        <span><b>T</b> FLIR</span>
+        <span><b>ALT</b> 360°</span>
+        <span><b>SCROLL</b> ZOOM</span>
+        <span><b>X</b> SMOKE</span>
+        <span><b>E</b> EXIT</span>
+      </div>
+    </div>
+  </div>
+
   <!-- Active Combat HUD -->
   <div id="combat-hud" class="hidden">
     <!-- Top Center: Compass + Ticket Bar + Capture Progress -->
@@ -466,7 +508,7 @@
       <div class="minimap-shell">
         <canvas id="minimap-canvas" width="210" height="210"></canvas>
         <div class="minimap-footer">
-          <span id="hud-sector-name">CASPIAN VALLEY</span>
+          <span id="hud-sector-name">IRON ARCHIPELAGO</span>
           <span id="hud-class-badge">ASSAULT</span>
         </div>
       </div>
@@ -517,7 +559,7 @@
         <div class="t3p-bars">
           <div class="t3p-bar-item">
             <div class="t3p-bar-head">
-              <span>120MM APFSDS-T</span>
+              <span id="tank-3p-shell-lbl">120MM APFSDS-T</span>
               <span id="tank-3p-shell-status" class="t3p-val ready">READY</span>
             </div>
             <div class="t3p-track"><div id="tank-3p-reload-fill"></div></div>
@@ -584,6 +626,54 @@
         </div>
       </div>
 
+      <!-- Dedicated Naval Fleet Helm & Depth/Weapon Telemetry Cluster (Patrol Boat, Warship & Submarine) -->
+      <div id="naval-dash" class="hidden">
+        <div class="jd-top-row">
+          <div class="jd-azimuth">
+            <svg viewBox="0 0 80 80" width="46" height="46">
+              <!-- Ship Hull Silhouette -->
+              <path d="M 40 10 L 52 28 L 50 66 L 30 66 L 28 28 Z" fill="rgba(56,189,248,0.14)" stroke="#38bdf8" stroke-width="2" />
+              <line x1="40" y1="14" x2="40" y2="62" stroke="rgba(56,189,248,0.35)" stroke-width="1" />
+              <!-- Naval Turret / Periscope Bearing -->
+              <g id="naval-turret-svg" transform="rotate(0 40 40)">
+                <circle cx="40" cy="38" r="8" fill="rgba(251,191,36,0.20)" stroke="#fbbf24" stroke-width="1.8" />
+                <line x1="40" y1="30" x2="40" y2="7" stroke="#fbbf24" stroke-width="2.4" />
+              </g>
+            </svg>
+            <div class="jd-az-meta">
+              <span class="t3p-title" id="naval-az-title">BEARING</span>
+              <span id="naval-turret-deg">00°</span>
+            </div>
+          </div>
+          <div class="jd-drive-block">
+            <div class="jd-spd-row">
+              <span id="naval-speed">00</span>
+              <span class="t3p-unit">KTS</span>
+            </div>
+            <div class="jd-gear-row">
+              <span id="naval-gear" class="gear-pill neut">STOP</span>
+              <span id="naval-depth-badge" class="water-pill hidden">SURF</span>
+            </div>
+          </div>
+        </div>
+        <div class="jd-bars">
+          <div class="t3p-bar-item">
+            <div class="t3p-bar-head">
+              <span id="naval-pri-lbl">127MM DECK GUN</span>
+              <span id="naval-pri-status" class="t3p-val ready">READY</span>
+            </div>
+            <div class="t3p-track"><div id="naval-pri-fill"></div></div>
+          </div>
+          <div class="t3p-bar-item">
+            <div class="t3p-bar-head">
+              <span id="naval-sec-lbl">20MM CIWS</span>
+              <span id="naval-sec-status" class="t3p-val">COOL</span>
+            </div>
+            <div class="t3p-track"><div id="naval-sec-fill"></div></div>
+          </div>
+        </div>
+      </div>
+
       <div id="vehicle-vitals-panel" class="hidden">
         <div class="veh-header">
           <span id="veh-hud-name">M1A2 ABRAMS</span>
@@ -633,7 +723,7 @@
   <div id="loading-screen">
     <div class="loading-backdrop"></div>
     <div class="loading-content">
-      <div class="loading-kicker">OPERATION IRON HORIZON // CONQUEST LARGE 32P</div>
+      <div class="loading-kicker">OPERATION IRON ARCHIPELAGO // CONQUEST LARGE 32P</div>
       <h1 class="loading-title">BATTLEFIELD<span>IRON HORIZON</span></h1>
       <div class="loading-bar-wrap">
         <div class="loading-bar-track"><div id="loading-bar-fill"></div></div>
@@ -643,9 +733,9 @@
         </div>
       </div>
       <div class="loading-briefing">
-        <div class="brief-item"><span>OBJECTIVES</span>Capture & hold A–E across Caspian Valley to bleed enemy tickets.</div>
-        <div class="brief-item"><span>COMBINED ARMS</span>Command M1A2/T-90AM Tanks, Humvee/Tigr Scouts & AH-64D/Mi-28N Helicopters.</div>
-        <div class="brief-item"><span>LEVOLUTION</span>Destroy the 45m Comm Tower supports at Objective E to topple it live.</div>
+        <div class="brief-item"><span>ARCHIPELAGO</span>Battle across 7 bridge-linked islands &amp; open straits (880m × 880m) to control A–E.</div>
+        <div class="brief-item"><span>LAND • SEA • AIR</span>Command Tanks, Humvees, Helicopters, Fighter Jets, Patrol Boats, Warships &amp; Submarines.</div>
+        <div class="brief-item"><span>LEVOLUTION</span>Destroy the 45m Comm Tower supports at Tower Ridge (E) to topple it live.</div>
       </div>
     </div>
   </div>
@@ -654,9 +744,9 @@
   <div id="main-menu" class="hidden">
     <div class="menu-gradient-veil"></div>
     <div class="menu-panel">
-      <div class="menu-eyebrow">COMBINED-ARMS TACTICAL SANDBOX // BABYLON.JS</div>
+      <div class="menu-eyebrow">COMBINED-ARMS LAND • SEA • AIR SANDBOX // BABYLON.JS</div>
       <h1 class="menu-logo">BATTLEFIELD<span class="logo-sub">IRON HORIZON</span></h1>
-      <p class="menu-tagline">32-combatant Conquest Large across Caspian Valley. Four specialized classes, true projectile ballistics, armor &amp; air combat, destructible cover, and real-time Comm Tower Levolution.</p>
+      <p class="menu-tagline">32-combatant Conquest Large across the 880m Iron Archipelago. Seven bridge-linked islands, Patrol Boats, Warships, diving Submarines, Tanks, Helicopters, Fighter Jets, destructible cover &amp; Comm Tower Levolution.</p>
 
       <div class="menu-actions">
         <button id="btn-enter-battle" class="btn-primary-bf">
@@ -690,16 +780,16 @@
           <div><span>WASD / SHIFT / CTRL</span> Move / Sprint / Crouch</div>
           <div><span>LMB / RMB or V / SCROLL</span> Fire / Aim / Scope Zoom</div>
           <div><span>1 / 2 / 3 / G / F</span> Loadout / Gadget / Frag / Detonate C4</div>
-          <div><span>Q / E / TAB / P</span> Spot / Enter or Hijack Veh / Score / Pause</div>
-          <div class="ctrl-wide"><span>VEHICLES</span> [C] 1P/3P • [ALT] 360° Free-Look • [SCROLL] Zoom • [T] FLIR • [X] Smoke/Flares</div>
-          <div class="ctrl-wide"><span>AIRCRAFT</span> Heli: Shift/Ctrl Coll, W/S/A/D Cyclic, H Hover • Jet: W/S Thr, Shift High-Alpha, R+Mouse Roll</div>
+          <div><span>Q / E / TAB / P</span> Spot / Vehicle / Score / Pause</div>
+          <div class="ctrl-wide"><span>VEHICLES &amp; NAVAL</span> [C] 1P/Periscope • [ALT] 360° • [T] FLIR • Sub: [SHIFT/CTRL] Ascend/Dive • [X] Decoys</div>
+          <div class="ctrl-wide"><span>AIRCRAFT</span> Heli: Shift/Ctrl Coll, WASD Cyclic, H Hover • Jet: W/S Thr, Shift Hi-Alpha, R+Mouse Roll</div>
         </div>
       </div>
     </div>
 
     <div class="menu-live-badge">
       <span class="live-dot"></span>
-      LIVE 32P SKIRMISH IN PROGRESS — CASPIAN VALLEY
+      LIVE 32P SKIRMISH IN PROGRESS — IRON ARCHIPELAGO
     </div>
   </div>
 
@@ -707,18 +797,18 @@
   <div id="deploy-screen" class="hidden">
     <div class="deploy-top-bar">
       <div class="deploy-map-info">
-        <span class="deploy-mode">CONQUEST LARGE</span>
-        <span class="deploy-map-name">CASPIAN VALLEY</span>
+        <span class="deploy-mode">CONQUEST LARGE • 880M</span>
+        <span class="deploy-map-name">IRON ARCHIPELAGO</span>
       </div>
       <div class="deploy-tickets">
         <span class="dt-us">US <strong id="deploy-tickets-us">250</strong></span>
         <span class="dt-vs">VS</span>
         <span class="dt-ru"><strong id="deploy-tickets-ru">250</strong> RU</span>
       </div>
-      <div class="deploy-spawn-hint" id="deploy-selected-label">SPAWN POINT: US MAIN HQ</div>
+      <div class="deploy-spawn-hint" id="deploy-selected-label">SPAWN POINT: US NAVAL BASE</div>
     </div>
 
-    <!-- Clickable Tactical Map Spawn Nodes + Direct HQ Vehicle Deploy over live 3D Caspian Valley -->
+    <!-- Clickable Tactical Map Spawn Nodes + Direct HQ/Harbor/Airfield Vehicle Deploy over live 3D Iron Archipelago -->
     <div id="deploy-map-layer">
       <div class="deploy-center-col">
         <div id="deploy-map-frame">
@@ -731,6 +821,9 @@
             <span><i class="leg-ico leg-jeep">▲</i> JEEP</span>
             <span><i class="leg-ico leg-heli">✕</i> HELI</span>
             <span><i class="leg-ico leg-jet">✈</i> JET</span>
+            <span><i class="leg-ico leg-naval">▲</i> BOAT</span>
+            <span><i class="leg-ico leg-naval">◆</i> WARSHIP</span>
+            <span><i class="leg-ico leg-naval">⬬</i> SUB</span>
             <span><i class="leg-ico leg-us">●</i> US</span>
             <span><i class="leg-ico leg-ru">●</i> RU</span>
           </div>
@@ -739,7 +832,10 @@
             <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank">■ M1A2 <b id="veh-cnt-tank">2</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep">▲ HUMVEE <b id="veh-cnt-jeep">1</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli">✕ APACHE <b id="veh-cnt-heli">1</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet">✈ F-15E JET <b id="veh-cnt-jet">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet">✈ F-15E <b id="veh-cnt-jet">1</b></button>
+            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_BOAT" id="veh-btn-boat">▲ BOAT <b id="veh-cnt-boat">1</b></button>
+            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SHIP" id="veh-btn-ship">◆ WARSHIP <b id="veh-cnt-ship">1</b></button>
+            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SUB" id="veh-btn-sub">⬬ SUB <b id="veh-cnt-sub">1</b></button>
           </div>
         </div>
       </div>
@@ -764,7 +860,7 @@
       <div class="sb-header">
         <div>
           <div class="sb-mode">CONQUEST LARGE // 32 COMBATANTS</div>
-          <div class="sb-map">CASPIAN VALLEY</div>
+          <div class="sb-map">IRON ARCHIPELAGO</div>
         </div>
         <div class="sb-ticket-summary">
           <span class="sb-us">US COALITION <strong id="sb-us-tickets">250</strong></span>
@@ -790,7 +886,7 @@
   <div id="pause-menu" class="hidden">
     <div class="pause-panel">
       <div class="pause-eyebrow">TACTICAL PAUSE</div>
-      <h2>CASPIAN VALLEY // CONQUEST</h2>
+      <h2>IRON ARCHIPELAGO // CONQUEST</h2>
       <div class="pause-actions">
         <button id="btn-resume" class="btn-primary-bf">RESUME COMBAT</button>
         <button id="btn-redeploy" class="btn-secondary-bf">REDEPLOY / CHANGE CLASS</button>
@@ -824,7 +920,7 @@
   <!-- End of Round Screen -->
   <div id="gameover-screen" class="hidden">
     <div class="gameover-panel">
-      <div class="go-kicker" id="go-kicker">ROUND CONCLUDED // CASPIAN VALLEY</div>
+      <div class="go-kicker" id="go-kicker">ROUND CONCLUDED // IRON ARCHIPELAGO</div>
       <h1 id="go-title">VICTORY</h1>
       <div class="go-tickets">
         <span class="us">US: <strong id="go-us-tickets">124</strong></span>
