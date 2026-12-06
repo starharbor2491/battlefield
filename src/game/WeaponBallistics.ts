@@ -223,22 +223,41 @@ export class WeaponBallistics {
   private createOrdnanceNode(kind: Exclude<ProjectileKind, 'bullet'>): TransformNode {
     const seq = ++this.projSeq;
     if (kind === 'rocket') {
+      const pivot = new TransformNode(`pool_rkt_pivot_${seq}`, this.scene);
       const rInst = this.assets.instantiate('weapon_rocket', `pool_rkt_${seq}`, false);
       if (rInst) {
-        const rotY = this.assets.detectWeaponForwardRotY(rInst.root);
-        this.assets.normalizeTransform(rInst.root, { targetLength: 0.92, rotY, groundAtZero: false });
+        // weapon_rocket.glb is authored upright (+Y = warhead nose, -Y = rocket motor tail, total length = 0.433m).
+        // Normalize along its true longest axis (targetHeight -> 0.92m), then pitch +90 deg around X inside
+        // an unscaled pivot so the warhead nose strictly points along local +Z (matching pivot.lookAt()!).
+        const rawNorm = this.assets.normalizeTransform(rInst.root, { targetHeight: 0.92, groundAtZero: false });
+        if (rawNorm.size.y >= Math.max(rawNorm.size.x, rawNorm.size.z) * 1.15) {
+          rInst.root.rotation.set(Math.PI * 0.5, 0, 0);
+        } else {
+          const rotY = this.assets.detectWeaponForwardRotY(rInst.root);
+          this.assets.normalizeTransform(rInst.root, { targetLength: 0.92, rotY, groundAtZero: false });
+          rInst.root.rotation.set(0, 0, 0);
+        }
+        rInst.root.parent = pivot;
         for (const rm of rInst.meshes) rm.isPickable = false;
-        const plume = MeshBuilder.CreateBox(`pool_rkt_plume_${seq}`, { width: 0.14, height: 0.14, depth: 0.85 }, this.scene);
+
+        // Tapered glowing rocket motor exhaust plume parented directly on the unscaled pivot behind the tail nozzle (-Z)
+        const plume = MeshBuilder.CreateCylinder(
+          `pool_rkt_plume_${seq}`,
+          { diameterTop: 0.11, diameterBottom: 0.02, height: 0.68, tessellation: 8 },
+          this.scene
+        );
         plume.material = this.rocketMat;
-        plume.position.set(0, 0, -0.78);
-        plume.parent = rInst.root;
+        plume.rotation.x = Math.PI * 0.5;
+        plume.position.set(0, 0, -0.74);
+        plume.parent = pivot;
         plume.isPickable = false;
-        return rInst.root;
+        return pivot;
       }
-      const m = MeshBuilder.CreateBox(`pool_ord_${seq}`, { width: 0.18, height: 0.18, depth: 1.6 }, this.scene);
+      const m = MeshBuilder.CreateBox(`pool_ord_${seq}`, { width: 0.14, height: 0.14, depth: 0.95 }, this.scene);
       m.material = this.rocketMat;
+      m.parent = pivot;
       m.isPickable = false;
-      return m;
+      return pivot;
     }
     if (kind === 'tank_shell') {
       const m = MeshBuilder.CreateBox(`pool_shell_${seq}`, { width: 0.18, height: 0.18, depth: 3.2 }, this.scene);
@@ -247,10 +266,13 @@ export class WeaponBallistics {
       return m;
     }
     if (kind === 'bomb') {
-      const m = MeshBuilder.CreateCylinder(`pool_bomb_${seq}`, { diameter: 0.45, height: 1.8, tessellation: 8 }, this.scene);
+      const pivot = new TransformNode(`pool_bomb_pivot_${seq}`, this.scene);
+      const m = MeshBuilder.CreateCylinder(`pool_bomb_${seq}`, { diameter: 0.42, height: 1.65, tessellation: 10 }, this.scene);
       m.material = this.rocketMat;
+      m.rotation.x = Math.PI * 0.5;
+      m.parent = pivot;
       m.isPickable = false;
-      return m;
+      return pivot;
     }
     const gInst = this.assets.instantiate('weapon_grenade', `pool_frag_${seq}`, false);
     if (gInst) {
@@ -587,18 +609,18 @@ export class WeaponBallistics {
         if (!s.alive || s.id === p.ownerId || s.team === p.team) continue;
         this.tmpHead.set(s.position.x, s.position.y + s.height - 0.16, s.position.z);
         const distHead = this.pointToSegmentDist(this.tmpHead, p.prevPos, p.pos);
-        const isHeadshot = distHead <= 0.24;
+        const isHeadshot = distHead <= 0.21;
         const distBody = isHeadshot
           ? distHead
           : this.segmentToVerticalSegmentDist(
               p.prevPos,
               p.pos,
               s.position.x,
-              s.position.y + 0.22,
-              s.position.y + s.height - 0.20,
+              s.position.y + 0.18,
+              s.position.y + s.height - 0.22,
               s.position.z
             );
-        if (isHeadshot || distBody <= 0.44) {
+        if (isHeadshot || distBody <= 0.35) {
           const dmg = p.damage * (isHeadshot ? p.headshotMult : 1.0);
           this.tmpHitDir.copyFrom(p.vel).normalize();
           this.tmpNegDir.set(-this.tmpHitDir.x, -this.tmpHitDir.y, -this.tmpHitDir.z);

@@ -68,9 +68,61 @@
       <text x="538" y="466" fill="rgba(255,120,80,0.85)" font-family="JetBrains Mono, monospace" font-size="9">8</text>
     </svg>
     <div class="scope-telemetry">
-      <div class="scope-stat">ZOOM <span>6.0x</span></div>
+      <div class="scope-stat">ZOOM <span id="scope-zoom">6.0x</span></div>
       <div class="scope-stat">RANGE <span id="scope-range">---m</span></div>
       <div class="scope-stat" id="scope-breath-status">HOLD [SHIFT] STEADY</div>
+      <div class="scope-stat scope-hint">[SCROLL] ZOOM 3x–16x</div>
+    </div>
+  </div>
+
+  <!-- M249 SAW M145 / ELCAN C79 See-Through Optical Scope Overlay (1.8x–6.0x Scroll Zoom) -->
+  <div id="lmg-scope" class="hidden">
+    <svg class="scope-svg" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <radialGradient id="lmgLensGrad" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="rgba(56,189,248,0.025)" />
+          <stop offset="86%" stop-color="rgba(10,18,28,0.06)" />
+          <stop offset="96%" stop-color="rgba(6,10,16,0.42)" />
+          <stop offset="100%" stop-color="rgba(4,7,12,0.86)" />
+        </radialGradient>
+        <mask id="lmgPeriphMask">
+          <rect width="1280" height="720" fill="white" />
+          <circle cx="640" cy="360" r="244" fill="black" />
+        </mask>
+      </defs>
+      <!-- Translucent peripheral vision (keeps battlefield situational awareness around the M145 optic housing!) -->
+      <rect width="1280" height="720" fill="rgba(4, 8, 14, 0.36)" mask="url(#lmgPeriphMask)" />
+      <!-- Rugged M145 / ELCAN rubberized ocular housing ring -->
+      <circle cx="640" cy="360" r="256" fill="none" stroke="rgba(16, 22, 30, 0.92)" stroke-width="26" />
+      <circle cx="640" cy="360" r="269" fill="none" stroke="rgba(148, 163, 184, 0.24)" stroke-width="1.5" />
+      <!-- Crystal-clear optical glass interior -->
+      <circle cx="640" cy="360" r="243" fill="url(#lmgLensGrad)" stroke="rgba(203, 218, 236, 0.32)" stroke-width="1.5" />
+      <!-- M145 Machine-Gunner Illuminated BDC Reticle -->
+      <line x1="412" y1="360" x2="594" y2="360" stroke="rgba(18, 24, 32, 0.85)" stroke-width="2" />
+      <line x1="686" y1="360" x2="868" y2="360" stroke="rgba(18, 24, 32, 0.85)" stroke-width="2" />
+      <line x1="640" y1="128" x2="640" y2="322" stroke="rgba(18, 24, 32, 0.65)" stroke-width="1.5" />
+      <line x1="640" y1="398" x2="640" y2="574" stroke="rgba(18, 24, 32, 0.85)" stroke-width="1.8" />
+      <!-- Fine windage ticks -->
+      <line x1="594" y1="354" x2="594" y2="366" stroke="rgba(251, 191, 36, 0.85)" stroke-width="1.4" />
+      <line x1="616" y1="356" x2="616" y2="364" stroke="rgba(251, 191, 36, 0.72)" stroke-width="1.2" />
+      <line x1="664" y1="356" x2="664" y2="364" stroke="rgba(251, 191, 36, 0.72)" stroke-width="1.2" />
+      <line x1="686" y1="354" x2="686" y2="366" stroke="rgba(251, 191, 36, 0.85)" stroke-width="1.4" />
+      <!-- Illuminated Red/Amber Center Chevron (300m zero) -->
+      <polyline points="628,370 640,358 652,370" fill="none" stroke="#ff5a36" stroke-width="2.4" stroke-linejoin="miter" />
+      <circle cx="640" cy="360" r="1.8" fill="#fbbf24" />
+      <!-- BDC Ballistic Drop Stadia (400m / 600m / 800m) -->
+      <line x1="628" y1="392" x2="652" y2="392" stroke="rgba(255, 110, 65, 0.88)" stroke-width="1.6" />
+      <line x1="631" y1="422" x2="649" y2="422" stroke="rgba(255, 110, 65, 0.82)" stroke-width="1.5" />
+      <line x1="634" y1="454" x2="646" y2="454" stroke="rgba(255, 110, 65, 0.75)" stroke-width="1.4" />
+      <text x="658" y="396" fill="rgba(255, 145, 95, 0.9)" font-family="JetBrains Mono, monospace" font-size="9">4</text>
+      <text x="656" y="426" fill="rgba(255, 145, 95, 0.9)" font-family="JetBrains Mono, monospace" font-size="9">6</text>
+      <text x="653" y="458" fill="rgba(255, 145, 95, 0.9)" font-family="JetBrains Mono, monospace" font-size="9">8</text>
+    </svg>
+    <div class="lmg-scope-telemetry">
+      <div class="scope-stat">OPTIC <span>M145 ELCAN</span></div>
+      <div class="scope-stat">ZOOM <span id="lmg-scope-zoom">3.2x</span></div>
+      <div class="scope-stat">RANGE <span id="lmg-scope-range">---m</span></div>
+      <div class="scope-stat scope-hint">[SCROLL] ZOOM 1.8x–6x</div>
     </div>
   </div>
 
@@ -84,6 +136,7 @@
       <div class="optic-top-bar">
         <span id="tank-optic-title">M1A2 ABRAMS // FCS</span>
         <span id="tank-optic-mode">DAYLIGHT TELEMETRY</span>
+        <span id="tank-optic-zoom">ZOOM: 2.0X</span>
         <span id="tank-optic-range">RNG: ---M</span>
       </div>
       <div class="optic-reticle">
@@ -132,7 +185,7 @@
         </div>
         <div class="optic-controls-hint">
           <span>[LMB] 120MM • [RMB] COAX</span>
-          <span>[C] 3P • [T] FLIR • [X] SMOKE • [E] EXIT</span>
+          <span>[SCROLL] ZOOM • [T] FLIR • [C] 3P</span>
         </div>
       </div>
     </div>
@@ -171,13 +224,14 @@
     </div>
     <div class="veh-ctrl-dock">
       <div class="veh-ctrl-bar tank-bar">
-        <span><b>W/S</b> DRIVE</span>
-        <span><b>A/D</b> TURN</span>
+        <span><b>WASD</b> DRIVE</span>
         <span><b>LMB</b> 120MM</span>
         <span><b>RMB</b> COAX</span>
-        <span><b>C</b> 1P OPTIC</span>
+        <span><b>C</b> 1P</span>
         <span><b>T</b> FLIR</span>
-        <span><b>X</b> IR SMOKE</span>
+        <span><b>ALT</b> 360°</span>
+        <span><b>SCROLL</b> ZOOM</span>
+        <span><b>X</b> SMOKE</span>
         <span><b>E</b> EXIT</span>
       </div>
     </div>
@@ -209,18 +263,19 @@
     </div>
     <div class="veh-ctrl-dock">
       <div class="veh-ctrl-bar jeep-bar">
-        <span><b>W/S</b> DRIVE</span>
-        <span><b>A/D</b> STEER</span>
+        <span><b>WASD</b> DRIVE</span>
         <span><b>SHIFT</b> TURBO</span>
-        <span><b>LMB</b> .50 CAL HMG</span>
+        <span><b>LMB</b> .50 CAL</span>
         <span><b>C</b> 1P/3P</span>
+        <span><b>ALT</b> 360°</span>
+        <span><b>SCROLL</b> ZOOM</span>
         <span><b>X</b> SMOKE</span>
         <span><b>E</b> EXIT</span>
       </div>
     </div>
   </div>
 
-  <!-- Attack Helicopter Pilot Avionics HUD (AH-64D Apache & Mi-28N Havoc) -->
+  <!-- Attack Helicopter & Fighter Jet Pilot Avionics HUD (AH-64D, Mi-28N, F-15E, Su-35S) -->
   <div id="heli-hud" class="hidden">
     <div class="heli-1p-canopy"></div>
     <div id="heli-airframe-tag">AH-64D APACHE // IHADSS</div>
@@ -228,7 +283,7 @@
     <div class="heli-avionics">
       <div class="heli-left-tape">
         <div class="heli-coll-col">
-          <div class="heli-coll-label">COLL</div>
+          <div class="heli-coll-label" id="heli-coll-label">COLL</div>
           <div class="heli-coll-track">
             <div class="heli-coll-zero"></div>
             <div id="heli-coll-fill"></div>
@@ -269,7 +324,7 @@
         <div class="heli-pipper"></div>
         <div class="heli-gunship-weapons">
           <div class="heli-hydra-row">
-            <span class="heli-wpn-tag">HYDRA</span>
+            <span class="heli-wpn-tag" id="heli-wpn-secondary-tag">HYDRA</span>
             <div id="heli-rocket-rack">
               <span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span>
               <span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span><span class="hydra-pip loaded"></span>
@@ -279,7 +334,7 @@
             <strong id="heli-rockets">12/12</strong>
           </div>
           <div class="heli-cannon-row">
-            <span class="heli-wpn-tag">30MM</span>
+            <span class="heli-wpn-tag" id="heli-wpn-primary-tag">30MM</span>
             <div class="heli-heat-track"><div id="heli-cannon-heat-fill"></div></div>
             <span id="heli-cannon-heat-status">RDY</span>
           </div>
@@ -300,21 +355,19 @@
     <div class="heli-status-dock">
       <div class="heli-status-pills">
         <span id="heli-cam-badge">3P CHASE [C]</span>
-        <span id="heli-hover-badge">HOVER: ON [H]</span>
+        <span id="heli-hover-badge">HOVER: OFF [H]</span>
         <span id="heli-flare-badge">FLARES: RDY [X]</span>
       </div>
     </div>
     <div class="veh-ctrl-dock">
-      <div class="veh-ctrl-bar heli-bar">
-        <span><b>W/S</b> THRUST</span>
-        <span><b>A/D</b> STRAFE</span>
-        <span><b>SPACE/SHIFT</b> ALT</span>
-        <span><b>MOUSE</b> AIM/YAW</span>
-        <span><b>LMB</b> 30MM</span>
-        <span><b>RMB</b> HYDRA</span>
-        <span><b>C</b> CAM</span>
+      <div class="veh-ctrl-bar heli-bar" id="heli-ctrl-bar">
+        <span><b>SHIFT/CTRL</b> COLL</span>
+        <span><b>WASD</b> CYCLIC</span>
+        <span><b>R+MOUSE</b> ROLL</span>
+        <span><b>ALT</b> 360°</span>
+        <span><b>LMB/RMB</b> WPN</span>
         <span><b>H</b> HOVER</span>
-        <span><b>X</b> FLARES</span>
+        <span><b>C</b> CAM</span>
         <span><b>E</b> BAIL</span>
       </div>
     </div>
@@ -635,11 +688,11 @@
         <div class="controls-title">FIELD CONTROLS</div>
         <div class="controls-columns">
           <div><span>WASD / SHIFT / CTRL</span> Move / Sprint / Crouch</div>
-          <div><span>LMB / RMB or V / R</span> Fire / Aim (or Toggle ADS) / Reload</div>
+          <div><span>LMB / RMB or V / SCROLL</span> Fire / Aim / Scope Zoom</div>
           <div><span>1 / 2 / 3 / G / F</span> Loadout / Gadget / Frag / Detonate C4</div>
-          <div><span>Q / E / TAB / P</span> Spot / Vehicle / Scoreboard / Pause</div>
-          <div class="ctrl-wide"><span>VEHICLES</span> [C] 1P/3P Cam • [T] FLIR (Tank) • [SHIFT] Turbo (Humvee) • [X] Smoke/Flares</div>
-          <div class="ctrl-wide"><span>HELI</span> W/S Thrust • A/D Strafe • SPACE/SHIFT Alt • MOUSE Yaw/Aim • H Hover</div>
+          <div><span>Q / E / TAB / P</span> Spot / Enter or Hijack Veh / Score / Pause</div>
+          <div class="ctrl-wide"><span>VEHICLES</span> [C] 1P/3P • [ALT] 360° Free-Look • [SCROLL] Zoom • [T] FLIR • [X] Smoke/Flares</div>
+          <div class="ctrl-wide"><span>AIRCRAFT</span> Heli: Shift/Ctrl Coll, W/S/A/D Cyclic, H Hover • Jet: W/S Thr, Shift High-Alpha, R+Mouse Roll</div>
         </div>
       </div>
     </div>
@@ -677,14 +730,16 @@
             <span><i class="leg-ico leg-tank">■</i> TANK</span>
             <span><i class="leg-ico leg-jeep">▲</i> JEEP</span>
             <span><i class="leg-ico leg-heli">✕</i> HELI</span>
+            <span><i class="leg-ico leg-jet">✈</i> JET</span>
             <span><i class="leg-ico leg-us">●</i> US</span>
             <span><i class="leg-ico leg-ru">●</i> RU</span>
           </div>
           <div class="deploy-veh-bar" id="deploy-veh-bar">
-            <span class="dvb-label">DIRECT HQ DEPLOY:</span>
-            <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank">■ M1A2 ABRAMS <b id="veh-cnt-tank">2</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep">▲ M1151 HUMVEE <b id="veh-cnt-jeep">1</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli">✕ AH-64D APACHE <b id="veh-cnt-heli">1</b></button>
+            <span class="dvb-label">DIRECT DEPLOY:</span>
+            <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank">■ M1A2 <b id="veh-cnt-tank">2</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep">▲ HUMVEE <b id="veh-cnt-jeep">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli">✕ APACHE <b id="veh-cnt-heli">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet">✈ F-15E JET <b id="veh-cnt-jet">1</b></button>
           </div>
         </div>
       </div>

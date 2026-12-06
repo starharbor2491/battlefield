@@ -505,19 +505,21 @@ export class WorldBuilder {
     barrelMesh.isPickable = true;
     barrelMesh.freezeWorldMatrix();
 
+    const barrelCyl = this.destruction.addCylinderCollider(`${id}_cyl`, x, z, 0.36, y - 0.1, y + 1.18);
     this.destruction.registerDestructible({
       id,
       kind: 'barrel',
       mesh: barrelMesh,
       position: new Vector3(x, y + 0.6, z),
-      radius: 0.95,
+      radius: 0.46,
       hp: 35,
       maxHp: 35,
       destroyed: false,
+      cylinder: barrelCyl,
     });
   }
 
-  /** Helper to place a real downloaded 3D building/vehicle GLB with grounding, shadows & military repaint */
+  /** Helper to place a real downloaded 3D building/vehicle GLB with grounding, exact un-inflated OBB collider & military repaint */
   private placeGLBStructure(
     key: string,
     name: string,
@@ -529,9 +531,11 @@ export class WorldBuilder {
   ): TransformNode | null {
     const inst = this.assets.instantiate(key, name, true);
     if (!inst) return null;
-    const norm = this.assets.normalizeTransform(inst.root, { targetHeight, rotY, groundAtZero: true });
+    // Measure exact unrotated local dimensions first (rotY=0) so OBB collider is NEVER double-rotated or AABB-bloated!
+    const norm = this.assets.normalizeTransform(inst.root, { targetHeight, rotY: 0, groundAtZero: true });
     const y = this.terrain.getHeightAt(x, z) - 0.26;
     inst.root.position.set(x, y, z);
+    inst.root.rotation.y = rotY;
     this.assets.forceUpdateHierarchy(inst.root);
 
     if (key === 'truck') {
@@ -597,8 +601,8 @@ export class WorldBuilder {
     }
 
     if (withCollider) {
-      const sx = norm.size.x * 0.88;
-      const sz = norm.size.z * 0.88;
+      const sx = norm.size.x * 0.90;
+      const sz = norm.size.z * 0.90;
       this.destruction.addStaticCollider(`${name}_col`, x, y + norm.size.y * 0.5, z, sx, norm.size.y, sz, rotY);
     }
     return null;
@@ -1217,8 +1221,7 @@ export class WorldBuilder {
     this.mergeStaticGroup(ribParts, 'airfield_hangar_ribs_merged', false, false);
     hangarRoot.dispose();
 
-    // Parked jet staged cleanly on apron beside the runway (leaving runway centerline clear!)
-    this.placeGLBStructure('jet_f15', 'airfield_parked_f15', obj.x + 21, obj.z - 22, 4.6, 0.28, true);
+    // Live flyable F-15E Strike Eagle is spawned directly on Airfield D runway by VehicleSystem!
     this.placeGLBStructure('truck', 'airfield_fuel_truck', obj.x - 6, obj.z + 18, 3.2, -0.5, true);
 
     this.addDestructibleWall('d_cover_1', obj.x - 6, obj.z + 24, 7.0, 1.45, 0.9, 0.28, this.sandbagMat, 95);
@@ -1623,59 +1626,121 @@ export class WorldBuilder {
   ): void {
     if (transforms.length === 0) return;
 
-    // 1. Authentic 512x512 papery Russian Silver Birch bark: soft mottled ivory-silver, crisp horizontal charcoal lenticels,
-    //    organic dark fissured bark strictly at root collar (ZERO repeating vertical drainpipe bars!)
-    const bTex = new DynamicTexture('caspian_birch_bark_tex', 512, this.scene, true);
+    // 1. High-resolution 1024x1024 papery Russian Silver Birch bark: soft feathered ivory-silver strata,
+    //    fine organic micro-grain, delicate horizontal charcoal lenticels & fissured mossy root collar (zero blocky rects!)
+    const bTex = new DynamicTexture('caspian_birch_bark_tex', 1024, this.scene, true);
     const bctx = bTex.getContext() as unknown as CanvasRenderingContext2D;
-    bctx.fillStyle = '#bfb8aa';
-    bctx.fillRect(0, 0, 512, 512);
+    const baseGrad = bctx.createLinearGradient(0, 0, 1024, 0);
+    baseGrad.addColorStop(0.0, '#c6bfb2');
+    baseGrad.addColorStop(0.32, '#cfc9bc');
+    baseGrad.addColorStop(0.65, '#beb6a6');
+    baseGrad.addColorStop(1.0, '#c6bfb2');
+    bctx.fillStyle = baseGrad;
+    bctx.fillRect(0, 0, 1024, 1024);
+
     let bs = 88421;
     const brnd = () => {
       bs = (bs * 1664525 + 1013904223) >>> 0;
       return bs / 4294967296;
     };
-    // Soft horizontal papery bark strata & subtle warm ochre under-bark patches
-    for (let i = 0; i < 240; i++) {
-      const y = brnd() * 440;
-      const x = brnd() * 512;
-      const w = 36 + brnd() * 110;
-      const h = 4 + brnd() * 14;
-      bctx.fillStyle = brnd() < 0.35 ? 'rgba(154, 142, 124, 0.24)' : 'rgba(218, 212, 200, 0.28)';
-      bctx.fillRect(x, y, w, h);
-    }
-    // Crisp, thin horizontal birch lenticel dashes & occasional dark diamond branch scars
-    for (let i = 0; i < 420; i++) {
-      const y = brnd() * 455;
-      const x = brnd() * 512;
-      const w = 8 + brnd() * 34;
-      const h = 1.2 + brnd() * 1.8;
-      bctx.fillStyle = i % 5 === 0 ? 'rgba(42, 38, 33, 0.62)' : 'rgba(78, 72, 62, 0.38)';
-      bctx.fillRect(x, y, w, h);
-    }
-    for (let k = 0; k < 22; k++) {
-      const kx = brnd() * 480 + 16;
-      const ky = brnd() * 400 + 24;
-      bctx.fillStyle = 'rgba(44, 38, 32, 0.56)';
+
+    // Soft feathered horizontal papery peel strata (radial/linear gradients — zero hard pixel box edges!)
+    for (let i = 0; i < 320; i++) {
+      const y = brnd() * 900;
+      const x = brnd() * 1024;
+      const w = 55 + brnd() * 190;
+      const h = 8 + brnd() * 24;
+      const warm = brnd() < 0.36;
+      const g = bctx.createLinearGradient(x - w * 0.5, y, x + w * 0.5, y);
+      const col = warm ? '156, 141, 121' : '226, 221, 211';
+      g.addColorStop(0.0, `rgba(${col}, 0)`);
+      g.addColorStop(0.28, `rgba(${col}, 0.22)`);
+      g.addColorStop(0.72, `rgba(${col}, 0.22)`);
+      g.addColorStop(1.0, `rgba(${col}, 0)`);
+      bctx.fillStyle = g;
       bctx.beginPath();
-      bctx.ellipse(kx, ky, 7 + brnd() * 9, 2.5 + brnd() * 3.5, 0, 0, Math.PI * 2);
+      bctx.ellipse(x, y, w * 0.5, h * 0.5, (brnd() - 0.5) * 0.08, 0, Math.PI * 2);
       bctx.fill();
     }
-    // Rough dark fissured mossy bark strictly around the bottom root collar (Canvas y = 395..512 -> tube base)
-    const rootGrad = bctx.createLinearGradient(0, 385, 0, 512);
+
+    // Subtle organic papery grain streaks (fine 1–2px micro-fibers so close-up trunks stay crisp!)
+    for (let i = 0; i < 1600; i++) {
+      const x = brnd() * 1024;
+      const y = brnd() * 940;
+      const len = 6 + brnd() * 32;
+      bctx.strokeStyle = brnd() < 0.5 ? 'rgba(92, 84, 72, 0.14)' : 'rgba(235, 231, 222, 0.16)';
+      bctx.lineWidth = 0.8 + brnd() * 1.1;
+      bctx.beginPath();
+      bctx.moveTo(x, y);
+      bctx.lineTo(x + len, y + (brnd() - 0.5) * 1.6);
+      bctx.stroke();
+    }
+
+    // Crisp, thin curved horizontal birch lenticels (tapered organic strokes, never raw rectangles)
+    bctx.lineCap = 'round';
+    for (let i = 0; i < 780; i++) {
+      const y = brnd() * 910;
+      const x = brnd() * 1024;
+      const w = 10 + brnd() * 54;
+      const bend = (brnd() - 0.5) * 3.2;
+      bctx.strokeStyle = i % 5 === 0 ? 'rgba(38, 34, 29, 0.62)' : 'rgba(72, 66, 56, 0.36)';
+      bctx.lineWidth = 1.0 + brnd() * 2.1;
+      bctx.beginPath();
+      bctx.moveTo(x, y);
+      bctx.quadraticCurveTo(x + w * 0.5, y + bend, x + w, y + (brnd() - 0.5) * 1.5);
+      bctx.stroke();
+    }
+
+    // Feathered dark diamond branch-scar knots with warm weathered halos
+    for (let k = 0; k < 34; k++) {
+      const kx = brnd() * 960 + 32;
+      const ky = brnd() * 820 + 40;
+      const rx = 12 + brnd() * 18;
+      const ry = 4.5 + brnd() * 6.5;
+      const kg = bctx.createRadialGradient(kx, ky, 1, kx, ky, rx);
+      kg.addColorStop(0.0, 'rgba(34, 29, 24, 0.78)');
+      kg.addColorStop(0.55, 'rgba(66, 57, 46, 0.42)');
+      kg.addColorStop(1.0, 'rgba(110, 98, 82, 0)');
+      bctx.save();
+      bctx.translate(kx, ky);
+      bctx.scale(1, ry / rx);
+      bctx.fillStyle = kg;
+      bctx.beginPath();
+      bctx.arc(0, 0, rx, 0, Math.PI * 2);
+      bctx.fill();
+      bctx.restore();
+    }
+
+    // Rough dark fissured mossy bark around the bottom root collar (Canvas y = 760..1024 -> tube base)
+    const rootGrad = bctx.createLinearGradient(0, 750, 0, 1024);
     rootGrad.addColorStop(0, 'rgba(56, 50, 42, 0)');
-    rootGrad.addColorStop(0.55, 'rgba(48, 43, 36, 0.55)');
-    rootGrad.addColorStop(1, 'rgba(38, 34, 28, 0.88)');
+    rootGrad.addColorStop(0.52, 'rgba(48, 43, 36, 0.58)');
+    rootGrad.addColorStop(1, 'rgba(34, 30, 24, 0.92)');
     bctx.fillStyle = rootGrad;
-    bctx.fillRect(0, 385, 512, 127);
+    bctx.fillRect(0, 750, 1024, 274);
+    for (let f = 0; f < 160; f++) {
+      const fx = brnd() * 1024;
+      const fy = 790 + brnd() * 234;
+      bctx.strokeStyle = 'rgba(24, 20, 16, 0.48)';
+      bctx.lineWidth = 1.5 + brnd() * 2.5;
+      bctx.beginPath();
+      bctx.moveTo(fx, fy);
+      bctx.lineTo(fx + (brnd() - 0.5) * 14, fy + 26 + brnd() * 55);
+      bctx.stroke();
+    }
     bTex.update();
     bTex.wrapU = Texture.WRAP_ADDRESSMODE;
     bTex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    bTex.anisotropicFilteringLevel = 8;
 
     const birchBarkMat = new PBRMaterial('caspian_birch_bark_pbr', this.scene);
     birchBarkMat.albedoTexture = bTex;
-    birchBarkMat.bumpTexture = this.assets.textures.barkNor.clone();
-    birchBarkMat.bumpTexture.level = 0.55;
-    birchBarkMat.albedoColor = new Color3(0.64, 0.61, 0.56);
+    const birchBump = this.assets.textures.barkNor.clone();
+    birchBump.uScale = 2.0;
+    birchBump.vScale = 5.0;
+    birchBump.level = 0.62;
+    birchBarkMat.bumpTexture = birchBump;
+    birchBarkMat.albedoColor = new Color3(0.66, 0.63, 0.58);
     birchBarkMat.metallic = 0.0;
     birchBarkMat.roughness = 0.92;
     birchBarkMat.specularIntensity = 0.08;
@@ -2126,10 +2191,10 @@ export class WorldBuilder {
           const item = { pos: new Vector3(x, y - 0.55 * sc, z), rotY: rand() * Math.PI * 2, scale: sc };
           if (boulderList.length < 48 && rand() < 0.55) {
             boulderList.push(item);
-            this.destruction.addCylinderCollider(`boulder_${boulderList.length}`, x, z, 1.05 * sc, y - 0.5, y + 2.0 * sc);
+            this.destruction.addCylinderCollider(`boulder_${boulderList.length}`, x, z, 0.85 * sc, y - 0.5, y + 1.85 * sc);
           } else if (rockList.length < 44) {
             rockList.push(item);
-            this.destruction.addCylinderCollider(`rock_${rockList.length}`, x, z, 0.85 * sc, y - 0.5, y + 1.6 * sc);
+            this.destruction.addCylinderCollider(`rock_${rockList.length}`, x, z, 0.62 * sc, y - 0.5, y + 1.45 * sc);
           }
         }
       }
@@ -2171,8 +2236,8 @@ export class WorldBuilder {
       if (by < 1.6) return;
       if (this.terrain.getNormalAt(bx, bz).y < 0.80) return;
       if (!this.destruction.isCircleClear(bx, by, bz, 1.8, 1.85, true)) return;
-      const col = this.destruction.addStaticCollider(`barrier_col_${barrierList.length + 1}`, bx, by + 0.58, bz, 2.8, 1.25, 0.92, rotY);
-      barrierList.push({ pos: new Vector3(bx, by - 0.08, bz), rotY, scale: 1.0, collider: col, centerPos: new Vector3(bx, by + 0.62, bz) });
+      const col = this.destruction.addStaticCollider(`barrier_col_${barrierList.length + 1}`, bx, by + 0.56, bz, 2.45, 1.15, 0.72, rotY);
+      barrierList.push({ pos: new Vector3(bx, by - 0.08, bz), rotY, scale: 1.0, collider: col, centerPos: new Vector3(bx, by + 0.60, bz) });
     };
 
     const tryAddCrate = (cx: number, cz: number, rotY: number) => {
@@ -2182,8 +2247,8 @@ export class WorldBuilder {
       if (cy < 1.6) return;
       if (this.terrain.getNormalAt(cx, cz).y < 0.80) return;
       if (!this.destruction.isCircleClear(cx, cy, cz, 1.6, 1.35, true)) return;
-      const col = this.destruction.addStaticCollider(`crate_col_${crateList.length + 1}`, cx, cy + 0.56, cz, 1.42, 1.15, 1.12, rotY);
-      crateList.push({ pos: new Vector3(cx, cy - 0.06, cz), rotY, scale: 1.05, collider: col, centerPos: new Vector3(cx, cy + 0.58, cz) });
+      const col = this.destruction.addStaticCollider(`crate_col_${crateList.length + 1}`, cx, cy + 0.54, cz, 1.16, 1.05, 0.98, rotY);
+      crateList.push({ pos: new Vector3(cx, cy - 0.06, cz), rotY, scale: 1.05, collider: col, centerPos: new Vector3(cx, cy + 0.56, cz) });
     };
 
     for (const obj of OBJECTIVES) {
@@ -2393,8 +2458,8 @@ export class WorldBuilder {
       }
       root.dispose();
 
-      // Solid OBB collider for the charred IFV hull
-      this.destruction.addStaticCollider(`warzone_wreck_col_${i}`, sp.x, gy + 0.95, sp.z, 2.95, 2.1, 6.0, sp.rotY);
+      // Solid OBB collider hugging the charred IFV hull
+      this.destruction.addStaticCollider(`warzone_wreck_col_${i}`, sp.x, gy + 0.88, sp.z, 2.65, 1.85, 5.6, sp.rotY);
 
       // Ground blast scorch decal
       const scorch = MeshBuilder.CreateDisc(`wreck_scorch_${i}`, { radius: 6.2, tessellation: 16 }, this.scene);

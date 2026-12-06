@@ -507,7 +507,7 @@ export class AudioManager {
     src.stop(now + 3.5);
   }
 
-  public updateVehicleEngine(mode: 'none' | 'tank' | 'jeep' | 'helicopter', speedNorm: number): void {
+  public updateVehicleEngine(mode: 'none' | 'tank' | 'jeep' | 'helicopter' | 'jet', speedNorm: number): void {
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
 
@@ -531,9 +531,14 @@ export class AudioManager {
       this.vehicleOsc.start();
     }
 
-    if (mode === 'helicopter') {
-      this.vehicleGain.gain.setTargetAtTime(0.07 + speedNorm * 0.05, now, 0.1);
-      this.vehicleOsc.frequency.setTargetAtTime(52 + speedNorm * 24, now, 0.1);
+    if (mode === 'helicopter' || mode === 'jet') {
+      const isJet = mode === 'jet';
+      this.vehicleGain.gain.setTargetAtTime((isJet ? 0.09 : 0.07) + speedNorm * (isJet ? 0.09 : 0.05), now, 0.1);
+      this.vehicleOsc.frequency.setTargetAtTime(
+        isJet ? 95 + speedNorm * 165 : 52 + speedNorm * 24,
+        now,
+        0.09
+      );
 
       if (!this.rotorLfo && this.noiseBuffer) {
         const src = this.ctx.createBufferSource();
@@ -560,8 +565,16 @@ export class AudioManager {
         this.rotorLfo.start();
       }
       if (this.rotorGain && this.rotorLfo) {
-        this.rotorGain.gain.setTargetAtTime(0.2 + speedNorm * 0.08, now, 0.1);
-        this.rotorLfo.frequency.setTargetAtTime(10.5 + speedNorm * 5.0, now, 0.1);
+        this.rotorGain.gain.setTargetAtTime(
+          isJet ? 0.12 + speedNorm * 0.22 : 0.2 + speedNorm * 0.08,
+          now,
+          0.1
+        );
+        this.rotorLfo.frequency.setTargetAtTime(
+          isJet ? 0.5 : 10.5 + speedNorm * 5.0,
+          now,
+          0.1
+        );
       }
     } else {
       if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.1);

@@ -11,6 +11,7 @@ import {
   MAP_SIZE,
   STARTING_TICKETS,
   Team,
+  VehicleType,
   WEAPONS,
 } from './Config';
 import { ConquestMode, ObjectiveState } from './ConquestMode';
@@ -33,7 +34,7 @@ export interface SpawnPointOption {
  * Complete Battlefield UI / Frontend UX Controller:
  * Drives Loading, Live Main Menu, Interactive Tactical Deploy Map,
  * Combat HUD, Rotating Minimap, 3D World-Space Markers (Flags + Red Doritos),
- * Sniper Scope, Tank Gunner Optic, Helicopter Avionics, Scoreboard, Pause & End-of-Round.
+ * Variable-Zoom Sniper & See-Through LMG Scopes, Tank Gunner Optic, Heli & Fighter Jet Avionics, Scoreboard, Pause & End-of-Round.
  */
 export class HUDController {
   // Selected deployment state (purely in-memory; zero persistent storage!)
@@ -55,6 +56,7 @@ export class HUDController {
 
   private worldMarkersEl = document.getElementById('world-markers')!;
   private sniperScopeEl = document.getElementById('sniper-scope')!;
+  private lmgScopeEl = document.getElementById('lmg-scope')!;
   private tankOpticEl = document.getElementById('tank-optic')!;
   private tank3pHudEl = document.getElementById('tank-3p-hud')!;
   private jeepHudEl = document.getElementById('jeep-hud')!;
@@ -101,11 +103,15 @@ export class HUDController {
     hudClass: document.getElementById('hud-class-badge')!,
     quickControls: document.querySelector('.quick-controls-strip') as HTMLElement | null,
     crosshair: document.getElementById('crosshair')!,
+    scopeZoom: document.getElementById('scope-zoom')!,
     scopeRange: document.getElementById('scope-range')!,
     scopeBreath: document.getElementById('scope-breath-status')!,
+    lmgScopeZoom: document.getElementById('lmg-scope-zoom')!,
+    lmgScopeRange: document.getElementById('lmg-scope-range')!,
     // Tank 1P Gunner Optic
     tankOpticTitle: document.getElementById('tank-optic-title')!,
     tankOpticMode: document.getElementById('tank-optic-mode')!,
+    tankOpticZoom: document.getElementById('tank-optic-zoom')!,
     tankOpticRange: document.getElementById('tank-optic-range')!,
     tankReloadFill: document.getElementById('tank-reload-fill') as HTMLElement,
     tankShellReady: document.getElementById('tank-shell-ready')!,
@@ -142,14 +148,17 @@ export class HUDController {
     jeepBoostFill: document.getElementById('jeep-boost-fill') as HTMLElement,
     jeepHeatStatus: document.getElementById('jeep-heat-status')!,
     jeepHeatFill: document.getElementById('jeep-heat-fill') as HTMLElement,
-    // Attack Helicopter Avionics HUD
+    // Attack Helicopter & Fighter Jet Avionics HUD
     heliAirframeTag: document.getElementById('heli-airframe-tag')!,
     heliLowAltWarn: document.getElementById('heli-low-alt-warn')!,
+    heliCollLabel: document.getElementById('heli-coll-label')!,
     heliCollFill: document.getElementById('heli-coll-fill') as HTMLElement,
     heliCollVal: document.getElementById('heli-coll-val')!,
     heliAlt: document.getElementById('heli-alt')!,
     heliVsi: document.getElementById('heli-vsi')!,
     heliSpd: document.getElementById('heli-spd')!,
+    heliWpnSecondaryTag: document.getElementById('heli-wpn-secondary-tag')!,
+    heliWpnPrimaryTag: document.getElementById('heli-wpn-primary-tag')!,
     heliRocketPips: Array.from(document.querySelectorAll('#heli-rocket-rack .hydra-pip')) as HTMLElement[],
     heliRockets: document.getElementById('heli-rockets')!,
     heliCannonHeatFill: document.getElementById('heli-cannon-heat-fill') as HTMLElement,
@@ -158,6 +167,7 @@ export class HUDController {
     heliHover: document.getElementById('heli-hover-badge')!,
     heliFlare: document.getElementById('heli-flare-badge')!,
     heliHorizon: document.getElementById('heli-horizon-bar') as HTMLElement,
+    heliCtrlBar: document.getElementById('heli-ctrl-bar')!,
     // Vitals & Loadout
     vehVitals: document.getElementById('vehicle-vitals-panel')!,
     infVitals: document.getElementById('infantry-vitals-panel')!,
@@ -189,12 +199,17 @@ export class HUDController {
     vehBtnTank: document.getElementById('veh-btn-tank') as HTMLButtonElement,
     vehBtnJeep: document.getElementById('veh-btn-jeep') as HTMLButtonElement,
     vehBtnHeli: document.getElementById('veh-btn-heli') as HTMLButtonElement,
+    vehBtnJet: document.getElementById('veh-btn-jet') as HTMLButtonElement,
     vehCntTank: document.getElementById('veh-cnt-tank')!,
     vehCntJeep: document.getElementById('veh-cnt-jeep')!,
     vehCntHeli: document.getElementById('veh-cnt-heli')!,
+    vehCntJet: document.getElementById('veh-cnt-jet')!,
     scoreFeed: document.getElementById('score-feed')!,
     killFeed: document.getElementById('kill-feed')!,
   };
+
+  private lastAirCtrlMode: 'heli' | 'jet' | '' = '';
+  private lastAirMaxRockets = -1;
 
   // Dirty-checking helpers for textContent, class toggles & CSSOM writes (ZERO redundant mutations at 120-240 FPS!)
   private setText(node: HTMLElement, text: string): void {
@@ -424,7 +439,7 @@ export class HUDController {
     document.getElementById('btn-back-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
     document.getElementById('btn-play-again')!.addEventListener('click', () => this.callbacks.onPlayAgain());
 
-    // Direct HQ Vehicle Deploy buttons (M1A2 Abrams, M1161 Growler, AH-1Z Viper)
+    // Direct HQ/Airfield Vehicle Deploy buttons (M1A2 Abrams, M1151 Humvee, AH-64D Apache, F-15E Strike Eagle)
     const bindVehDeploy = (btn: HTMLButtonElement, spawnId: string) => {
       btn.addEventListener('click', () => {
         if (!btn.disabled) {
@@ -436,6 +451,7 @@ export class HUDController {
     bindVehDeploy(this.el.vehBtnTank, 'VEH_TANK');
     bindVehDeploy(this.el.vehBtnJeep, 'VEH_JEEP');
     bindVehDeploy(this.el.vehBtnHeli, 'VEH_HELI');
+    bindVehDeploy(this.el.vehBtnJet, 'VEH_JET');
 
     // Bind sliders & quality selectors cleanly (session-only state, no storage!)
     const bindQuality = (groupId: string) => {
@@ -506,6 +522,7 @@ export class HUDController {
     this.worldMarkersEl.classList.toggle('hidden', phase !== 'PLAYING');
     if (phase !== 'PLAYING') {
       this.sniperScopeEl.classList.add('hidden');
+      this.lmgScopeEl.classList.add('hidden');
       this.tankOpticEl.classList.add('hidden');
       this.tankOpticEl.classList.remove('flir-active');
       this.tank3pHudEl.classList.add('hidden');
@@ -622,7 +639,7 @@ export class HUDController {
     `;
   }
 
-  /** Renders live Topographic Tactical Deploy Map, Direct HQ Vehicle Deploy & clickable objective/HQ spawn nodes (throttled to 15 Hz!) */
+  /** Renders live Topographic Tactical Deploy Map, Direct HQ/Airfield Vehicle Deploy & clickable objective/HQ spawn nodes (throttled to 15 Hz!) */
   public updateDeployScreen(conquest: ConquestMode, terrain: TerrainSystem, ai: AISystem, vehicles: VehicleSystem, dt = 0.066): void {
     this.deployTimer -= dt;
     if (this.deployTimer > 0) return;
@@ -632,20 +649,23 @@ export class HUDController {
     this.setText(this.el.deployTicketsRu, String(Math.round(conquest.tickets.RU)));
 
     // Live US vehicle availability counts (unmanned OR AI-crewed vehicles can be commanded immediately by the player!)
-    const countAvail = (type: 'tank' | 'jeep' | 'helicopter') =>
+    const countAvail = (type: VehicleType) =>
       vehicles.vehicles.filter(
         (v) => v.alive && v.homeTeam === 'US' && v.type === type && v.driverId !== 'player'
       ).length;
     const availTank = countAvail('tank');
     const availJeep = countAvail('jeep');
     const availHeli = countAvail('helicopter');
+    const availJet = countAvail('jet');
 
     this.setText(this.el.vehCntTank, String(availTank));
     this.setText(this.el.vehCntJeep, String(availJeep));
     this.setText(this.el.vehCntHeli, String(availHeli));
+    this.setText(this.el.vehCntJet, String(availJet));
     this.el.vehBtnTank.disabled = availTank === 0;
     this.el.vehBtnJeep.disabled = availJeep === 0;
     this.el.vehBtnHeli.disabled = availHeli === 0;
+    this.el.vehBtnJet.disabled = availJet === 0;
 
     const options: SpawnPointOption[] = [
       { id: 'HQ_US', label: 'US MAIN HQ', shortTag: 'HQ', x: HQ_SPAWNS.US.x, z: HQ_SPAWNS.US.z, available: true, owner: 'US' },
@@ -664,6 +684,7 @@ export class HUDController {
       VEH_TANK: { label: 'US HQ — M1A2 ABRAMS', avail: availTank > 0 },
       VEH_JEEP: { label: 'US HQ — M1151 HUMVEE', avail: availJeep > 0 },
       VEH_HELI: { label: 'US HQ — AH-64D APACHE', avail: availHeli > 0 },
+      VEH_JET: { label: 'AIRFIELD D — F-15E STRIKE EAGLE', avail: availJet > 0 },
     };
 
     const vehChoice = vehLabels[this.selectedSpawnId];
@@ -678,6 +699,7 @@ export class HUDController {
     this.el.vehBtnTank.classList.toggle('selected', this.selectedSpawnId === 'VEH_TANK');
     this.el.vehBtnJeep.classList.toggle('selected', this.selectedSpawnId === 'VEH_JEEP');
     this.el.vehBtnHeli.classList.toggle('selected', this.selectedSpawnId === 'VEH_HELI');
+    this.el.vehBtnJet.classList.toggle('selected', this.selectedSpawnId === 'VEH_JET');
 
     const ctx = this.deployRadarCtx;
     const W = this.deployRadarCanvas.width;
@@ -905,12 +927,15 @@ export class HUDController {
 
     // Active Vehicle & Mode Classification
     const v = player.currentVehicle;
-    const sniperScoped = !v && player.isAds && Boolean(player.getActiveWeapon().isScoped);
+    const activeWep = player.getActiveWeapon();
+    const sniperScoped = !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType !== 'lmg';
+    const lmgScoped = !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType === 'lmg';
+    const anyScoped = sniperScoped || lmgScoped;
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');
     const jeep1pOn = Boolean(jeepHudOn && v?.isFirstPersonCam);
-    const heliHudOn = Boolean(v && v.type === 'helicopter');
+    const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
 
     // Pointer-Lock Tactical Pill (context-aware for infantry vs vehicles, cleanly above Tank 1P FCS!)
     const showAimLock = !player.pointerLocked && this.bannerTimer <= 0;
@@ -919,10 +944,14 @@ export class HUDController {
     if (showAimLock) {
       const aimHint =
         v?.type === 'tank'
-          ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [T] FLIR  •  [P] PAUSE'
+          ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [T] FLIR  •  [ALT] 360°  •  [SCROLL] ZOOM'
+          : v?.type === 'jet'
+          ? 'CLICK TO LOCK AIM  •  [W/S] THR  •  [SHIFT] HIGH-ALPHA  •  [ALT] 360°  •  [C] CAM'
+          : v?.type === 'helicopter'
+          ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] COLL  •  [W/S/A/D] CYCLIC  •  [H] HOVER  •  [ALT] 360°'
           : v
-          ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P CAM  •  [P] PAUSE'
-          : 'CLICK SCREEN TO LOCK MOUSE AIM  •  [V] TOGGLE ADS  •  [P] PAUSE';
+          ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [ALT] 360°  •  [SCROLL] ZOOM'
+          : 'CLICK SCREEN TO LOCK MOUSE AIM  •  [V] TOGGLE ADS  •  [SCROLL] SCOPE ZOOM  •  [P] PAUSE';
       this.setText(e.aimLockText, aimHint);
     }
 
@@ -954,9 +983,13 @@ export class HUDController {
       this.setToggle(e.capBanner, 'hidden', true);
     }
 
-    // Minimap Sector Label (Swimming priority -> Objective -> Parachute -> Caspian Valley)
-    if (!v && player.isSwimming) {
+    // Minimap Sector Label (Zeno Border -> Swimming -> Objective -> Parachute -> Free-Look -> Caspian Valley)
+    if (player.borderSlowFactor < 0.92) {
+      this.setText(e.hudSector, `BORDER DAMPING ${Math.round(player.borderSlowFactor * 100)}%`);
+    } else if (!v && player.isSwimming) {
       this.setText(e.hudSector, 'SWIMMING — CASPIAN RIVER');
+    } else if (v && player.isFreeLooking) {
+      this.setText(e.hudSector, '360° FREE-LOOK ORBIT');
     } else if (playerObj && this.bannerTimer <= 0) {
       this.setText(e.hudSector, `${playerObj.def.id} // ${playerObj.def.shortName}`);
     } else if (player.isParachuting) {
@@ -970,6 +1003,7 @@ export class HUDController {
 
     // Vehicle & Scope Overlay Visibility Toggles (100% dirty-checked!)
     this.setToggle(this.sniperScopeEl, 'hidden', !sniperScoped);
+    this.setToggle(this.lmgScopeEl, 'hidden', !lmgScoped);
     this.setToggle(this.tankOpticEl, 'hidden', !tankOpticOn);
     this.setToggle(this.tankOpticEl, 'flir-active', Boolean(tankOpticOn && v?.isThermalOptic));
     this.setToggle(this.tank3pHudEl, 'hidden', !tank3pOn);
@@ -985,16 +1019,16 @@ export class HUDController {
     this.setToggle(e.jeep1pBadge, 'hidden', !jeep1pOn || topSlotBusy);
     this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn || topSlotBusy);
 
-    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through 6x Sniper Scope!
-    if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || sniperScoped);
+    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG Scope!
+    if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || anyScoped);
 
-    // Never allow center alert banner to obstruct Sniper 6x Scope, Tank 1P Gunner Optic, Jeep 1P, or Heli Avionics!
-    if (sniperScoped || tankOpticOn || heliHudOn || (jeepHudOn && v?.isFirstPersonCam)) {
+    // Never allow center alert banner to obstruct Sniper/LMG Scope, Tank 1P Gunner Optic, Jeep 1P, or Air Avionics!
+    if (anyScoped || tankOpticOn || heliHudOn || (jeepHudOn && v?.isFirstPersonCam)) {
       this.setToggle(e.centerBanner, 'hidden', true);
     }
 
     // Generic Infantry Crosshair visibility & spread: hidden in ALL vehicles (each has bespoke reticle!), ADS, scoped, and swimming!
-    const hideCrosshair = Boolean(v) || sniperScoped || player.isAds || player.isSwimming;
+    const hideCrosshair = Boolean(v) || anyScoped || player.isAds || player.isSwimming;
     const chOp = hideCrosshair ? '0' : '1';
     if (chOp !== this.lastCrosshairOp) {
       this.lastCrosshairOp = chOp;
@@ -1010,24 +1044,32 @@ export class HUDController {
 
     this.rangefinderTimer -= dt;
     const doRangePick = this.rangefinderTimer <= 0;
-    if (doRangePick && (sniperScoped || tankOpticOn)) {
+    if (doRangePick && (anyScoped || tankOpticOn)) {
       this.rangefinderTimer = 0.12;
     }
 
-    if (sniperScoped) {
+    if (anyScoped) {
       if (doRangePick) {
         const pick = this.scene.pick(this.viewportW * 0.5, this.viewportH * 0.5, this.rangePickPredicate);
         const dist = pick?.hit && pick.pickedPoint ? Math.round(Vector3.Distance(camera.position, pick.pickedPoint)) : 250;
         this.cachedScopeRange = `${dist}m`;
       }
-      this.setText(e.scopeRange, this.cachedScopeRange);
-      this.setText(e.scopeBreath, player.isHoldingBreath ? 'BREATH STEADY ●' : 'HOLD [SHIFT] STEADY');
+      const zoomTxt = `${player.scopeZoom.toFixed(1)}x`;
+      if (sniperScoped) {
+        this.setText(e.scopeZoom, zoomTxt);
+        this.setText(e.scopeRange, this.cachedScopeRange);
+        this.setText(e.scopeBreath, player.isHoldingBreath ? 'BREATH STEADY ●' : 'HOLD [SHIFT] STEADY');
+      } else {
+        this.setText(e.lmgScopeZoom, zoomTxt);
+        this.setText(e.lmgScopeRange, this.cachedScopeRange);
+      }
     }
 
     // ==================== TANK 1P GUNNER OPTIC (DAYLIGHT & WHITE-HOT FLIR) ====================
     if (tankOpticOn && v) {
       const isRuTank = v.homeTeam === 'RU' || v.name.includes('T-90');
       this.setText(e.tankOpticTitle, isRuTank ? 'T-90AM // FCS' : 'M1A2 ABRAMS // FCS');
+      this.setText(e.tankOpticZoom, `ZOOM: ${player.vehicleOpticZoom.toFixed(1)}X`);
 
       const reloadFrac = Math.max(0, Math.min(1, 1 - v.primaryCooldown / v.primaryReloadTime));
       const reloadW = `${Math.round(reloadFrac * 100)}%`;
@@ -1204,17 +1246,36 @@ export class HUDController {
       this.setClass(e.jeepBoostStatus, v.isBoosting ? 't3p-val boosting' : 't3p-val boost');
     }
 
-    // ==================== ATTACK HELICOPTER AVIONICS HUD (APACHE / HAVOC) ====================
+    // ==================== ATTACK HELICOPTER & FIGHTER JET AVIONICS HUD ====================
     if (heliHudOn && v) {
-      const isRuHeli = v.homeTeam === 'RU' || v.name.includes('MI-28');
-      this.setText(e.heliAirframeTag, isRuHeli ? 'MI-28N HAVOC // OPS-28' : 'AH-64D APACHE // IHADSS');
+      const isJet = v.type === 'jet';
+      if (isJet) {
+        const isRuJet = v.homeTeam === 'RU' || v.name.includes('SU-35');
+        this.setText(e.heliAirframeTag, isRuJet ? 'SU-35S FLANKER // IRBIS-E' : 'F-15E STRIKE EAGLE // APG-70');
+        this.setText(e.heliCollLabel, 'THR');
+        this.setText(e.heliWpnSecondaryTag, 'AGM-65');
+        this.setText(e.heliWpnPrimaryTag, '20MM');
+      } else {
+        const isRuHeli = v.homeTeam === 'RU' || v.name.includes('MI-28');
+        this.setText(e.heliAirframeTag, isRuHeli ? 'MI-28N HAVOC // OPS-28' : 'AH-64D APACHE // IHADSS');
+        this.setText(e.heliCollLabel, 'COLL');
+        this.setText(e.heliWpnSecondaryTag, 'HYDRA');
+        this.setText(e.heliWpnPrimaryTag, '30MM');
+      }
 
-      // Airspeed (KM/H) & Collective Thrust Gauge (realistic 52% hover baseline when airborne!)
+      const desiredAirMode = isJet ? 'jet' : 'heli';
+      if (this.lastAirCtrlMode !== desiredAirMode) {
+        this.lastAirCtrlMode = desiredAirMode;
+        e.heliCtrlBar.innerHTML = isJet
+          ? '<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-ALPHA</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> 20MM</span><span><b>RMB</b> AGM-65</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>'
+          : '<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYCLIC</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB/RMB</b> WPN</span><span><b>H</b> HOVER</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>';
+      }
+
+      // Airspeed (KM/H) & Persistent UTG Collective / Afterburner Throttle Gauge
       const spdKmh = Math.round(Math.abs(v.speedKmh));
       this.setText(e.heliSpd, String(spdKmh).padStart(3, '0'));
       const altAglRaw = v.position.y - terrain.getHeightAt(v.position.x, v.position.z);
-      const hoverBase = altAglRaw > 1.2 ? 0.52 : 0.0;
-      const collTotal = Math.max(0, Math.min(1, hoverBase + v.collectiveInput * 0.48 + (v.verticalSpeed * 0.025)));
+      const collTotal = Math.max(0, Math.min(1, v.flightThrottle));
       const collH = `${Math.round(collTotal * 100)}%`;
       if (collH !== this.lastHeliCollH) {
         this.lastHeliCollH = collH;
@@ -1224,17 +1285,17 @@ export class HUDController {
         this.lastHeliCollB = '0%';
         e.heliCollFill.style.bottom = '0%';
       }
-      this.setToggle(e.heliCollFill, 'descend', altAglRaw > 1.2 && collTotal < 0.36);
+      this.setToggle(e.heliCollFill, 'descend', altAglRaw > 1.8 && collTotal < 0.35);
       this.setText(e.heliCollVal, `${Math.round(collTotal * 100)}%`);
 
       // Radar Altitude AGL + Live VSI + Flashing LOW ALT // PULL UP Warning
-      const alt = Math.max(0, Math.round(v.position.y - terrain.getHeightAt(v.position.x, v.position.z)));
+      const alt = Math.max(0, Math.round(altAglRaw));
       this.setText(e.heliAlt, String(alt).padStart(2, '0'));
       const vsi = v.verticalSpeed;
       this.setText(e.heliVsi, `${vsi >= 0 ? '+' : ''}${vsi.toFixed(1)}`);
       this.setToggle(e.heliVsi, 'sink', vsi < -1.5 && vsi >= -4.0);
       this.setToggle(e.heliVsi, 'danger', vsi < -4.0);
-      const lowAltWarn = alt > 0.8 && alt < 12 && vsi < -2.5;
+      const lowAltWarn = alt > 1.2 && alt < (isJet ? 18 : 12) && vsi < (isJet ? -4.5 : -2.5);
       this.setToggle(e.heliLowAltWarn, 'hidden', !lowAltWarn);
 
       // Dynamic Artificial Horizon & Pitch Ladder
@@ -1244,16 +1305,20 @@ export class HUDController {
         e.heliHorizon.style.transform = horizonTf;
       }
 
-      // 12-Pip Hydra 70mm Rocket Pod Rack (dirty-checked on ammo count!)
-      if (v.rocketsAmmo !== this.lastHeliRocketsCount) {
+      // Rocket / AGM-65 Missile Pod Rack (dirty-checked on ammo & pod size!)
+      if (v.rocketsAmmo !== this.lastHeliRocketsCount || v.maxRockets !== this.lastAirMaxRockets) {
         this.lastHeliRocketsCount = v.rocketsAmmo;
+        this.lastAirMaxRockets = v.maxRockets;
         this.setText(e.heliRockets, `${v.rocketsAmmo}/${v.maxRockets}`);
         for (let i = 0; i < e.heliRocketPips.length; i++) {
-          this.setToggle(e.heliRocketPips[i], 'loaded', i < v.rocketsAmmo);
+          const pip = e.heliRocketPips[i];
+          const vis = i < v.maxRockets;
+          pip.style.display = vis ? '' : 'none';
+          if (vis) this.setToggle(pip, 'loaded', i < v.rocketsAmmo);
         }
       }
 
-      // 30MM Chain Gun Heat Bar
+      // 30MM / 20MM Cannon Heat Bar
       const canHeat = Math.max(0, Math.min(1, v.secondaryHeat));
       const canW = `${Math.round(canHeat * 100)}%`;
       if (canW !== this.lastHeliCannonHeatW) {
@@ -1270,8 +1335,15 @@ export class HUDController {
       // Avionics Mode Pills
       this.setText(e.heliCam, v.isFirstPersonCam ? '1P COCKPIT [C]' : '3P CHASE [C]');
       this.setToggle(e.heliCam, 'active-mode', v.isFirstPersonCam);
-      this.setText(e.heliHover, `HOVER: ${v.hoverAssist ? 'ON' : 'OFF'} [H]`);
-      this.setToggle(e.heliHover, 'warn', !v.hoverAssist);
+      if (isJet) {
+        this.setText(e.heliHover, v.highAlphaActive ? 'HIGH-ALPHA: ON' : 'HIGH-ALPHA [SHIFT]');
+        this.setToggle(e.heliHover, 'active-mode', v.highAlphaActive);
+        this.setToggle(e.heliHover, 'warn', false);
+      } else {
+        this.setText(e.heliHover, `HOVER: ${v.hoverAssist ? 'ON' : 'OFF'} [H]`);
+        this.setToggle(e.heliHover, 'active-mode', v.hoverAssist);
+        this.setToggle(e.heliHover, 'warn', !v.hoverAssist);
+      }
       const flaresReady = v.cmCooldown <= 0;
       this.setText(e.heliFlare, flaresReady ? 'FLARES: RDY [X]' : `FLARES: ${Math.ceil(v.cmCooldown)}S`);
       this.setToggle(e.heliFlare, 'warn', !flaresReady);
@@ -1285,7 +1357,11 @@ export class HUDController {
       this.setText(e.vehName, v.name);
       this.setText(
         e.vehSeat,
-        v.type === 'helicopter'
+        v.type === 'jet'
+          ? v.isFirstPersonCam
+            ? '1P FIGHTER COCKPIT'
+            : '3P STRIKE PILOT'
+          : v.type === 'helicopter'
           ? v.isFirstPersonCam
             ? '1P COCKPIT'
             : '3P PILOT / GUNNER'
@@ -1314,6 +1390,12 @@ export class HUDController {
           ? v.primaryCooldown <= 0
             ? '120MM READY'
             : `120MM ${v.primaryCooldown.toFixed(1)}S`
+          : v.type === 'jet'
+          ? v.secondaryOverheated
+            ? '20MM OVERHEAT'
+            : v.highAlphaActive
+            ? 'HIGH-ALPHA ACTIVE'
+            : `AGM-65 ${v.rocketsAmmo}/${v.maxRockets}`
           : v.type === 'helicopter'
           ? v.secondaryOverheated
             ? '30MM OVERHEAT'
@@ -1326,7 +1408,11 @@ export class HUDController {
       );
       this.setText(
         e.vehCm,
-        v.cmCooldown <= 0 ? (v.type === 'helicopter' ? '[X] FLARES RDY' : '[X] IR SMOKE RDY') : `[X] ${Math.ceil(v.cmCooldown)}S`
+        v.cmCooldown <= 0
+          ? v.type === 'helicopter' || v.type === 'jet'
+            ? '[X] FLARES RDY'
+            : '[X] IR SMOKE RDY'
+          : `[X] ${Math.ceil(v.cmCooldown)}S`
       );
     } else {
       const slot = player.getActiveSlot();
@@ -1360,12 +1446,18 @@ export class HUDController {
       this.setToggle(e.healthFill, 'critical', hpInt <= 30);
     }
 
-    // Vehicle Interaction Prompt (suppressed while peering through 6x sniper scope glass!)
-    if (!v && !sniperScoped) {
+    // Vehicle Interaction Prompt (including enemy RU vehicles: HIJACK if AI-driven, CAPTURE if unmanned!)
+    if (!v && !anyScoped) {
       const nearV = vehicles.getNearestEnterable(player.position);
       if (nearV) {
         this.setToggle(e.interactPrompt, 'hidden', false);
-        this.setText(e.interactText, `ENTER ${nearV.name}`);
+        const verb =
+          nearV.driverId && nearV.driverId !== 'player' && nearV.team === 'RU'
+            ? 'HIJACK'
+            : nearV.homeTeam === 'RU'
+            ? 'CAPTURE'
+            : 'ENTER';
+        this.setText(e.interactText, `${verb} ${nearV.name}`);
       } else {
         this.setToggle(e.interactPrompt, 'hidden', true);
       }
@@ -1382,7 +1474,7 @@ export class HUDController {
     this.renderWorldMarkers(camera, player, conquest, terrain, destruction, ai, vehicles, capBannerVisible);
   }
 
-  private drawVehicleIcon(ctx: CanvasRenderingContext2D, x: number, y: number, type: 'tank' | 'jeep' | 'helicopter', color: string): void {
+  private drawVehicleIcon(ctx: CanvasRenderingContext2D, x: number, y: number, type: VehicleType, color: string): void {
     ctx.save();
     ctx.translate(x, y);
     ctx.fillStyle = color;
@@ -1402,6 +1494,24 @@ export class HUDController {
       ctx.beginPath();
       ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
       ctx.fill();
+    } else if (type === 'jet') {
+      // Crisp swept-wing Fighter Jet silhouette
+      ctx.beginPath();
+      ctx.moveTo(0, -8);
+      ctx.lineTo(2, -2);
+      ctx.lineTo(8, 2);
+      ctx.lineTo(8, 4);
+      ctx.lineTo(2, 2.5);
+      ctx.lineTo(3.5, 6.5);
+      ctx.lineTo(0, 5.2);
+      ctx.lineTo(-3.5, 6.5);
+      ctx.lineTo(-2, 2.5);
+      ctx.lineTo(-8, 4);
+      ctx.lineTo(-8, 2);
+      ctx.lineTo(-2, -2);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
     } else {
       ctx.beginPath();
       ctx.moveTo(0, -5);
@@ -1582,8 +1692,8 @@ export class HUDController {
     const cx = cssW * 0.5;
     const cy = cssH * 0.5;
     const v = player.currentVehicle;
-    const isScoped = !v && player.isAds && player.getActiveWeapon().isScoped;
-    const heliHudOn = Boolean(v && v.type === 'helicopter');
+    const isScoped = !v && player.isAds && Boolean(player.getActiveWeapon().isScoped);
+    const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');
@@ -1623,7 +1733,16 @@ export class HUDController {
       return true;
     };
 
-    // 1. Objective Flag Markers A–E (zero-GC, GPU translate3d!)
+    // 1. Objective Flag Markers A–E (zero-GC, GPU translate3d + collinear depth deconfliction!)
+    const visibleFlags: {
+      el: HTMLDivElement;
+      x: number;
+      y: number;
+      dist: number;
+      baseOp: number;
+      scale: number;
+    }[] = [];
+
     for (const obj of conquest.objectives) {
       let el = this.flagMarkers.get(obj.def.id);
       if (!el) {
@@ -1641,31 +1760,57 @@ export class HUDController {
         (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
       Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
       if (forwardDot > 0.12 && this.tmpWmProj.z >= 0 && this.tmpWmProj.z <= 1 && isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 32)) {
-        if (el.style.display !== 'flex') el.style.display = 'flex';
-        this.setMarkerPos(el, this.tmpWmProj.x, this.tmpWmProj.y);
+        const dist = Math.round(Vector3.Distance(player.position, obj.position));
         const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
-        let op = '0.96';
+        let baseOp = dist > 260 ? 0.78 : dist > 180 ? 0.88 : 0.96;
         if (isScoped) {
-          op = centerDist < 135 ? '0.14' : '0.68';
+          baseOp = centerDist < 135 ? 0.14 : Math.min(baseOp, 0.68);
         } else if (heliHudOn) {
-          op = centerDist < 205 ? '0.08' : '0.84';
+          baseOp = centerDist < 205 ? 0.08 : Math.min(baseOp, 0.84);
         } else if (tankOpticOn) {
-          op = centerDist < 175 ? '0.16' : '0.84';
+          baseOp = centerDist < 175 ? 0.16 : Math.min(baseOp, 0.84);
         } else if (tank3pOn || jeepHudOn) {
-          op = centerDist < 120 ? '0.18' : '0.88';
+          baseOp = centerDist < 120 ? 0.18 : Math.min(baseOp, 0.88);
         } else if (centerDist < 90) {
-          op = '0.28';
+          baseOp = 0.28;
         } else if (player.isAds) {
-          op = '0.58';
+          baseOp = Math.min(baseOp, 0.58);
         }
-        if (el.style.opacity !== op) el.style.opacity = op;
+        const scale = dist > 260 ? 0.82 : dist > 180 ? 0.90 : 1.0;
         const cls = `wm-flag ${obj.owner === 'US' ? 'us' : obj.owner === 'RU' ? 'ru' : ''} ${obj.contested ? 'contested' : ''}`;
         if (el.className !== cls) el.className = cls;
-        const dist = Math.round(Vector3.Distance(player.position, obj.position));
         this.setText(el.children[1] as HTMLElement, `${dist}m`);
+        visibleFlags.push({ el, x: this.tmpWmProj.x, y: this.tmpWmProj.y, dist, baseOp, scale });
       } else if (el.style.display !== 'none') {
         el.style.display = 'none';
       }
+    }
+
+    // Sort nearest-first so nearer objectives keep exact anchor & priority; farther collinear diamonds step cleanly aside
+    visibleFlags.sort((a, b) => a.dist - b.dist);
+    for (let i = 0; i < visibleFlags.length; i++) {
+      const f = visibleFlags[i];
+      let op = f.baseOp;
+      let yOff = 0;
+      for (let j = 0; j < i; j++) {
+        const near = visibleFlags[j];
+        const dx = f.x - near.x;
+        const dy = f.y + yOff - near.y;
+        if (Math.abs(dx) < 38 && Math.abs(dy) < 42) {
+          // Farther flag sits cleanly above the nearer flag with subtle depth transparency so both letters read crisply
+          yOff -= 34 - Math.max(0, Math.abs(dy) - 8);
+          op = Math.min(op, 0.62);
+        }
+      }
+      const el = f.el;
+      if (el.style.display !== 'flex') el.style.display = 'flex';
+      const finalY = Math.max(106, f.y + yOff);
+      const tf = `translate3d(${Math.round(f.x)}px, ${Math.round(finalY)}px, 0) translate(-50%, -50%) scale(${f.scale})`;
+      if (el.style.transform !== tf) el.style.transform = tf;
+      const opStr = op.toFixed(2);
+      if (el.style.opacity !== opStr) el.style.opacity = opStr;
+      const zStr = String(10 - i);
+      if (el.style.zIndex !== zStr) el.style.zIndex = zStr;
     }
 
     // 2. Dynamic markers (LOS-verified / Spotted RU Doritos + nearby US Friendlies + Vehicles — ZERO-GC GPU translate3d!)

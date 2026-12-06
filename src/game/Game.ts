@@ -23,6 +23,7 @@ import {
   GameSettings,
   HQ_SPAWNS,
   OBJECTIVES,
+  VehicleType,
   WEAPONS,
 } from './Config';
 import { ConquestMode } from './ConquestMode';
@@ -487,11 +488,12 @@ export class BattlefieldGame {
     let sx = HQ_SPAWNS.US.x + 6;
     let sz = HQ_SPAWNS.US.z + 6;
     let yaw = HQ_SPAWNS.US.yaw;
-    let deployVehType: 'tank' | 'jeep' | 'helicopter' | null = null;
+    let deployVehType: VehicleType | null = null;
 
     if (spawnId === 'VEH_TANK') deployVehType = 'tank';
     else if (spawnId === 'VEH_JEEP') deployVehType = 'jeep';
     else if (spawnId === 'VEH_HELI') deployVehType = 'helicopter';
+    else if (spawnId === 'VEH_JET') deployVehType = 'jet';
 
     if (deployVehType) {
       // Prefer unmanned US vehicles staged inside US HQ staging yard (< 58m), then unmanned anywhere,
@@ -524,7 +526,11 @@ export class BattlefieldGame {
         this.setPhase('PLAYING');
         this.player.requestPointerLock();
         this.hud.showCenterBanner(
-          deployVehType === 'helicopter' ? 'AIRBORNE // ATTACK GUNSHIP' : 'ARMOR DEPLOYED',
+          deployVehType === 'jet'
+            ? 'AIRFIELD D // STRIKE FIGHTER'
+            : deployVehType === 'helicopter'
+            ? 'AIRBORNE // ATTACK GUNSHIP'
+            : 'ARMOR DEPLOYED',
           `${avail.name} — COMMANDING SECTOR ADVANCE`
         );
         return;
@@ -739,6 +745,7 @@ export class BattlefieldGame {
 
       if (this.phase === 'MENU') {
         this.syncThermalPostFX(false);
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
         this.menuOrbitAngle += dt * 0.10;
         const r = 84;
@@ -751,6 +758,7 @@ export class BattlefieldGame {
         this.camera.fov = (56 * Math.PI) / 180;
       } else if (this.phase === 'DEPLOY') {
         this.syncThermalPostFX(false);
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
         this.camera.position.set(-10, 168, -48);
         this.camera.setTarget(this.deployTarget);
@@ -861,12 +869,20 @@ export class BattlefieldGame {
           isSwimming: this.player.isSwimming,
           isParachuting: this.player.isParachuting,
           isReloading: this.player.isReloading,
+          isFreeLooking: this.player.isFreeLooking,
           pointerLocked: this.player.pointerLocked,
+          scopeZoom: Number(this.player.scopeZoom.toFixed(2)),
+          vehicleOpticZoom: Number(this.player.vehicleOpticZoom.toFixed(2)),
+          vehicleChaseDist: Number(this.player.vehicleChaseDist.toFixed(2)),
+          borderSlowFactor: Number(this.player.borderSlowFactor.toFixed(3)),
+          cameraFovDeg: Number(((this.camera.fov * 180) / Math.PI).toFixed(2)),
           mag: slot?.mag ?? 0,
           reserve: slot?.reserve ?? 0,
           activeWeapon: slot?.def.id ?? null,
           inVehicleId: veh?.id ?? null,
           inVehicleType: veh?.type ?? null,
+          inVehicleTeam: veh?.team ?? null,
+          inVehicleHomeTeam: veh?.homeTeam ?? null,
           inVehicleFirstPerson: veh?.isFirstPersonCam ?? false,
           inVehicleThermal: veh?.isThermalOptic ?? false,
         };
@@ -877,6 +893,7 @@ export class BattlefieldGame {
           name: v.name,
           type: v.type,
           homeTeam: v.homeTeam,
+          team: v.team,
           alive: v.alive,
           hp: Math.round(v.hp),
           pos: [
@@ -885,18 +902,28 @@ export class BattlefieldGame {
             Number(v.position.z.toFixed(2)),
           ],
           yaw: Number(v.yaw.toFixed(4)),
+          pitch: Number(v.pitch.toFixed(4)),
+          roll: Number(v.roll.toFixed(4)),
           turretYaw: Number(v.turretYaw.toFixed(4)),
+          halfWidth: v.halfWidth,
+          halfLength: v.halfLength,
           speedKmh: Number(v.speedKmh.toFixed(1)),
+          flightThrottle: Number(v.flightThrottle.toFixed(2)),
+          hasLiftedOff: v.hasLiftedOff,
+          highAlphaActive: v.highAlphaActive,
+          borderSlowFactor: Number(v.borderSlowFactor.toFixed(3)),
           boostEnergy: Number(v.boostEnergy.toFixed(2)),
           secondaryHeat: Number(v.secondaryHeat.toFixed(2)),
           rocketsAmmo: v.rocketsAmmo,
           driverId: v.driverId,
-          isClearAtSpawn: this.destruction.isCircleClear(
+          isClearAtSpawn: this.destruction.isOBBClear(
             v.position.x,
             v.position.y,
             v.position.z,
             v.height,
-            v.type === 'tank' ? 2.35 : v.type === 'jeep' ? 1.55 : 3.2,
+            v.halfWidth,
+            v.halfLength,
+            v.yaw,
             true
           ),
         })),
@@ -907,8 +934,16 @@ export class BattlefieldGame {
           .filter((c) => c.halfW <= 0 || c.halfD <= 0 || c.maxY <= c.minY || Number.isNaN(c.cx) || Number.isNaN(c.cz))
           .map((c) => c.id);
         const vehicleChecks = this.vehicles.vehicles.map((v) => {
-          const colR = v.type === 'tank' ? 2.35 : v.type === 'jeep' ? 1.55 : 3.2;
-          const clear = this.destruction.isCircleClear(v.position.x, v.position.y, v.position.z, v.height, colR, true);
+          const clear = this.destruction.isOBBClear(
+            v.position.x,
+            v.position.y,
+            v.position.z,
+            v.height,
+            v.halfWidth,
+            v.halfLength,
+            v.yaw,
+            true
+          );
           return { id: v.id, clear, waterDepth: Number(this.terrain.getWaterDepthAt(v.position.x, v.position.y, v.position.z).toFixed(2)) };
         });
         const bridgeCenterDeckY = Number(this.terrain.getBridgeDeckHeight(4, -4).toFixed(2));
@@ -956,8 +991,8 @@ export class BattlefieldGame {
         this.player.isAds = on;
       },
       fireOnce: () => this.player.fireCurrentWeapon(),
-      enterVehicleByType: (type: 'tank' | 'jeep' | 'helicopter', firstPerson = false) => {
-        const veh = this.vehicles.vehicles.find((v) => v.alive && v.type === type && v.homeTeam === 'US');
+      enterVehicleByType: (type: VehicleType, firstPerson = false, team: 'US' | 'RU' = 'US') => {
+        const veh = this.vehicles.vehicles.find((v) => v.alive && v.type === type && v.homeTeam === team);
         if (!veh) return false;
         this.player.enterVehicle(veh);
         veh.isFirstPersonCam = firstPerson;
@@ -967,15 +1002,31 @@ export class BattlefieldGame {
           veh.turretYaw = 0.78;
           veh.turretPitch = -0.15;
           veh.pitch = 0.14;
+          veh.flightThrottle = 0.45;
+          veh.hasLiftedOff = true;
+          veh.hoverAssist = true;
           veh.velocity.set(14, 0, 14);
+          this.player.syncVehicleCamera(0.78, 0.08);
+        } else if (type === 'jet') {
+          veh.position.set(-40, this.terrain.getHeightAt(-40, -30) + 52, -30);
+          veh.yaw = 0.72;
+          veh.turretYaw = 0.72;
+          veh.pitch = -0.05;
+          veh.roll = -0.22;
+          veh.flightThrottle = 0.85;
+          veh.hasLiftedOff = true;
+          veh.velocity.set(Math.sin(0.72) * 58, 2, Math.cos(0.72) * 58);
+          this.player.syncVehicleCamera(0.72, -0.04);
         } else if (type === 'tank') {
           veh.position.set(-46, this.terrain.getHeightAt(-46, -22), -22);
           veh.yaw = 0.80;
           veh.turretYaw = 0.96;
+          this.player.syncVehicleCamera(0.96, 0.04);
         } else if (type === 'jeep') {
           veh.position.set(-62, this.terrain.getHeightAt(-62, -26), -26);
           veh.yaw = 0.76;
           veh.turretYaw = 0.94;
+          this.player.syncVehicleCamera(0.94, 0.04);
         }
         return true;
       },
@@ -1051,6 +1102,8 @@ export class BattlefieldGame {
       },
       resetMatch: () => this.resetMatch(),
       setCamera: (x: number, y: number, z: number, tx: number, ty: number, tz: number) => {
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+        this.camera.upVector.set(0, 1, 0);
         this.camera.position.set(x, y, z);
         this.camera.setTarget(new Vector3(tx, ty, tz));
       },

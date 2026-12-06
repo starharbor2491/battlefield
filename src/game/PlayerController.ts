@@ -2,6 +2,7 @@ import {
   Color3,
   FreeCamera,
   MeshBuilder,
+  Quaternion,
   Ray,
   Scene,
   StandardMaterial,
@@ -19,6 +20,8 @@ import {
   MAP_HALF,
   WEAPONS,
   WeaponDef,
+  stepZenoBorderCoord,
+  wrapAnglePi,
 } from './Config';
 import { CircleResolveResult, DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
@@ -45,12 +48,10 @@ interface WeaponSlotState {
 /**
  * Complete Skill-Based Battlefield Player Controller:
  * - Bulletproof click-to-lock pointer lock + drag-look fallback + MacBook Trackpad [V] ADS toggle
- * - Strict phase input gating & zero stuck keys/buttons across blur, visibility, and pointer-lock transitions
- * - Responsive FPS infantry movement (OBB/cylinder/vehicle sliding, cliff slope clamping, Caspian River swimming & wading, parachute bailout!)
- * - True gunplay (recoil climb, dynamic spread bloom, ADS zoom, 6x sniper scope + hold breath, reloads)
- * - 4 distinct class gadgets (Medkit Crate, RPG-7 Anti-Tank, Sticky C4 + Ammo, T-UGS Motion Radar)
- * - Seamless Vehicle Entry/Exit with 8-direction collider-clear search, 1P/3P modes for Tank/Jeep/Heli,
- *   3P camera wall pull-in, and true crosshair-to-3D-raycast weapon convergence!
+ * - Scroll-wheel continuous optical magnification in Sniper (3x–16x), LMG (1.8x–6x), Tank/Vehicle 1P optics & 3P chase distance
+ * - Zeno's Paradox asymptotic map border slowdown (infantry & all vehicles)
+ * - Exact Circle-vs-OBB collisions & enemy vehicle capture/hijacking (ejects AI bots cleanly!)
+ * - Authentic `utg`-style tilted-rotor helicopter, energy-conserving fighter jet, Alt 360° free-look & gimbal-lock-free 360° orbital camera!
  */
 export class PlayerController {
   public stats: CombatantStats = {
@@ -83,6 +84,11 @@ export class PlayerController {
   public isParachuting = false;
   public isHoldingBreath = false;
   public pointerLocked = false;
+  public scopeZoom = 6.0;
+  public vehicleOpticZoom = 2.0;
+  public vehicleChaseDist = 1.0;
+  public borderSlowFactor = 1.0;
+  public isFreeLooking = false;
   public canAcceptInput: () => boolean = () => true;
 
   public slots: WeaponSlotState[] = [];
@@ -121,17 +127,31 @@ export class PlayerController {
   private lastMouseX = 0;
   private lastMouseY = 0;
   private hasLastMouse = false;
+  private pointerLockAcquiredAt = 0;
+
+  // UTG-style 360° vehicle camera, Alt free-look orbit & cyclic/roll deltas
+  private vehCamYaw = 0;
+  private vehCamPitch = 0.04;
+  private orbitYaw = 0;
+  private orbitPitch = 0;
+  private flightPitchDelta = 0;
+  private flightRollDelta = 0;
+  private vehFollowPivot = new Vector3();
+  private vehCamInit = false;
 
   // Zero-GC cached hit target, ray, collision & scratch vectors for 60–240 FPS hot loops
   private cachedHitTarget!: HitTargetSoldier;
   private tmpColRes: CircleResolveResult = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
   private tmpNorm = new Vector3();
   private tmpCamDir = new Vector3();
+  private tmpCamUp = new Vector3();
+  private tmpCamRight = new Vector3();
   private tmpCamTarget = new Vector3();
   private tmpCamPos = new Vector3();
   private tmpCamPivot = new Vector3();
   private tmpAimEnd = new Vector3();
   private tmpAimTarget = new Vector3();
+  private tmpCamQuat = new Quaternion();
   private readonly tmpRay = new Ray(Vector3.Zero(), Vector3.Forward(), 1);
   private readonly gadgetLedMats: Partial<Record<'medkit' | 'ammo' | 'beacon', StandardMaterial>> = {};
   private readonly gadgetBoxMats: Partial<Record<'medkit' | 'ammo' | 'beacon', StandardMaterial>> = {};
@@ -192,7 +212,7 @@ export class PlayerController {
     this.bindInputs();
   }
 
-  /** Cleanly vacates any occupied vehicle so driverId, 1P/FLIR flags, and engine audio never leak on death/redeploy/menu! */
+  /** Cleanly vacates any occupied vehicle so driverId, 1P/FLIR flags, quaternion camera, and engine audio never leak on death/redeploy/menu! */
   public forceLeaveVehicle(): void {
     if (!this.currentVehicle) return;
     const v = this.currentVehicle;
@@ -202,6 +222,12 @@ export class PlayerController {
     v.isFirstPersonCam = false;
     v.isThermalOptic = false;
     this.currentVehicle = null;
+    this.isFreeLooking = false;
+    this.vehCamInit = false;
+    this.flightPitchDelta = 0;
+    this.flightRollDelta = 0;
+    (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+    this.camera.upVector.set(0, 1, 0);
     this.audio.updateVehicleEngine('none', 0);
   }
 
@@ -217,15 +243,72 @@ export class PlayerController {
     this.isAds = false;
     this.isSprinting = false;
     this.isHoldingBreath = false;
+    this.isFreeLooking = false;
+    this.flightPitchDelta = 0;
+    this.flightRollDelta = 0;
     this.hasLastMouse = false;
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
   }
 
+  /** Adjusts continuous optical zoom inside scopes/vehicle 1P sights, OR 3P chase camera distance! */
+  public adjustScrollZoom(deltaY: number): void {
+    const clamped = Math.max(-240, Math.min(240, deltaY));
+    if (Math.abs(clamped) < 0.01) return;
+    const zoomMul = Math.exp(-clamped * 0.0022);
+
+    if (!this.currentVehicle) {
+      const def = this.getActiveWeapon();
+      if (this.isAds && def.isScoped) {
+        const minZ = def.scopeMinZoom ?? 1.8;
+        const maxZ = def.scopeMaxZoom ?? 16.0;
+        this.scopeZoom = Math.max(minZ, Math.min(maxZ, this.scopeZoom * zoomMul));
+      }
+      return;
+    }
+
+    if (this.currentVehicle.isFirstPersonCam && !this.isFreeLooking) {
+      const minZ = this.currentVehicle.type === 'tank' ? 1.5 : 1.0;
+      const maxZ = this.currentVehicle.type === 'tank' ? 10.0 : 4.0;
+      this.vehicleOpticZoom = Math.max(minZ, Math.min(maxZ, this.vehicleOpticZoom * zoomMul));
+    } else {
+      const distMul = Math.exp(clamped * 0.0018);
+      this.vehicleChaseDist = Math.max(0.65, Math.min(1.65, this.vehicleChaseDist * distMul));
+    }
+  }
+
   private bindInputs(): void {
     window.addEventListener('keydown', (e) => {
       if (!this.alive || !this.canAcceptInput()) return;
+
+      // Prevent browser scrolling/menu-bar stealing during active vehicle flight & Alt 360° free-look
+      if (
+        e.code === 'AltLeft' ||
+        e.code === 'AltRight' ||
+        (this.currentVehicle && (e.code === 'ArrowUp' || e.code === 'ArrowDown' || e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'Space'))
+      ) {
+        e.preventDefault();
+      }
+
+      // Engage UTG-style 360° Alt Free-Look Orbit around any vehicle without disturbing turret or aircraft attitude!
+      if ((e.code === 'AltLeft' || e.code === 'AltRight') && this.currentVehicle && !this.isFreeLooking) {
+        this.orbitYaw = this.vehCamYaw;
+        this.orbitPitch = this.vehCamPitch;
+        this.flightPitchDelta = 0;
+        this.flightRollDelta = 0;
+        this.isFreeLooking = true;
+      }
+
       this.keys.add(e.code);
+
+      // Keyboard zoom fallback (= / ] zoom in, - / [ zoom out) for players without a scroll wheel
+      if (e.code === 'Equal' || e.code === 'BracketRight') {
+        this.adjustScrollZoom(-110);
+        return;
+      } else if (e.code === 'Minus' || e.code === 'BracketLeft') {
+        this.adjustScrollZoom(110);
+        return;
+      }
 
       // Guard ALL one-shot toggle/action keys against OS key auto-repeat!
       if (e.repeat) return;
@@ -233,7 +316,7 @@ export class PlayerController {
       if (e.code === 'Digit1') this.switchSlot(0);
       else if (e.code === 'Digit2') this.switchSlot(1);
       else if (e.code === 'Digit3') this.useClassGadget();
-      else if (e.code === 'KeyR') this.startReload();
+      else if (e.code === 'KeyR' && !this.currentVehicle) this.startReload();
       else if (e.code === 'KeyG') this.throwFragGrenade();
       else if (e.code === 'KeyQ') this.trySpotTarget();
       else if (e.code === 'KeyE') this.tryToggleVehicle();
@@ -244,7 +327,16 @@ export class PlayerController {
       } else if (e.code === 'KeyC') {
         if (this.currentVehicle) {
           this.currentVehicle.isFirstPersonCam = !this.currentVehicle.isFirstPersonCam;
-          if (!this.currentVehicle.isFirstPersonCam) this.currentVehicle.isThermalOptic = false;
+          if (!this.currentVehicle.isFirstPersonCam) {
+            this.currentVehicle.isThermalOptic = false;
+          } else {
+            this.vehicleOpticZoom =
+              this.currentVehicle.type === 'tank'
+                ? 2.0
+                : this.currentVehicle.type === 'jeep'
+                ? 1.4
+                : 1.15;
+          }
         } else if (!this.isSwimming) {
           this.isCrouching = !this.isCrouching;
         }
@@ -256,6 +348,7 @@ export class PlayerController {
         if (!this.currentVehicle.isFirstPersonCam) {
           this.currentVehicle.isFirstPersonCam = true;
           this.currentVehicle.isThermalOptic = true;
+          this.vehicleOpticZoom = 2.0;
         } else {
           this.currentVehicle.isThermalOptic = !this.currentVehicle.isThermalOptic;
         }
@@ -293,6 +386,9 @@ export class PlayerController {
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
+      if (e.code === 'AltLeft' || e.code === 'AltRight') {
+        this.isFreeLooking = Boolean(this.currentVehicle && (this.keys.has('AltLeft') || this.keys.has('AltRight')));
+      }
     });
 
     const isInteractiveUi = (target: EventTarget | null): boolean => {
@@ -304,6 +400,18 @@ export class PlayerController {
         )
       );
     };
+
+    // Smooth Mouse Wheel & Trackpad Two-Finger Scroll Zoom in Scopes, Vehicle 1P Optics & 3P Chase Camera!
+    window.addEventListener(
+      'wheel',
+      (e) => {
+        if (!this.alive || !this.canAcceptInput() || e.ctrlKey || e.metaKey) return;
+        if (isInteractiveUi(e.target)) return;
+        e.preventDefault();
+        this.adjustScrollZoom(e.deltaY);
+      },
+      { passive: false }
+    );
 
     let lastFireDownTs = -1;
     let lastFireDownBtn = -1;
@@ -319,9 +427,11 @@ export class PlayerController {
       lastFireDownBtn = btn;
 
       this.audio.unlock();
-      this.lastMouseX = e.clientX;
-      this.lastMouseY = e.clientY;
-      this.hasLastMouse = true;
+      if (!this.pointerLocked) {
+        this.lastMouseX = e.clientX;
+        this.lastMouseY = e.clientY;
+        this.hasLastMouse = true;
+      }
 
       // Latch trigger state BEFORE requesting pointer lock so first click fires instantaneously in BOTH infantry & vehicles!
       if (btn === 0) {
@@ -389,18 +499,18 @@ export class PlayerController {
       let rawDx = 0;
       let rawDy = 0;
       if (this.pointerLocked) {
-        // Ignore only impossible macOS cursor-wrap glitches (> 700px); clamp legitimate rapid trackpad flicks cleanly!
-        if (Math.abs(e.movementX) > 700 || Math.abs(e.movementY) > 700) return;
-        rawDx = Math.max(-280, Math.min(280, e.movementX));
-        rawDy = Math.max(-280, Math.min(280, e.movementY));
-        // Seamless fallback for synthetic/remote-desktop/trackpad pointer-lock moves that emit movementX=0 with real clientX deltas
-        if (rawDx === 0 && rawDy === 0 && this.hasLastMouse && (e.clientX !== this.lastMouseX || e.clientY !== this.lastMouseY)) {
-          rawDx = Math.max(-280, Math.min(280, e.clientX - this.lastMouseX));
-          rawDy = Math.max(-280, Math.min(280, e.clientY - this.lastMouseY));
+        // Strictly trust relative pointer-lock deltas (movementX/Y)! Never fall back to clientX - lastMouseX
+        // while locked, because browsers re-center or anchor clientX/Y with movementX=0/movementY=0 on lock/clicks.
+        const mx = e.movementX || 0;
+        const my = e.movementY || 0;
+        if (Math.abs(mx) > 700 || Math.abs(my) > 700) return;
+        // Drop single OS cursor-recenter warp spikes immediately after acquiring pointer lock
+        if (performance.now() - this.pointerLockAcquiredAt < 40 && (Math.abs(mx) > 220 || Math.abs(my) > 220)) {
+          return;
         }
-        this.lastMouseX = e.clientX;
-        this.lastMouseY = e.clientY;
-        this.hasLastMouse = true;
+        rawDx = Math.max(-280, Math.min(280, mx));
+        rawDy = Math.max(-280, Math.min(280, my));
+        this.hasLastMouse = false;
       } else if ((e.buttons & 1) !== 0 || (e.buttons & 2) !== 0) {
         // Smooth drag-look fallback whenever pointer lock is unavailable/declined
         if (!this.hasLastMouse) {
@@ -422,27 +532,51 @@ export class PlayerController {
 
       if (rawDx === 0 && rawDy === 0) return;
 
-      // Crisp responsive FPS & vehicle sensitivity calibrated for macOS Trackpads AND gaming mice!
-      const sens =
-        0.0052 *
-        this.settings.sensitivity *
-        (this.isAds && this.getActiveWeapon().isScoped ? 0.34 : this.isAds ? 0.65 : 1.0);
-      const dx = rawDx * sens;
-      const dy = rawDy * sens * (this.settings.invertY ? -1 : 1);
-
-      this.yaw += dx;
-      this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch + dy));
+      // Smoothly scale sensitivity with live optical zoom FOV (matching UTG feel across 1x–16x magnification!)
+      const liveFovDeg = (this.camera.fov * 180) / Math.PI;
+      const liveRatio = Math.max(0.08, Math.min(1.0, liveFovDeg / Math.max(45, this.settings.fov)));
+      const fovScale = liveRatio < 0.96 ? liveRatio * (0.90 + 0.10 * liveRatio) : 1.0;
+      const baseSens = 0.0052 * this.settings.sensitivity * fovScale;
+      const invY = this.settings.invertY ? -1 : 1;
 
       if (this.currentVehicle) {
-        if (this.currentVehicle.type === 'helicopter') {
-          this.currentVehicle.yaw += dx * 0.85;
-          this.currentVehicle.turretYaw = this.currentVehicle.yaw;
-          this.currentVehicle.turretPitch = Math.max(-0.55, Math.min(0.28, this.currentVehicle.turretPitch - dy * 0.8));
+        const isAircraft = this.currentVehicle.type === 'helicopter' || this.currentVehicle.type === 'jet';
+        if (this.isFreeLooking) {
+          // 360° Free-Look Orbit around vehicle without disturbing turret or aircraft attitude!
+          const orbitSens = 0.0062 * this.settings.sensitivity;
+          this.orbitYaw = wrapAnglePi(this.orbitYaw + rawDx * orbitSens);
+          const nextOP = this.orbitPitch + rawDy * orbitSens * invY;
+          this.orbitPitch = isAircraft ? wrapAnglePi(nextOP) : Math.max(-1.45, Math.min(1.45, nextOP));
+        } else if (isAircraft) {
+          // UTG 360° unclamped aircraft flight cursor + R-hold Mouse Roll!
+          const airSens = baseSens * 1.15;
+          const adx = rawDx * airSens;
+          const ady = rawDy * airSens * invY;
+          if (this.keys.has('KeyR')) {
+            this.flightRollDelta -= adx;
+          } else {
+            this.vehCamYaw = wrapAnglePi(this.vehCamYaw + adx);
+          }
+          this.flightPitchDelta += ady;
+          this.vehCamPitch = wrapAnglePi(this.vehCamPitch + ady);
+          this.yaw = this.vehCamYaw;
+          this.pitch = Math.max(-1.42, Math.min(1.42, this.vehCamPitch));
         } else {
-          this.currentVehicle.turretYaw += dx;
-          this.currentVehicle.turretPitch = Math.max(-0.22, Math.min(0.45, this.currentVehicle.turretPitch - dy));
+          // Tank & Humvee 360° commander orbital camera (turret slews cleanly to match!)
+          const dx = rawDx * baseSens;
+          const dy = rawDy * baseSens * invY;
+          this.vehCamYaw = wrapAnglePi(this.vehCamYaw + dx);
+          const minP = this.currentVehicle.isFirstPersonCam ? -0.45 : -0.58;
+          const maxP = this.currentVehicle.isFirstPersonCam ? 0.24 : 0.42;
+          this.vehCamPitch = Math.max(minP, Math.min(maxP, this.vehCamPitch + dy));
+          this.yaw = this.vehCamYaw;
+          this.pitch = this.vehCamPitch;
         }
       } else {
+        const dx = rawDx * baseSens;
+        const dy = rawDy * baseSens * invY;
+        this.yaw += dx;
+        this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch + dy));
         this.viewModel.addLookSway(rawDx, rawDy);
       }
     });
@@ -454,18 +588,22 @@ export class PlayerController {
       // Guard against async requestPointerLock() resolving after Pause, Death, Deploy, or Menu transition!
       if (locked && (!this.alive || !this.canAcceptInput())) {
         this.pointerLocked = false;
+        this.hasLastMouse = false;
         this.releasePointerLock();
         return;
       }
       const wasLocked = this.pointerLocked;
       this.pointerLocked = locked;
+      this.hasLastMouse = false;
+      if (locked && !wasLocked) {
+        this.pointerLockAcquiredAt = performance.now();
+      }
       if (!locked && wasLocked) {
         this.mouseLeft = false;
         this.mouseRight = false;
         this.mouseLeftQueued = false;
         this.mouseRightQueued = false;
         this.semiAutoLock = false;
-        this.hasLastMouse = false;
       }
     };
     document.addEventListener('pointerlockchange', onPointerLockChange);
@@ -550,6 +688,8 @@ export class PlayerController {
     }
 
     this.forceLeaveVehicle();
+    (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+    this.camera.upVector.set(0, 1, 0);
     this.position.set(sx, sy, sz);
     this.velocity.set(0, 0, 0);
     this.yaw = yaw;
@@ -561,6 +701,15 @@ export class PlayerController {
     this.isSwimming = false;
     this.isParachuting = false;
     this.isReloading = false;
+    this.reloadTimer = 0;
+    this.fireCooldown = 0;
+    this.recoilPitchAccum = 0;
+    this.semiAutoLock = false;
+    this.mouseLeftQueued = false;
+    this.mouseRightQueued = false;
+    this.hasLastMouse = false;
+    this.borderSlowFactor = 1.0;
+    this.currentSpread = 0.02;
     this.grounded = true;
     this.suppression = 0;
     this.damageFlash = 0;
@@ -580,6 +729,7 @@ export class PlayerController {
       this.slots.push({ def: rpg, mag: rpg.magSize, reserve: rpg.reserveAmmo });
     }
     this.activeSlot = 0;
+    this.scopeZoom = pri.scopeDefaultZoom ?? 6.0;
     this.grenades = cdef.grenades;
     this.gadgetCharges = cdef.gadget.maxCharges;
     this.gadgetCooldown = 0;
@@ -603,7 +753,9 @@ export class PlayerController {
     this.isReloading = false;
     this.isAds = false;
     this.isAdsToggled = false;
-    this.viewModel.equip(this.getActiveWeapon());
+    const def = this.getActiveWeapon();
+    this.scopeZoom = def.scopeDefaultZoom ?? 6.0;
+    this.viewModel.equip(def);
   }
 
   public startReload(): void {
@@ -808,38 +960,47 @@ export class PlayerController {
 
   public tryToggleVehicle(): void {
     if (this.currentVehicle) {
-      // Safe 8-direction radial exit search so players NEVER spawn trapped inside walls or bridge parapets!
+      // Safe 8-direction OBB-aware exit search so players NEVER spawn trapped inside walls or bridge parapets!
       const v = this.currentVehicle;
       v.driverId = null;
+      v.team = null;
       v.isFirstPersonCam = false;
       v.isThermalOptic = false;
       this.currentVehicle = null;
+      this.isFreeLooking = false;
+      this.vehCamInit = false;
+      this.flightPitchDelta = 0;
+      this.flightRollDelta = 0;
+      (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+      this.camera.upVector.set(0, 1, 0);
 
-      const exitDist = v.radius + 1.1;
-      // Local-angle priority: left, right, rear-left, rear-right, rear, front-left, front-right, front
-      const relAngles = [
-        -Math.PI * 0.5,
-        Math.PI * 0.5,
-        -Math.PI * 0.75,
-        Math.PI * 0.75,
-        Math.PI,
-        -Math.PI * 0.25,
-        Math.PI * 0.25,
-        0,
+      const sideExit = Math.max(v.halfWidth, 1.4) + 1.35;
+      const endExit = Math.max(v.halfLength, 2.2) + 1.35;
+      const relCandidates: { ang: number; dist: number }[] = [
+        { ang: -Math.PI * 0.5, dist: sideExit },
+        { ang: Math.PI * 0.5, dist: sideExit },
+        { ang: -Math.PI * 0.75, dist: Math.hypot(sideExit, endExit) * 0.75 },
+        { ang: Math.PI * 0.75, dist: Math.hypot(sideExit, endExit) * 0.75 },
+        { ang: Math.PI, dist: endExit },
+        { ang: -Math.PI * 0.25, dist: Math.hypot(sideExit, endExit) * 0.75 },
+        { ang: Math.PI * 0.25, dist: Math.hypot(sideExit, endExit) * 0.75 },
+        { ang: 0, dist: endExit },
       ];
 
-      let chosenX = v.position.x - Math.cos(v.yaw) * exitDist;
-      let chosenZ = v.position.z + Math.sin(v.yaw) * exitDist;
+      let chosenX = v.position.x - Math.cos(v.yaw) * sideExit;
+      let chosenZ = v.position.z + Math.sin(v.yaw) * sideExit;
       let chosenFloorY = this.terrain.getWalkableHeightAt(chosenX, v.position.y, chosenZ).y;
       let foundDry = false;
       let foundAny = false;
+      const isAir = v.type === 'helicopter' || v.type === 'jet';
 
-      for (let i = 0; i < relAngles.length; i++) {
-        const ang = v.yaw + relAngles[i];
-        const cx = Math.max(-MAP_HALF + 14, Math.min(MAP_HALF - 14, v.position.x + Math.sin(ang) * exitDist));
-        const cz = Math.max(-MAP_HALF + 14, Math.min(MAP_HALF - 14, v.position.z + Math.cos(ang) * exitDist));
+      for (let i = 0; i < relCandidates.length; i++) {
+        const ang = v.yaw + relCandidates[i].ang;
+        const d = relCandidates[i].dist;
+        const cx = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.x + Math.sin(ang) * d));
+        const cz = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.z + Math.cos(ang) * d));
         const floorY = this.terrain.getWalkableHeightAt(cx, v.position.y, cz).y;
-        const checkY = v.type === 'helicopter' && v.position.y > floorY + 4 ? v.position.y : floorY;
+        const checkY = isAir && v.position.y > floorY + 4 ? v.position.y : floorY;
         if (this.destruction.isCircleClear(cx, checkY, cz, 1.8, 0.52, true)) {
           const wet = this.terrain.getWaterDepthAt(cx, floorY, cz) > 1.1;
           if (!foundAny) {
@@ -859,8 +1020,8 @@ export class PlayerController {
       }
       if (!foundAny && !foundDry) {
         // Fallback: keep safe above vehicle roof if completely boxed in
-        chosenX = v.position.x;
-        chosenZ = v.position.z;
+        chosenX = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.x));
+        chosenZ = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.z));
         chosenFloorY = Math.max(this.terrain.getWalkableHeightAt(chosenX, v.position.y, chosenZ).y, v.position.y + v.height + 0.2);
       }
 
@@ -874,7 +1035,7 @@ export class PlayerController {
         this.grounded = true;
       }
 
-      this.yaw = v.type === 'helicopter' ? v.yaw : v.turretYaw;
+      this.yaw = isAir ? v.yaw : v.turretYaw;
       this.pitch = 0;
       this.velocity.set(0, 0, 0);
       this.isAds = false;
@@ -894,6 +1055,26 @@ export class PlayerController {
     }
   }
 
+  /** Synchronizes 360° vehicle chase & orbital camera angles to the active vehicle's heading. */
+  public syncVehicleCamera(yaw?: number, pitch?: number): void {
+    const v = this.currentVehicle;
+    if (!v) return;
+    const isAir = v.type === 'helicopter' || v.type === 'jet';
+    const defYaw = isAir ? v.yaw : v.turretYaw;
+    const defPitch = v.type === 'jet' ? -0.10 : v.type === 'helicopter' ? 0.08 : 0.04;
+    this.vehCamYaw = wrapAnglePi(yaw ?? defYaw);
+    this.vehCamPitch = isAir ? wrapAnglePi(pitch ?? defPitch) : Math.max(-0.55, Math.min(0.42, pitch ?? defPitch));
+    this.orbitYaw = this.vehCamYaw;
+    this.orbitPitch = this.vehCamPitch;
+    this.vehFollowPivot.copyFrom(v.position);
+    this.vehCamInit = true;
+    this.isFreeLooking = false;
+    this.flightPitchDelta = 0;
+    this.flightRollDelta = 0;
+    this.yaw = this.vehCamYaw;
+    this.pitch = Math.max(-1.42, Math.min(1.42, this.vehCamPitch));
+  }
+
   public enterVehicle(veh: VehicleInstance): void {
     if (!veh.alive) return;
     if (this.currentVehicle && this.currentVehicle !== veh) {
@@ -901,14 +1082,34 @@ export class PlayerController {
       this.currentVehicle.isFirstPersonCam = false;
       this.currentVehicle.isThermalOptic = false;
     }
+
+    // Eject ANY previous AI driver (friendly OR hostile RU!) cleanly beside the hull so enemy vehicles can always be hijacked!
+    const prevDriverId = veh.driverId;
+    const wasEnemyVeh = veh.homeTeam === 'RU' || veh.team === 'RU';
+    let hijackedEnemyBot = false;
+    if (prevDriverId && prevDriverId !== 'player') {
+      const bot = this.ai.bots.find((b) => b.id === prevDriverId);
+      if (bot) {
+        if (bot.stats.team === 'RU') hijackedEnemyBot = true;
+        bot.vehicle = null;
+        const sideD = Math.max(veh.halfWidth, 1.5) + 2.3;
+        const ex = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, veh.position.x + Math.cos(veh.yaw) * sideD));
+        const ez = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, veh.position.z - Math.sin(veh.yaw) * sideD));
+        const ey = this.terrain.getWalkableHeightAt(ex, veh.position.y, ez).y;
+        bot.position.set(ex, ey, ez);
+        bot.root.setEnabled(bot.alive);
+        bot.root.position.copyFrom(bot.position);
+      }
+    }
+
     veh.driverId = 'player';
     veh.team = 'US';
     veh.turretYaw = veh.yaw;
     veh.turretPitch = 0;
     veh.isThermalOptic = false;
     this.currentVehicle = veh;
-    this.yaw = veh.yaw;
-    this.pitch = 0;
+    this.vehicleOpticZoom = veh.type === 'tank' ? 2.0 : veh.type === 'jeep' ? 1.4 : 1.15;
+    this.syncVehicleCamera();
     this.isAds = false;
     this.isAdsToggled = false;
     this.isSwimming = false;
@@ -919,6 +1120,14 @@ export class PlayerController {
     this.suppression = 0;
     this.viewModel.setVisible(false);
     this.audio.playSpotChirp();
+
+    if (hijackedEnemyBot) {
+      this.addScore(150);
+      this.onScoreEvent?.(`ENEMY ${veh.name} HIJACKED`, 150);
+    } else if (wasEnemyVeh) {
+      this.addScore(100);
+      this.onScoreEvent?.(`ENEMY ${veh.name} CAPTURED`, 100);
+    }
   }
 
   private triggerAirstrike(): void {
@@ -1151,7 +1360,7 @@ export class PlayerController {
     // Update deployed field gadgets
     this.updateDeployedGadgets(dt);
 
-    // VEHICLE CONTROL MODE
+    // VEHICLE CONTROL MODE (Authentic UTG Chopper, Energy-Conserving Fighter Jet, & Combined-Arms Armor!)
     if (this.currentVehicle) {
       const v = this.currentVehicle;
       if (!v.alive) {
@@ -1167,31 +1376,84 @@ export class PlayerController {
         return;
       }
 
-      const fwdIn = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+      this.isFreeLooking = this.keys.has('AltLeft') || this.keys.has('AltRight');
+      const fPitch = this.flightPitchDelta;
+      const fRoll = this.flightRollDelta;
+      this.flightPitchDelta = 0;
+      this.flightRollDelta = 0;
 
       if (v.type === 'helicopter') {
-        const strafeIn = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
-        const climbIn =
-          (this.keys.has('Space') ? 1 : 0) -
-          (this.keys.has('ShiftLeft') || this.keys.has('ControlLeft') ? 1 : 0);
-        const yawIn = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
-        this.vehicles.flyHelicopter(v, dt, fwdIn, yawIn, climbIn, strafeIn);
-        this.audio.updateVehicleEngine('helicopter', Math.min(1, v.velocity.length() / 35));
+        const cyclicPitch = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+        const cyclicRoll = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+        const collAdj =
+          (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('Space') ? 1 : 0) -
+          (this.keys.has('ControlLeft') || this.keys.has('ControlRight') ? 1 : 0);
+        this.vehicles.flyHelicopterUTG(
+          v,
+          dt,
+          cyclicPitch,
+          cyclicRoll,
+          collAdj,
+          this.isFreeLooking ? undefined : this.vehCamYaw,
+          this.isFreeLooking ? 0 : fPitch,
+          this.isFreeLooking ? 0 : fRoll
+        );
+        this.audio.updateVehicleEngine('helicopter', Math.min(1, Math.max(v.flightThrottle, v.velocity.length() / 38)));
+      } else if (v.type === 'jet') {
+        const throttleAdj = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
+        const kbPitch = (this.keys.has('ArrowUp') ? 1 : 0) - (this.keys.has('ArrowDown') ? 1 : 0);
+        const kbRoll =
+          (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+          (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        const highAlphaHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+        this.vehicles.flyJet(
+          v,
+          dt,
+          throttleAdj,
+          kbPitch,
+          kbRoll,
+          this.isFreeLooking ? undefined : this.vehCamYaw,
+          this.isFreeLooking ? undefined : this.vehCamPitch,
+          this.isFreeLooking ? 0 : fRoll,
+          highAlphaHeld
+        );
+        this.audio.updateVehicleEngine('jet', Math.min(1, Math.max(v.flightThrottle, v.velocity.length() / 75)));
       } else {
-        const steerIn = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
-        this.vehicles.driveGroundVehicle(v, dt, fwdIn, steerIn, this.keys.has('ShiftLeft'));
-        this.audio.updateVehicleEngine(v.type, Math.min(1, v.velocity.length() / 22));
+        const fwdIn =
+          (this.keys.has('KeyW') || this.keys.has('ArrowUp') ? 1 : 0) -
+          (this.keys.has('KeyS') || this.keys.has('ArrowDown') ? 1 : 0);
+        const steerIn =
+          (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+          (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        this.vehicles.driveGroundVehicle(
+          v,
+          dt,
+          fwdIn,
+          steerIn,
+          this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')
+        );
+        if (!this.isFreeLooking) {
+          const slewYaw = v.type === 'tank' ? 4.2 : 8.5;
+          const yawDiff = wrapAnglePi(this.vehCamYaw - v.turretYaw);
+          v.turretYaw = wrapAnglePi(
+            v.turretYaw + Math.max(-slewYaw * dt, Math.min(slewYaw * dt, yawDiff * Math.min(1, dt * 16)))
+          );
+          const wantElev = Math.max(-0.22, Math.min(0.45, -this.vehCamPitch));
+          v.turretPitch += (wantElev - v.turretPitch) * Math.min(1, dt * 14);
+        }
+        this.audio.updateVehicleEngine(v.type, Math.min(1, Math.abs(v.speedKmh) / 68));
       }
 
+      this.borderSlowFactor = v.borderSlowFactor;
       this.position.copyFrom(v.position);
 
       // Update camera BEFORE firing so 3D crosshair raycast uses this exact frame's camera matrix!
       this.updateCameraTransform(dt);
 
-      const wantPrimary = this.mouseLeft || this.mouseLeftQueued;
-      const wantSecondary = this.mouseRight || this.mouseRightQueued;
+      const wantPrimary = (this.mouseLeft || this.mouseLeftQueued) && !this.isFreeLooking;
+      const wantSecondary = (this.mouseRight || this.mouseRightQueued) && !this.isFreeLooking;
       if (wantPrimary || wantSecondary) {
-        const targetPt = this.computeCrosshairTargetPoint(240);
+        const targetPt = this.computeCrosshairTargetPoint(280);
         const aimDir = this.tmpRay.direction;
         if (wantPrimary) {
           const fired = this.vehicles.fireVehiclePrimary(v, 'player', 'US', true, aimDir, targetPt);
@@ -1206,7 +1468,7 @@ export class PlayerController {
       return;
     }
 
-    // INFANTRY MOVEMENT, SWIMMING, OBB SLIDING & GUNPLAY
+    // INFANTRY MOVEMENT, SWIMMING, ZENO BORDER, OBB SLIDING & GUNPLAY
     const moveFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
     const moveRight = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
     const waterDepthNow = this.terrain.getWaterDepthAt(this.position.x, this.position.y, this.position.z);
@@ -1245,10 +1507,16 @@ export class PlayerController {
     this.velocity.x += (wishX * baseSpeed - this.velocity.x) * Math.min(1, dt * accel);
     this.velocity.z += (wishZ * baseSpeed - this.velocity.z) * Math.min(1, dt * accel);
 
+    // Zeno's Paradox Asymptotic Map Border: smoothly slows outward motion as remaining border gap halves, full speed inward!
     const oldX = this.position.x;
     const oldZ = this.position.z;
-    const rawNextX = Math.max(-MAP_HALF + 14, Math.min(MAP_HALF - 14, oldX + this.velocity.x * dt));
-    const rawNextZ = Math.max(-MAP_HALF + 14, Math.min(MAP_HALF - 14, oldZ + this.velocity.z * dt));
+    const infBorderStart = MAP_HALF - 48;
+    const infBorderLimit = MAP_HALF - 6;
+    const zx = stepZenoBorderCoord(oldX, this.velocity.x, dt, infBorderStart, infBorderLimit);
+    const zz = stepZenoBorderCoord(oldZ, this.velocity.z, dt, infBorderStart, infBorderLimit);
+    this.borderSlowFactor = Math.min(zx.factor, zz.factor);
+    const rawNextX = zx.next;
+    const rawNextZ = zz.next;
 
     // 1. Exact OBB + Cylinder sliding collisions (buildings, rotated walls, parapets, crates, boulders, trees)
     const entH = this.isCrouching ? 1.25 : 1.8;
@@ -1257,7 +1525,7 @@ export class PlayerController {
       this.position.y,
       rawNextZ,
       entH,
-      0.46,
+      0.44,
       this.tmpColRes,
       false,
       true
@@ -1272,23 +1540,54 @@ export class PlayerController {
       }
     }
 
-    // 2. Solid live-vehicle collision pushout (infantry never walk through tanks, Humvees, or gunships!)
+    // 2. Exact Circle-vs-Vehicle-OBB collision pushout (tight hull fit around Tanks, Humvees, Helicopters & Fighter Jets!)
+    const infR = 0.44;
     for (let i = 0; i < this.vehicles.vehicles.length; i++) {
       const veh = this.vehicles.vehicles[i];
       if (!veh.alive) continue;
       if (this.position.y > veh.position.y + veh.height + 0.3 || this.position.y + entH < veh.position.y - 0.3) {
         continue;
       }
-      const minR = (veh.type === 'tank' ? 2.35 : veh.type === 'jeep' ? 1.55 : 3.2) + 0.46;
       const dx = px - veh.position.x;
       const dz = pz - veh.position.z;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minR * minR) {
-        const d = Math.sqrt(dSq);
-        const nx = d > 1e-4 ? dx / d : 1;
-        const nz = d > 1e-4 ? dz / d : 0;
-        px = veh.position.x + nx * minR;
-        pz = veh.position.z + nz * minR;
+      const broadR = veh.radius + 2.2;
+      if (dx * dx + dz * dz > broadR * broadR) continue;
+
+      const cosV = Math.cos(veh.yaw);
+      const sinV = Math.sin(veh.yaw);
+      const lx = dx * cosV - dz * sinV;
+      const lz = dx * sinV + dz * cosV;
+      const hw = veh.halfWidth;
+      const hl = veh.halfLength;
+      const cx = Math.max(-hw, Math.min(hw, lx));
+      const cz = Math.max(-hl, Math.min(hl, lz));
+      const ex = lx - cx;
+      const ez = lz - cz;
+      const dSq = ex * ex + ez * ez;
+      if (dSq < infR * infR) {
+        let lnx = 0;
+        let lnz = 0;
+        let push = 0;
+        if (dSq > 1e-8) {
+          const d = Math.sqrt(dSq);
+          lnx = ex / d;
+          lnz = ez / d;
+          push = infR - d;
+        } else {
+          const penX = hw - Math.abs(lx);
+          const penZ = hl - Math.abs(lz);
+          if (penX < penZ) {
+            lnx = lx >= 0 ? 1 : -1;
+            push = penX + infR;
+          } else {
+            lnz = lz >= 0 ? 1 : -1;
+            push = penZ + infR;
+          }
+        }
+        const nx = lnx * cosV + lnz * sinV;
+        const nz = -lnx * sinV + lnz * cosV;
+        px += nx * push;
+        pz += nz * push;
         const vn = this.velocity.x * nx + this.velocity.z * nz;
         if (vn < 0) {
           this.velocity.x -= vn * nx;
@@ -1315,8 +1614,8 @@ export class PlayerController {
       }
     }
 
-    this.position.x = Math.max(-MAP_HALF + 14, Math.min(MAP_HALF - 14, px));
-    this.position.z = Math.max(-MAP_HALF + 14, Math.min(MAP_HALF - 14, pz));
+    this.position.x = Math.max(-infBorderLimit, Math.min(infBorderLimit, px));
+    this.position.z = Math.max(-infBorderLimit, Math.min(infBorderLimit, pz));
 
     // 4. Context-aware floor height & Caspian River swimming physics!
     const walkSurf = this.terrain.getWalkableHeightAt(this.position.x, this.position.y, this.position.z);
@@ -1476,8 +1775,6 @@ export class PlayerController {
   }
 
   private updateCameraTransform(dt: number): void {
-    // Always enforce level world horizon (never let Babylon TargetCamera upVector accumulate roll tilt!)
-    this.camera.upVector.set(0, 1, 0);
     const trauma = this.screenShake * this.screenShake;
     this.shakeClock += dt * 38;
     const shakeX =
@@ -1487,8 +1784,24 @@ export class PlayerController {
 
     if (this.currentVehicle) {
       const v = this.currentVehicle;
-      if (v.type === 'tank' && v.isFirstPersonCam) {
-        // 1st-Person Tank Gunner Ballistic Optic (FOV 38°)
+
+      // Smooth UTG-style spring-damped follow pivot (snaps cleanly on spawn/teleport > 25m)
+      if (!this.vehCamInit || Vector3.DistanceSquared(this.vehFollowPivot, v.position) > 625) {
+        this.vehFollowPivot.copyFrom(v.position);
+        this.vehCamInit = true;
+      } else {
+        const followAlpha = 1 - Math.exp(-14.5 * Math.min(0.08, Math.max(0.001, dt)));
+        Vector3.LerpToRef(this.vehFollowPivot, v.position, followAlpha, this.vehFollowPivot);
+      }
+
+      const isAircraft = v.type === 'helicopter' || v.type === 'jet';
+      const viewYaw = this.isFreeLooking ? this.orbitYaw : this.vehCamYaw;
+      const viewPitch = this.isFreeLooking ? this.orbitPitch : this.vehCamPitch;
+
+      if (v.type === 'tank' && v.isFirstPersonCam && !this.isFreeLooking) {
+        // 1st-Person Tank Gunner Ballistic & FLIR Optic with live scroll magnification (1.5x–10x)!
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+        this.camera.upVector.set(0, 1, 0);
         const cosP = Math.cos(v.turretPitch);
         this.tmpCamDir.set(Math.sin(v.turretYaw) * cosP, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cosP);
         this.camera.position.set(
@@ -1502,9 +1815,12 @@ export class PlayerController {
           this.camera.position.z + this.tmpCamDir.z * 60
         );
         this.camera.setTarget(this.tmpCamTarget);
-        this.camera.fov += ((38 * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 12);
-      } else if (v.type === 'jeep' && v.isFirstPersonCam) {
-        // 1st-Person Humvee / GAZ Tigr Roof .50 Cal Gunner Sight (FOV 54°)
+        const targetDeg = Math.max(6.5, Math.min(58, this.settings.fov / this.vehicleOpticZoom));
+        this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
+      } else if (v.type === 'jeep' && v.isFirstPersonCam && !this.isFreeLooking) {
+        // 1st-Person Humvee / GAZ Tigr Roof .50 Cal Gunner Sight with live scroll zoom (1x–4x)!
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+        this.camera.upVector.set(0, 1, 0);
         const cosP = Math.cos(v.turretPitch);
         this.tmpCamDir.set(Math.sin(v.turretYaw) * cosP, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cosP);
         this.camera.position.set(
@@ -1518,41 +1834,97 @@ export class PlayerController {
           this.camera.position.z + this.tmpCamDir.z * 60
         );
         this.camera.setTarget(this.tmpCamTarget);
-        this.camera.fov += ((54 * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 12);
-      } else if (v.type === 'helicopter' && v.isFirstPersonCam) {
-        // 1st-Person Attack Helicopter Chin-Gunner / Cockpit View!
-        const cosP = Math.cos(v.turretPitch);
-        this.tmpCamDir.set(Math.sin(v.yaw) * cosP, Math.sin(v.turretPitch), Math.cos(v.yaw) * cosP);
-        this.camera.position.set(
-          v.position.x + Math.sin(v.yaw) * 3.8 + shakeX * 0.35,
-          v.position.y + 1.55 + shakeY * 0.35,
-          v.position.z + Math.cos(v.yaw) * 3.8
+        const targetDeg = Math.max(16, Math.min(72, this.settings.fov / this.vehicleOpticZoom));
+        this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
+      } else if (isAircraft) {
+        // Authentic UTG 360° Unclamped Quaternion Flight Camera (ZERO gimbal lock across vertical loops & barrel rolls!)
+        const isJet = v.type === 'jet';
+        Quaternion.RotationYawPitchRollToRef(
+          viewYaw + shakeX * 0.08,
+          viewPitch + shakeY * 0.08,
+          0,
+          this.tmpCamQuat
         );
-        this.tmpCamTarget.set(
-          this.camera.position.x + this.tmpCamDir.x * 80,
-          this.camera.position.y + this.tmpCamDir.y * 80,
-          this.camera.position.z + this.tmpCamDir.z * 80
-        );
-        this.camera.setTarget(this.tmpCamTarget);
-        this.camera.fov += (((this.settings.fov - 4) * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 10);
-      } else {
-        // Cinematic Battlefield 3rd-person chase camera with wall pull-in collision raycast (ALL 3 Vehicles!)
-        const followYaw = v.type === 'helicopter' ? v.yaw : v.turretYaw;
-        const sinF = Math.sin(followYaw);
-        const cosF = Math.cos(followYaw);
-        const dist = v.type === 'helicopter' ? 18.2 : v.type === 'tank' ? 10.6 : 8.2;
-        const lift = v.type === 'helicopter' ? 6.95 : v.type === 'tank' ? 5.15 : 3.65;
-        const sideOff = v.type === 'tank' ? 0.95 : v.type === 'jeep' ? 1.35 : 0;
-        const cx = v.position.x - sinF * dist + cosF * sideOff;
-        const cz = v.position.z - cosF * dist - sinF * sideOff;
-        let cy = v.position.y + lift;
-        const minCamY = this.terrain.getWalkableHeightAt(cx, v.position.y + 2.0, cz).y + 1.5;
-        if (cy < minCamY) cy = minCamY;
+        this.tmpCamDir.set(0, 0, 1).rotateByQuaternionToRef(this.tmpCamQuat, this.tmpCamDir);
+        Vector3.UpReadOnly.rotateByQuaternionToRef(this.tmpCamQuat, this.tmpCamUp);
+        Vector3.RightReadOnly.rotateByQuaternionToRef(this.tmpCamQuat, this.tmpCamRight);
+        this.camera.upVector.copyFrom(this.tmpCamUp);
 
-        this.tmpCamPivot.set(v.position.x, v.position.y + 2.2, v.position.z);
+        if (v.isFirstPersonCam && !this.isFreeLooking) {
+          // 1st-Person Cockpit / HUD Sight with continuous scroll magnification (1x–4x)!
+          const noseOff = isJet ? 4.4 : 3.6;
+          this.camera.position.set(
+            v.position.x + this.tmpCamDir.x * noseOff + this.tmpCamRight.x * shakeX * 0.35,
+            v.position.y + (isJet ? 1.65 : 1.55) + this.tmpCamDir.y * noseOff + this.tmpCamUp.y * shakeY * 0.35,
+            v.position.z + this.tmpCamDir.z * noseOff + this.tmpCamRight.z * shakeX * 0.35
+          );
+          if (!this.camera.rotationQuaternion) {
+            this.camera.rotationQuaternion = this.tmpCamQuat.clone();
+          } else {
+            this.camera.rotationQuaternion.copyFrom(this.tmpCamQuat);
+          }
+          const targetDeg = Math.max(16, Math.min(76, this.settings.fov / this.vehicleOpticZoom));
+          this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
+        } else {
+          // 360° Orbital Flight Chase Camera + Alt Free-Look + Scroll Chase Distance!
+          const anchorY = isJet ? 2.5 : 2.8;
+          this.tmpCamPivot.set(this.vehFollowPivot.x, this.vehFollowPivot.y + anchorY, this.vehFollowPivot.z);
+          const dist = (isJet ? 21.0 : 17.6) * this.vehicleChaseDist;
+          const upLift = this.isFreeLooking ? 0.6 : isJet ? 2.6 : 3.1;
+          this.tmpCamPos.set(
+            this.tmpCamPivot.x - this.tmpCamDir.x * dist + this.tmpCamUp.x * upLift,
+            this.tmpCamPivot.y - this.tmpCamDir.y * dist + this.tmpCamUp.y * upLift,
+            this.tmpCamPivot.z - this.tmpCamDir.z * dist + this.tmpCamUp.z * upLift
+          );
+
+          // Pull camera forward of any obstructing terrain/building/tower
+          const tWall = this.destruction.raycastColliders(this.tmpCamPivot, this.tmpCamPos);
+          if (tWall >= 0) {
+            const pull = Math.max(0.22, tWall * 0.86);
+            Vector3.LerpToRef(this.tmpCamPivot, this.tmpCamPos, pull, this.tmpCamPos);
+          }
+          const minCamY = this.terrain.getWalkableHeightAt(this.tmpCamPos.x, v.position.y + 2.0, this.tmpCamPos.z).y + 1.35;
+          if (this.tmpCamPos.y < minCamY) this.tmpCamPos.y = minCamY;
+
+          this.camera.position.set(
+            this.tmpCamPos.x + this.tmpCamRight.x * shakeX * 0.45,
+            this.tmpCamPos.y + this.tmpCamUp.y * shakeY * 0.45,
+            this.tmpCamPos.z + this.tmpCamRight.z * shakeX * 0.45
+          );
+          if (!this.camera.rotationQuaternion) {
+            this.camera.rotationQuaternion = this.tmpCamQuat.clone();
+          } else {
+            this.camera.rotationQuaternion.copyFrom(this.tmpCamQuat);
+          }
+
+          const speedFov = isJet
+            ? Math.min(13, Math.abs(v.speedKmh) * 0.045) + (v.highAlphaActive ? 4.5 : 0)
+            : Math.min(6, Math.abs(v.speedKmh) * 0.03);
+          this.camera.fov +=
+            (((this.settings.fov + 4 + speedFov) * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 8);
+        }
+      } else {
+        // Ground Vehicle 360° Orbital Chase Camera & Alt Free-Look with Scroll Distance + Wall Pull-In!
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+        this.camera.upVector.set(0, 1, 0);
+        const cosP = Math.cos(viewPitch);
+        const sinP = Math.sin(viewPitch);
+        const sinY = Math.sin(viewYaw);
+        const cosY = Math.cos(viewYaw);
+        this.tmpCamDir.set(sinY * cosP, -sinP, cosY * cosP);
+
+        const baseDist = (v.type === 'tank' ? 10.8 : 8.4) * this.vehicleChaseDist;
+        const sideOff = this.isFreeLooking ? 0 : v.type === 'tank' ? 0.85 : 1.15;
+        const liftOff = this.isFreeLooking ? 0.6 : v.type === 'tank' ? 2.25 : 1.65;
+        this.tmpCamPivot.set(this.vehFollowPivot.x, this.vehFollowPivot.y + 2.35, this.vehFollowPivot.z);
+
+        const cx = this.tmpCamPivot.x - this.tmpCamDir.x * baseDist + cosY * sideOff;
+        let cy = this.tmpCamPivot.y - this.tmpCamDir.y * baseDist + liftOff;
+        const cz = this.tmpCamPivot.z - this.tmpCamDir.z * baseDist - sinY * sideOff;
+        const minCamY = this.terrain.getWalkableHeightAt(cx, v.position.y + 2.0, cz).y + 1.35;
+        if (cy < minCamY) cy = minCamY;
         this.tmpCamPos.set(cx, cy, cz);
 
-        // Pull 3P camera cleanly forward of any obstructing building/wall/parapet!
         const tWall = this.destruction.raycastColliders(this.tmpCamPivot, this.tmpCamPos);
         if (tWall >= 0) {
           const pull = Math.max(0.24, tWall * 0.85);
@@ -1564,10 +1936,16 @@ export class PlayerController {
           this.tmpCamPos.y + shakeY * 0.45,
           this.tmpCamPos.z
         );
-        const pitchDrop = v.type === 'helicopter' ? Math.sin(v.turretPitch) * 20 : Math.sin(v.turretPitch) * 14;
-        const lookY = v.type === 'helicopter' ? 4.45 : v.type === 'tank' ? 1.85 : 1.65;
-        this.tmpCamTarget.set(v.position.x + sinF * 22, v.position.y + lookY + pitchDrop, v.position.z + cosF * 22);
-        this.camera.setTarget(this.tmpCamTarget);
+        if (this.isFreeLooking) {
+          this.camera.setTarget(this.tmpCamPivot);
+        } else {
+          this.tmpCamTarget.set(
+            this.tmpCamPivot.x + this.tmpCamDir.x * 38,
+            this.tmpCamPivot.y + this.tmpCamDir.y * 38,
+            this.tmpCamPivot.z + this.tmpCamDir.z * 38
+          );
+          this.camera.setTarget(this.tmpCamTarget);
+        }
         const boostFov = v.isBoosting ? 6.5 : 0;
         this.camera.fov +=
           (((this.settings.fov + 4 + boostFov) * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 8);
@@ -1575,15 +1953,20 @@ export class PlayerController {
       return;
     }
 
-    // First-person Infantry camera (keep rotation.z strictly 0 so TargetCamera upVector stays permanently level!)
+    // First-person Infantry camera (always clear rotationQuaternion and keep roll strictly 0!)
+    (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+    this.camera.upVector.set(0, 1, 0);
     const targetEye = this.isCrouching ? 1.12 : 1.68;
     this.eyeHeight += (targetEye - this.eyeHeight) * Math.min(1, dt * 12);
 
     this.camera.position.set(this.position.x + shakeX, this.position.y + this.eyeHeight + shakeY, this.position.z);
     this.camera.rotation.set(this.pitch + shakeY * 0.25, this.yaw + shakeX * 0.25, 0);
 
+    const activeWep = this.getActiveWeapon();
     const targetFovDeg = this.isAds
-      ? this.getActiveWeapon().adsFov
+      ? activeWep.isScoped
+        ? Math.max(4.5, Math.min(58, this.settings.fov / this.scopeZoom))
+        : activeWep.adsFov
       : this.isSprinting
       ? this.settings.fov + 6
       : this.settings.fov;

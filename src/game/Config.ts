@@ -2,7 +2,7 @@ import { Vector3 } from '@babylonjs/core';
 
 export type Team = 'US' | 'RU';
 export type ClassId = 'assault' | 'engineer' | 'support' | 'recon';
-export type VehicleType = 'tank' | 'jeep' | 'helicopter';
+export type VehicleType = 'tank' | 'jeep' | 'helicopter' | 'jet';
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type GamePhase = 'LOADING' | 'MENU' | 'DEPLOY' | 'PLAYING' | 'PAUSED' | 'GAMEOVER';
 
@@ -36,6 +36,10 @@ export interface WeaponDef {
   recoilYaw: number;
   adsFov: number;
   isScoped?: boolean;
+  scopeType?: 'sniper' | 'lmg';
+  scopeMinZoom?: number;
+  scopeMaxZoom?: number;
+  scopeDefaultZoom?: number;
   splashRadius?: number;
   splashDamage?: number;
   vehicleDamageMult?: number;
@@ -177,10 +181,15 @@ export const WEAPONS: Record<string, WeaponDef> = {
     muzzleVelocity: 265,
     gravityScale: 0.48,
     hipSpread: 0.036,
-    adsSpread: 0.008,
-    recoilPitch: 0.016,
-    recoilYaw: 0.010,
-    adsFov: 58,
+    adsSpread: 0.0055,
+    recoilPitch: 0.0155,
+    recoilYaw: 0.009,
+    adsFov: 24,
+    isScoped: true,
+    scopeType: 'lmg',
+    scopeMinZoom: 1.8,
+    scopeMaxZoom: 6.0,
+    scopeDefaultZoom: 3.2,
     soundType: 'lmg',
     statBars: { dmg: 74, rpm: 80, rng: 74, ctrl: 58 },
   },
@@ -203,8 +212,12 @@ export const WEAPONS: Record<string, WeaponDef> = {
     adsSpread: 0.0005,
     recoilPitch: 0.048,
     recoilYaw: 0.01,
-    adsFov: 15,
+    adsFov: 13,
     isScoped: true,
+    scopeType: 'sniper',
+    scopeMinZoom: 3.0,
+    scopeMaxZoom: 16.0,
+    scopeDefaultZoom: 6.0,
     soundType: 'sniper',
     statBars: { dmg: 98, rpm: 22, rng: 100, ctrl: 66 },
   },
@@ -341,3 +354,53 @@ export const RU_CALLSIGNS = [
   'SGT. NOVIKOV', 'CPL. ORLOV', 'PVT. LEBEDEV', 'SPC. KOZLOV', 'SGT. PAVLOV',
   'CPL. STEPANOV', 'PVT. TARASOV', 'SPC. BELOV', 'LT. ANTONOV', 'SGT. GROMOV', 'CPL. MAKAROV',
 ];
+
+/** Wraps an angle in radians cleanly into [-PI, PI] for unclamped 360-degree aircraft & orbital cameras. */
+export function wrapAnglePi(a: number): number {
+  let r = (a + Math.PI) % (Math.PI * 2);
+  if (r < 0) r += Math.PI * 2;
+  return r - Math.PI;
+}
+
+/**
+ * Zeno's Paradox Asymptotic Map Border:
+ * - Inside `startDist` from map center: 100% full speed.
+ * - Moving inward back toward the battlefield: 100% full speed.
+ * - Moving outward beyond `startDist`: speed smoothly decays asymptotically as remaining distance -> 0
+ *   (halving remaining distance continuously halves outward velocity instead of slamming into an invisible wall!).
+ */
+export function stepZenoBorderCoord(
+  coord: number,
+  vel: number,
+  dt: number,
+  startDist: number,
+  limitDist: number
+): { next: number; vel: number; factor: number } {
+  const absC = Math.abs(coord);
+  const sign = coord >= 0 ? 1 : -1;
+  if (absC <= startDist || vel * sign <= 0) {
+    const raw = coord + vel * dt;
+    if (Math.abs(raw) > startDist && raw * vel > 0) {
+      // Smoothly bend entry into the Zeno zone without a single-frame overshoot
+      const s = raw >= 0 ? 1 : -1;
+      const overshoot = Math.abs(raw) - startDist;
+      const span = Math.max(1, limitDist - startDist);
+      const dampedOvershoot = span * (1 - Math.exp(-overshoot / span));
+      return { next: s * (startDist + dampedOvershoot), vel, factor: 1 };
+    }
+    return { next: raw, vel, factor: 1 };
+  }
+
+  const span = Math.max(1, limitDist - startDist);
+  const remaining = Math.max(0.01, limitDist - absC);
+  const ratio = Math.min(1, remaining / span);
+  const factor = Math.pow(ratio, 1.35);
+  const dampedVel = vel * factor;
+  let next = coord + dampedVel * dt;
+  // True Zeno asymptote: even at supersonic speed, step fractionally toward limitDist without ever crossing or bouncing!
+  if (Math.abs(next) >= limitDist - 0.01) {
+    next = coord + (sign * (limitDist - 0.005) - coord) * Math.min(0.45, Math.abs(vel) * dt * 0.25);
+  }
+  return { next, vel: dampedVel, factor };
+}
+

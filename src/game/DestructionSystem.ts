@@ -55,6 +55,13 @@ export interface CircleResolveResult {
   normalZ: number;
 }
 
+export interface SATResult {
+  hit: boolean;
+  pen: number;
+  normalX: number;
+  normalZ: number;
+}
+
 export interface ThinDestructibleHandle {
   meshes: Mesh[];
   buffers: Float32Array[];
@@ -74,6 +81,7 @@ export interface DestructibleItem {
   maxHp: number;
   destroyed: boolean;
   collider?: ColliderBox;
+  cylinder?: CylinderCollider;
   origY?: number;
   origRotX?: number;
   origRotY?: number;
@@ -451,6 +459,294 @@ export class DestructionSystem {
     return true;
   }
 
+  private readonly tmpSat: SATResult = { hit: false, pen: 0, normalX: 0, normalZ: 0 };
+
+  /**
+   * Exact zero-GC 2D Oriented Bounding Box (OBB) vs OBB Separating Axis Theorem (SAT) test.
+   * Normal points from OBB B toward OBB A (i.e. direction to push A out of B).
+   */
+  public static testOBBPairSAT(
+    ax: number,
+    az: number,
+    ahw: number,
+    ahl: number,
+    aCos: number,
+    aSin: number,
+    bx: number,
+    bz: number,
+    bhw: number,
+    bhl: number,
+    bCos: number,
+    bSin: number,
+    out: SATResult
+  ): boolean {
+    // Local axes matching Babylon LH rotation.y = yaw: right=(cos, -sin), fwd=(sin, cos)
+    const aRx = aCos;
+    const aRz = -aSin;
+    const aFx = aSin;
+    const aFz = aCos;
+
+    const bRx = bCos;
+    const bRz = -bSin;
+    const bFx = bSin;
+    const bFz = bCos;
+
+    const dx = ax - bx;
+    const dz = az - bz;
+
+    let minOverlap = Infinity;
+    let bestNx = 1;
+    let bestNz = 0;
+
+    // Test 4 candidate separating axes: A.right, A.fwd, B.right, B.fwd
+    for (let k = 0; k < 4; k++) {
+      let ux: number;
+      let uz: number;
+      if (k === 0) {
+        ux = aRx; uz = aRz;
+      } else if (k === 1) {
+        ux = aFx; uz = aFz;
+      } else if (k === 2) {
+        ux = bRx; uz = bRz;
+      } else {
+        ux = bFx; uz = bFz;
+      }
+      const dist = dx * ux + dz * uz;
+      const rA = Math.abs(ux * aRx + uz * aRz) * ahw + Math.abs(ux * aFx + uz * aFz) * ahl;
+      const rB = Math.abs(ux * bRx + uz * bRz) * bhw + Math.abs(ux * bFx + uz * bFz) * bhl;
+      const overlap = rA + rB - Math.abs(dist);
+      if (overlap <= 0) {
+        out.hit = false;
+        out.pen = 0;
+        return false;
+      }
+      if (overlap < minOverlap) {
+        minOverlap = overlap;
+        if (dist < 0) {
+          bestNx = -ux;
+          bestNz = -uz;
+        } else {
+          bestNx = ux;
+          bestNz = uz;
+        }
+      }
+    }
+
+    out.hit = true;
+    out.pen = minOverlap;
+    out.normalX = bestNx;
+    out.normalZ = bestNz;
+    return true;
+  }
+
+  /**
+   * Resolves an oriented rectangular vehicle hull OBB against ALL active static OBBs and vertical cylinders
+   * with exact 2D SAT minimum-translation-vector pushout (zero phantom side air gaps, zero front-hull clipping!).
+   */
+  public resolveOBBCollisions(
+    x: number,
+    y: number,
+    z: number,
+    entityHeight: number,
+    halfW: number,
+    halfL: number,
+    yaw: number,
+    out: CircleResolveResult,
+    crushWalls = false,
+    includeCylinders = true
+  ): CircleResolveResult {
+    let px = x;
+    let pz = z;
+    let hit = false;
+    let nSumX = 0;
+    let nSumZ = 0;
+    const entMinY = y + 0.18;
+    const entMaxY = y + entityHeight;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const extX = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
+    const extZ = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
+    const skin = 0.005;
+
+    for (let iter = 0; iter < 4; iter++) {
+      let movedThisPass = false;
+
+      // 1. Exact OBB-vs-OBB SAT against buildings, walls, bridge parapets, barriers, crates, wrecks
+      for (let i = 0; i < this.colliders.length; i++) {
+        const col = this.colliders[i];
+        if (!col.active) continue;
+        if (entMaxY < col.minY || entMinY > col.maxY) continue;
+        if (px + extX < col.minX || px - extX > col.maxX || pz + extZ < col.minZ || pz - extZ > col.maxZ) {
+          continue;
+        }
+
+        if (
+          !DestructionSystem.testOBBPairSAT(
+            px,
+            pz,
+            halfW,
+            halfL,
+            cosY,
+            sinY,
+            col.cx,
+            col.cz,
+            col.halfW,
+            col.halfD,
+            col.cosR,
+            col.sinR,
+            this.tmpSat
+          )
+        ) {
+          continue;
+        }
+
+        if (crushWalls && (col.destructibleKind === 'wall' || col.destructibleKind === 'crate') && col.destructibleId) {
+          const item = this.items.find((it) => !it.destroyed && it.id === col.destructibleId);
+          if (item) {
+            this.tmpDir.set(item.position.x - px, 0.35, item.position.z - pz);
+            if (this.tmpDir.lengthSquared() > 1e-4) this.tmpDir.normalize();
+            else this.tmpDir.set(0, 0.5, 1);
+            this.applyDamage(item.id, 999, item.position, this.tmpDir);
+            continue;
+          }
+        }
+
+        const push = this.tmpSat.pen + skin;
+        px += this.tmpSat.normalX * push;
+        pz += this.tmpSat.normalZ * push;
+        nSumX += this.tmpSat.normalX;
+        nSumZ += this.tmpSat.normalZ;
+        hit = true;
+        movedThisPass = true;
+      }
+
+      // 2. Exact OBB-vs-Cylinder (in vehicle-local coordinates!) against trees, boulders, rocks, barrels, flagpoles
+      if (includeCylinders) {
+        for (let i = 0; i < this.cylinders.length; i++) {
+          const cyl = this.cylinders[i];
+          if (!cyl.active) continue;
+          if (entMaxY < cyl.minY || entMinY > cyl.maxY) continue;
+          if (
+            px + extX + cyl.radius < cyl.cx ||
+            px - extX - cyl.radius > cyl.cx ||
+            pz + extZ + cyl.radius < cyl.cz ||
+            pz - extZ - cyl.radius > cyl.cz
+          ) {
+            continue;
+          }
+
+          // Cylinder center in vehicle-local space
+          const dx = cyl.cx - px;
+          const dz = cyl.cz - pz;
+          const lx = dx * cosY - dz * sinY;
+          const lz = dx * sinY + dz * cosY;
+
+          const clx = lx < -halfW ? -halfW : lx > halfW ? halfW : lx;
+          const clz = lz < -halfL ? -halfL : lz > halfL ? halfL : lz;
+          const dlx = lx - clx;
+          const dlz = lz - clz;
+          const distSq = dlx * dlx + dlz * dlz;
+          if (distSq >= cyl.radius * cyl.radius) continue;
+
+          if (crushWalls && cyl.treeIndex !== undefined) {
+            const tree = this.trees[cyl.treeIndex];
+            if (tree && tree.state === 'STANDING') {
+              this.toppleTree(tree, cyl.cx - px, cyl.cz - pz);
+              continue;
+            }
+          }
+
+          // Push vehicle away from cylinder (opposite of vector from box to cylinder)
+          let plx = 0;
+          let plz = 0;
+          if (distSq > 1e-8) {
+            const d = Math.sqrt(distSq);
+            const pen = cyl.radius - d + skin;
+            plx = -(dlx / d) * pen;
+            plz = -(dlz / d) * pen;
+          } else {
+            const penX = halfW - Math.abs(lx) + cyl.radius + skin;
+            const penZ = halfL - Math.abs(lz) + cyl.radius + skin;
+            if (penX < penZ) plx = lx >= 0 ? -penX : penX;
+            else plz = lz >= 0 ? -penZ : penZ;
+          }
+
+          const wx = plx * cosY + plz * sinY;
+          const wz = -plx * sinY + plz * cosY;
+          px += wx;
+          pz += wz;
+          const wLen = Math.hypot(wx, wz) || 1;
+          nSumX += wx / wLen;
+          nSumZ += wz / wLen;
+          hit = true;
+          movedThisPass = true;
+        }
+      }
+
+      if (!movedThisPass) break;
+    }
+
+    const nLen = Math.hypot(nSumX, nSumZ);
+    out.x = px;
+    out.z = pz;
+    out.hit = hit;
+    out.normalX = nLen > 1e-5 ? nSumX / nLen : 0;
+    out.normalZ = nLen > 1e-5 ? nSumZ / nLen : 0;
+    return out;
+  }
+
+  /** Fast exact OBB clearance check for vehicle spawning & placement. */
+  public isOBBClear(
+    x: number,
+    y: number,
+    z: number,
+    entityHeight: number,
+    halfW: number,
+    halfL: number,
+    yaw: number,
+    includeCylinders = true
+  ): boolean {
+    const entMinY = y + 0.18;
+    const entMaxY = y + entityHeight;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const extX = Math.abs(cosY) * halfW + Math.abs(sinY) * halfL;
+    const extZ = Math.abs(sinY) * halfW + Math.abs(cosY) * halfL;
+
+    for (let i = 0; i < this.colliders.length; i++) {
+      const col = this.colliders[i];
+      if (!col.active) continue;
+      if (entMaxY < col.minY || entMinY > col.maxY) continue;
+      if (x + extX < col.minX || x - extX > col.maxX || z + extZ < col.minZ || z - extZ > col.maxZ) continue;
+      if (
+        DestructionSystem.testOBBPairSAT(
+          x, z, halfW, halfL, cosY, sinY,
+          col.cx, col.cz, col.halfW, col.halfD, col.cosR, col.sinR,
+          this.tmpSat
+        )
+      ) {
+        return false;
+      }
+    }
+    if (includeCylinders) {
+      for (let i = 0; i < this.cylinders.length; i++) {
+        const cyl = this.cylinders[i];
+        if (!cyl.active) continue;
+        if (entMaxY < cyl.minY || entMinY > cyl.maxY) continue;
+        const dx = cyl.cx - x;
+        const dz = cyl.cz - z;
+        const lx = dx * cosY - dz * sinY;
+        const lz = dx * sinY + dz * cosY;
+        const clx = lx < -halfW ? -halfW : lx > halfW ? halfW : lx;
+        const clz = lz < -halfL ? -halfL : lz > halfL ? halfL : lz;
+        const dlx = lx - clx;
+        const dlz = lz - clz;
+        if (dlx * dlx + dlz * dlz < cyl.radius * cyl.radius) return false;
+      }
+    }
+    return true;
+  }
+
   /** Exact swept 3D line segment intersection against a single OBB collider (zero-GC). Returns `t` in [0, 1] or -1. */
   public raycastSingleCollider(a: Vector3, b: Vector3, col: ColliderBox): number {
     if (!col.active) return -1;
@@ -524,14 +820,62 @@ export class DestructionSystem {
   }
 
   /**
-   * Exact swept 3D line segment intersection against all active OBB colliders (zero-GC!).
+   * Exact swept 3D line segment intersection against all active OBB AND cylinder colliders (zero-GC!).
    * Returns closest hit fraction `t` in [0, 1], or -1 if clear.
    */
-  public raycastColliders(a: Vector3, b: Vector3): number {
+  public raycastColliders(a: Vector3, b: Vector3, includeCylinders = true): number {
     let bestT = 2.0;
     for (let i = 0; i < this.colliders.length; i++) {
       const t = this.raycastSingleCollider(a, b, this.colliders[i]);
       if (t >= 0 && t < bestT) bestT = t;
+    }
+    if (includeCylinders) {
+      const segMinX = a.x < b.x ? a.x : b.x;
+      const segMaxX = a.x > b.x ? a.x : b.x;
+      const segMinY = a.y < b.y ? a.y : b.y;
+      const segMaxY = a.y > b.y ? a.y : b.y;
+      const segMinZ = a.z < b.z ? a.z : b.z;
+      const segMaxZ = a.z > b.z ? a.z : b.z;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const dz = b.z - a.z;
+      const A = dx * dx + dz * dz;
+      for (let i = 0; i < this.cylinders.length; i++) {
+        const cyl = this.cylinders[i];
+        if (!cyl.active) continue;
+        if (segMaxY < cyl.minY || segMinY > cyl.maxY) continue;
+        if (
+          segMaxX < cyl.cx - cyl.radius ||
+          segMinX > cyl.cx + cyl.radius ||
+          segMaxZ < cyl.cz - cyl.radius ||
+          segMinZ > cyl.cz + cyl.radius
+        ) {
+          continue;
+        }
+        const ox = a.x - cyl.cx;
+        const oz = a.z - cyl.cz;
+        const C = ox * ox + oz * oz - cyl.radius * cyl.radius;
+        if (A < 1e-8) {
+          if (C <= 0 && a.y >= cyl.minY && a.y <= cyl.maxY && 0 < bestT) bestT = 0;
+          continue;
+        }
+        const B = ox * dx + oz * dz;
+        const disc = B * B - A * C;
+        if (disc < 0) continue;
+        const sqrtD = Math.sqrt(disc);
+        let t = (-B - sqrtD) / A;
+        if (t < 0) {
+          const t2 = (-B + sqrtD) / A;
+          if (t2 < 0) continue;
+          t = 0;
+        }
+        if (t >= 0 && t < bestT && t <= 1.0) {
+          const hitY = a.y + dy * t;
+          if (hitY >= cyl.minY && hitY <= cyl.maxY) {
+            bestT = t;
+          }
+        }
+      }
     }
     return bestT <= 1.0 ? bestT : -1;
   }
@@ -1002,6 +1346,7 @@ export class DestructionSystem {
     if (item.destroyed) return;
     item.destroyed = true;
     if (item.collider) item.collider.active = false;
+    if (item.cylinder) item.cylinder.active = false;
     if (item.mesh) item.mesh.setEnabled(false);
     if (item.thinHandle) this.hideThinDestructible(item.thinHandle);
 
@@ -1130,6 +1475,7 @@ export class DestructionSystem {
         }
       }
       if (item.collider) item.collider.active = true;
+      if (item.cylinder) item.cylinder.active = true;
     }
     for (const m of restoredThinMeshes) {
       m.thinInstanceBufferUpdated('matrix');

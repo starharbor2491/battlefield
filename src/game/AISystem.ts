@@ -774,12 +774,12 @@ export class AISystem {
         this.tmpNearestPos.copyFrom(bot.cachedEnemyPos);
       }
 
-      // AI Engineers engage visible enemy armor with real anti-tank RPG-7 rockets!
+      // AI Engineers engage visible CREWED enemy armor/aircraft with real anti-tank RPG-7 rockets (never grief unmanned runway jets!)
       if (!bot.vehicle && bot.stats.classId === 'engineer' && bot.rpgCooldown <= 0) {
         const vehs = this.vehicles.vehicles;
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
-          if (!v.alive || v.team === bot.stats.team || !v.team) continue;
+          if (!v.alive || !v.driverId || v.team === bot.stats.team || !v.team) continue;
           const dv = Vector3.Distance(bot.position, v.position);
           if (dv > 14 && dv < 88) {
             this.tmpTargetEye.set(v.position.x, v.position.y + 1.4, v.position.z);
