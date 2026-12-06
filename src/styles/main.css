@@ -370,14 +370,14 @@ html, body {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 5px 10px;
+  gap: 4px 7px;
   max-width: 100%;
   background: rgba(7, 13, 21, 0.76);
   border: 1px solid rgba(203, 218, 236, 0.18);
   border-top: 1.5px solid rgba(56, 189, 248, 0.48);
-  padding: 4px 12px;
+  padding: 4px 9px;
   font-family: var(--font-mono);
-  font-size: 9.5px;
+  font-size: 9px;
   letter-spacing: 0.04em;
   color: rgba(214, 228, 244, 0.88);
   backdrop-filter: blur(5px);
@@ -386,8 +386,8 @@ html, body {
 .veh-ctrl-bar b {
   color: #ffffff;
   background: rgba(255, 255, 255, 0.11);
-  padding: 0 4px;
-  margin-right: 3px;
+  padding: 0 3.5px;
+  margin-right: 2.5px;
   font-weight: 700;
 }
 

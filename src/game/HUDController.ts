@@ -1405,7 +1405,7 @@ export class HUDController {
             '<span><b>WASD</b> HELM</span><span><b>SHIFT</b> WATERJET</span><span><b>LMB</b> 25MM</span><span><b>RMB</b> TWIN .50</span><span><b>C</b> 1P/3P</span><span><b>ALT</b> 360°</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>';
         } else if (isSub) {
           e.navalCtrlBar.innerHTML =
-            '<span><b>WASD</b> HELM</span><span><b>SHIFT/CTRL</b> ASCEND/DIVE</span><span><b>LMB</b> TORPEDO</span><span><b>RMB</b> VLS</span><span><b>C</b> PERISCOPE</span><span><b>T</b> FLIR</span><span><b>X</b> DECOY</span><span><b>E</b> EXIT</span>';
+            '<span><b>WASD</b> HELM</span><span><b>SHIFT/CTRL</b> DIVE</span><span><b>LMB</b> TORP</span><span><b>RMB</b> VLS</span><span><b>C</b> SCOPE</span><span><b>T</b> FLIR</span><span><b>X</b> DECOY</span><span><b>E</b> EXIT</span>';
         } else {
           e.navalCtrlBar.innerHTML = `<span><b>WASD</b> HELM</span><span><b>LMB</b> ${isRu ? '100MM' : '127MM'}</span><span><b>RMB</b> CIWS</span><span><b>C</b> 1P FCS</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>SCROLL</b> ZOOM</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>`;
         }

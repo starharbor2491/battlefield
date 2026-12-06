@@ -145,6 +145,7 @@ export class PlayerController {
   private flightRollDelta = 0;
   private vehFollowPivot = new Vector3();
   private vehCamInit = false;
+  private navalCamCeilSmooth = 40;
 
   // Zero-GC cached hit target, ray, collision & scratch vectors for 60–240 FPS hot loops
   private cachedHitTarget!: HitTargetSoldier;
@@ -1498,6 +1499,10 @@ export class PlayerController {
       if (v.type === 'helicopter') {
         const cyclicPitch = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
         const cyclicRoll = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
+        const kbYaw = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0);
+        if (kbYaw !== 0 && !this.isFreeLooking) {
+          this.vehCamYaw = wrapAnglePi(this.vehCamYaw + kbYaw * 1.65 * dt);
+        }
         const collAdj =
           (this.keys.has('ShiftLeft') || this.keys.has('ShiftRight') || this.keys.has('Space') ? 1 : 0) -
           (this.keys.has('ControlLeft') || this.keys.has('ControlRight') ? 1 : 0);
@@ -1519,17 +1524,28 @@ export class PlayerController {
           (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
           (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
         const highAlphaHeld = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+        const manualKbPitch = Math.abs(kbPitch) > 0.05;
+        const manualKbRoll = Math.abs(kbRoll) > 0.05 || Math.abs(fRoll) > 0.0005;
         this.vehicles.flyJet(
           v,
           dt,
           throttleAdj,
           kbPitch,
           kbRoll,
-          this.isFreeLooking ? undefined : this.vehCamYaw,
-          this.isFreeLooking ? undefined : this.vehCamPitch,
+          this.isFreeLooking || manualKbRoll ? undefined : this.vehCamYaw,
+          this.isFreeLooking || manualKbPitch ? undefined : this.vehCamPitch,
           this.isFreeLooking ? 0 : fRoll,
           highAlphaHeld
         );
+        // Keep 1P cockpit & 3P chase camera locked cleanly to keyboard pitch/bank maneuvers with zero snap-back on release!
+        if (!this.isFreeLooking) {
+          if (manualKbPitch) {
+            this.vehCamPitch = v.pitch;
+          }
+          if (manualKbRoll) {
+            this.vehCamYaw = v.yaw;
+          }
+        }
         this.audio.updateVehicleEngine('jet', Math.min(1, Math.max(v.flightThrottle, v.velocity.length() / 75)));
       } else if (isNavalVehicle(v.type)) {
         const fwdIn =
@@ -2144,6 +2160,25 @@ export class PlayerController {
         const cz = this.tmpCamPivot.z - this.tmpCamDir.z * baseDist - sinY * sideOff;
 
         if (isNaval) {
+          // Sample archipelago bridge deck height along ship-to-camera ray so Warship 3P camera ducks cleanly beneath bridge soffits!
+          let bridgeCeil = 40;
+          for (let s = 0; s <= 5; s++) {
+            const frac = s / 5;
+            const sx = this.tmpCamPivot.x + (cx - this.tmpCamPivot.x) * frac;
+            const sz = this.tmpCamPivot.z + (cz - this.tmpCamPivot.z) * frac;
+            const deckH = this.terrain.getBridgeDeckHeight(sx, sz);
+            if (deckH > -100 && v.position.y < deckH - 2.0) {
+              const soffitCeil = deckH - 2.35;
+              if (soffitCeil < bridgeCeil) bridgeCeil = soffitCeil;
+            }
+          }
+          // Smooth fast duck-down under bridges and graceful rise once clear on the far side!
+          const ceilRate = bridgeCeil < this.navalCamCeilSmooth ? 16 : 6;
+          this.navalCamCeilSmooth += (bridgeCeil - this.navalCamCeilSmooth) * Math.min(1, dt * ceilRate);
+          if (cy > this.navalCamCeilSmooth) {
+            cy = this.navalCamCeilSmooth;
+          }
+
           const seabedY = this.terrain.getGroundHeightOnly(cx, cz);
           const minY =
             v.type === 'submarine' && v.subDepth > 1.8

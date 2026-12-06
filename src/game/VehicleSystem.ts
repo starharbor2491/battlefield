@@ -2313,7 +2313,9 @@ export class VehicleSystem {
       const seabedY = this.terrain.getGroundHeightOnly(v.position.x, v.position.z);
       const maxSafeDepth = Math.max(0, Math.min(20.0, this.terrain.waterLevel - seabedY - 2.6));
       if (depthCmd !== 0) {
-        v.targetSubDepth = Math.max(0, Math.min(maxSafeDepth, v.targetSubDepth + depthCmd * 6.5 * dt));
+        const inPeriscopeBand = v.targetSubDepth >= 2.4 && v.targetSubDepth <= 5.8;
+        const diveRate = inPeriscopeBand ? 3.2 : 5.8;
+        v.targetSubDepth = Math.max(0, Math.min(maxSafeDepth, v.targetSubDepth + depthCmd * diveRate * dt));
       } else {
         v.targetSubDepth = Math.min(v.targetSubDepth, maxSafeDepth);
       }
@@ -2564,11 +2566,12 @@ export class VehicleSystem {
     let nextZ = zz.next;
 
     // Ground vehicles wade coastal shallows up to 1.85m, then smoothly deflect along the shoreline (NEVER cruise on the -21m seabed!)
-    const canGroundOccupy = (cx: number, cz: number): boolean => {
-      const w = this.terrain.getWalkableHeightAt(cx, v.position.y, cz);
+    const canGroundOccupy = (cx: number, cz: number, refY = v.position.y): boolean => {
+      const w = this.terrain.getWalkableHeightAt(cx, refY, cz);
       if (w.onBridge) return true;
       return this.terrain.waterLevel - w.y <= 1.85;
     };
+    const wasSafeStart = canGroundOccupy(prevX, prevZ);
     if (!canGroundOccupy(nextX, nextZ)) {
       if (canGroundOccupy(nextX, prevZ)) {
         nextZ = prevZ;
@@ -2662,13 +2665,17 @@ export class VehicleSystem {
       const wV = invMV / invSum;
       const wO = invMO / invSum;
 
+      const oPrevX = o.position.x;
+      const oPrevZ = o.position.z;
+      const oIsGround = o.type === 'tank' || o.type === 'jeep';
+
       v.position.x = Math.max(-borderLimit, Math.min(borderLimit, v.position.x + nx * pen * wV));
       v.position.z = Math.max(-borderLimit, Math.min(borderLimit, v.position.z + nz * pen * wV));
       o.position.x = Math.max(-borderLimit, Math.min(borderLimit, o.position.x - nx * pen * wO));
       o.position.z = Math.max(-borderLimit, Math.min(borderLimit, o.position.z - nz * pen * wO));
       needsPostPushColliderResolve = true;
 
-      // Keep displaced partner vehicle strictly outside static building/rock colliders too!
+      // Keep displaced partner vehicle strictly outside static building/rock colliders AND off deep ocean shelves!
       const oCol = this.destruction.resolveOBBCollisions(
         o.position.x,
         o.position.y,
@@ -2683,7 +2690,11 @@ export class VehicleSystem {
       );
       o.position.x = Math.max(-borderLimit, Math.min(borderLimit, oCol.x));
       o.position.z = Math.max(-borderLimit, Math.min(borderLimit, oCol.z));
-      if (o.type !== 'helicopter' && o.type !== 'jet' && !isNavalVehicle(o.type)) {
+      if (oIsGround) {
+        if (!canGroundOccupy(o.position.x, o.position.z, o.position.y) && canGroundOccupy(oPrevX, oPrevZ, o.position.y)) {
+          o.position.x = oPrevX;
+          o.position.z = oPrevZ;
+        }
         o.position.y = this.terrain.getWalkableHeightAt(o.position.x, o.position.y, o.position.z).y;
       }
 
@@ -2707,13 +2718,20 @@ export class VehicleSystem {
     const walk = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z);
     v.position.y = walk.y;
 
-    // Slope check & smooth Caspian Valley pitch/roll alignment
+    // Slope check & smooth Caspian Valley pitch/roll alignment (NEVER shove ground vehicles downhill into deep water!)
     let norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
     if (norm.y < 0.58) {
       const push = (0.58 - norm.y) * 14 * dt;
-      v.position.x = Math.max(-borderLimit, Math.min(borderLimit, v.position.x + norm.x * push));
-      v.position.z = Math.max(-borderLimit, Math.min(borderLimit, v.position.z + norm.z * push));
-      needsPostPushColliderResolve = true;
+      const slopeX = Math.max(-borderLimit, Math.min(borderLimit, v.position.x + norm.x * push));
+      const slopeZ = Math.max(-borderLimit, Math.min(borderLimit, v.position.z + norm.z * push));
+      if (canGroundOccupy(slopeX, slopeZ)) {
+        v.position.x = slopeX;
+        v.position.z = slopeZ;
+        needsPostPushColliderResolve = true;
+      } else {
+        v.velocity.x *= 0.4;
+        v.velocity.z *= 0.4;
+      }
       const uphill = v.velocity.x * -norm.x + v.velocity.z * -norm.z;
       if (uphill > 0) {
         v.velocity.x += norm.x * uphill;
@@ -2737,6 +2755,16 @@ export class VehicleSystem {
       v.position.x = Math.max(-borderLimit, Math.min(borderLimit, postCol.x));
       v.position.z = Math.max(-borderLimit, Math.min(borderLimit, postCol.z));
       v.position.y = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+      norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
+    }
+
+    // Final post-pushout shoreline invariant: no OBB/SAT/slope nudge may push a dry ground vehicle into deep ocean!
+    if (wasSafeStart && !canGroundOccupy(v.position.x, v.position.z)) {
+      v.position.x = prevX;
+      v.position.z = prevZ;
+      v.position.y = this.terrain.getWalkableHeightAt(prevX, v.position.y, prevZ).y;
+      v.velocity.x *= -0.12;
+      v.velocity.z *= -0.12;
       norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
     }
 
@@ -3073,7 +3101,11 @@ export class VehicleSystem {
 
     // Pitch: Babylon LH pitch (negative = nose UP, positive = nose DOWN)
     if (Math.abs(kbPitch) > 0.05) {
-      v.pitch = wrapAnglePi(v.pitch - kbPitch * pitchRateCap * 0.78 * dt);
+      const nextPitch = wrapAnglePi(v.pitch - kbPitch * pitchRateCap * 0.78 * dt);
+      v.pitch =
+        !v.hasLiftedOff || onRunwayRollout
+          ? Math.max(-0.32, Math.min(0.02, nextPitch))
+          : nextPitch;
     } else if (targetPitch !== undefined) {
       const desiredPitch = onRunwayRollout
         ? Math.max(-0.02, Math.min(0.02, targetPitch))
