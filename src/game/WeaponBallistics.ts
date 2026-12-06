@@ -631,17 +631,44 @@ export class WeaponBallistics {
         }
       }
 
-      // 3. Check Destructible walls, explosive barrels & Comm Tower legs!
+      // 3. Exact OBB / tight-cylinder check for destructible walls, concrete barriers, wooden crates, explosive barrels & Comm Tower legs!
       if (!hit) {
         const items = this.destruction.items;
+        let bestItemIdx = -1;
+        let bestItemT = 2.0;
         for (let ii = 0; ii < items.length; ii++) {
           const item = items[ii];
           if (item.destroyed) continue;
-          if (this.pointToSegmentDist(item.position, p.prevPos, p.pos) <= item.radius) {
-            this.destruction.applyDamage(item.id, p.damage * (p.kind === 'bullet' ? 0.85 : 2.2), p.pos);
-            hit = true;
-            break;
+          if (item.collider && item.collider.active) {
+            const tCol = this.destruction.raycastSingleCollider(p.prevPos, p.pos, item.collider);
+            if (tCol >= 0 && tCol < bestItemT) {
+              bestItemT = tCol;
+              bestItemIdx = ii;
+            }
+          } else {
+            // Explosive barrels without OBB collider: tight height-checked radius
+            const minBY = item.position.y - 0.72;
+            const maxBY = item.position.y + 0.72;
+            if ((p.prevPos.y < minBY && p.pos.y < minBY) || (p.prevPos.y > maxBY && p.pos.y > maxBY)) continue;
+            if (this.pointToSegmentDist(item.position, p.prevPos, p.pos) <= item.radius) {
+              bestItemT = 0.5;
+              bestItemIdx = ii;
+              break;
+            }
           }
+        }
+        if (bestItemIdx >= 0) {
+          const item = items[bestItemIdx];
+          Vector3.LerpToRef(p.prevPos, p.pos, Math.min(1, bestItemT), this.tmpImpactPt);
+          p.pos.copyFrom(this.tmpImpactPt);
+          this.tmpHitDir.copyFrom(p.vel).normalize();
+          this.destruction.applyDamage(
+            item.id,
+            p.damage * (p.kind === 'bullet' ? 0.95 : 2.2),
+            this.tmpImpactPt,
+            this.tmpHitDir
+          );
+          hit = true;
         }
       }
 

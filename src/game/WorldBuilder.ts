@@ -16,7 +16,7 @@ import {
 } from '@babylonjs/core';
 import { AssetManager } from './AssetManager';
 import { HQ_SPAWNS, LEVOLUTION_TOWER_POS, MAP_HALF, MAP_SIZE, OBJECTIVES } from './Config';
-import { DestructionSystem } from './DestructionSystem';
+import { ColliderBox, CylinderCollider, DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 
@@ -463,6 +463,7 @@ export class WorldBuilder {
     this.destruction.registerDestructible({
       id,
       kind: 'wall',
+      materialKind: material === this.sandbagMat ? 'sandbag' : material === this.brickMat ? 'brick' : 'concrete',
       mesh,
       position: new Vector3(x, y, z),
       radius: Math.max(width, depth) * 0.55,
@@ -1231,8 +1232,9 @@ export class WorldBuilder {
 
     const ex = LEVOLUTION_TOWER_POS.x;
     const ez = LEVOLUTION_TOWER_POS.z;
-    this.addExplosiveBarrel('e_tower_barrel_1', ex - 4.2, ez - 3.2);
-    this.addExplosiveBarrel('e_tower_barrel_2', ex + 4.2, ez - 3.2);
+    // Stage explosive fuel barrels beside the flanking bunkers (outside blast radius of the tower legs!)
+    this.addExplosiveBarrel('e_tower_barrel_1', ex - 10.5, ez - 8.2);
+    this.addExplosiveBarrel('e_tower_barrel_2', ex + 10.2, ez - 8.8);
     // Authentic heavy burlap sandbag fortifications flanking Comm Tower E (zero raw untextured grey slabs!)
     this.addDestructibleWall('e_bunker_1', ex - 12, ez - 9, 6.8, 1.45, 0.95, 0.65, this.sandbagMat, 110);
     this.addDestructibleWall('e_bunker_2', ex + 11, ez - 10, 7.0, 1.50, 0.95, -0.5, this.sandbagMat, 110);
@@ -1449,7 +1451,9 @@ export class WorldBuilder {
    * - Spherical Frostbite foliage normals + per-instance color buffer variation!
    * - Renders 190 trees in just 2 GPU draw calls!
    */
-  private buildThinInstancedPineForest(transforms: { pos: Vector3; rotY: number; scale: number }[]): void {
+  private buildThinInstancedPineForest(
+    transforms: { pos: Vector3; rotY: number; scale: number; collider?: CylinderCollider }[]
+  ): void {
     if (transforms.length === 0) return;
 
     const barkMat = new PBRMaterial('caspian_pine_bark_pbr', this.scene);
@@ -1558,16 +1562,31 @@ export class WorldBuilder {
     const buf = new Float32Array(transforms.length * 16);
     const colBuf = new Float32Array(transforms.length * 4);
     const mat = new Matrix();
+    const treeEntries: {
+      instanceIndex: number;
+      pos: Vector3;
+      rotY: number;
+      scaleX: number;
+      scaleY: number;
+      scaleZ: number;
+      collider: CylinderCollider;
+    }[] = [];
     for (let i = 0; i < transforms.length; i++) {
       const tr = transforms[i];
       const hVar = 0.85 + ((i * 19) % 11) * 0.035;
+      const sx = tr.scale * (0.9 + (i % 5) * 0.05);
+      const sy = tr.scale * hVar;
+      const sz = tr.scale * (0.9 + ((i * 3) % 5) * 0.05);
       Matrix.ComposeToRef(
-        new Vector3(tr.scale * (0.9 + (i % 5) * 0.05), tr.scale * hVar, tr.scale * (0.9 + ((i * 3) % 5) * 0.05)),
+        new Vector3(sx, sy, sz),
         Quaternion.RotationYawPitchRoll(tr.rotY, ((i % 5) - 2) * 0.018, (((i * 3) % 5) - 2) * 0.018),
         tr.pos,
         mat
       );
       mat.copyToArray(buf, i * 16);
+      if (tr.collider) {
+        treeEntries.push({ instanceIndex: i, pos: tr.pos, rotY: tr.rotY, scaleX: sx, scaleY: sy, scaleZ: sz, collider: tr.collider });
+      }
       // Per-instance rich woodland olive-emerald variation (prevents pitch-black silhouettes)
       const tint = 0.82 + ((i * 37) % 10) * 0.032;
       const warm = ((i * 13) % 7) * 0.022;
@@ -1577,8 +1596,8 @@ export class WorldBuilder {
       colBuf[i * 4 + 3] = 1.0;
     }
 
-    trunk.thinInstanceSetBuffer('matrix', buf, 16, true);
-    canopy.thinInstanceSetBuffer('matrix', buf, 16, true);
+    trunk.thinInstanceSetBuffer('matrix', buf, 16, false);
+    canopy.thinInstanceSetBuffer('matrix', buf, 16, false);
     canopy.thinInstanceSetBuffer('color', colBuf, 4, true);
 
     for (const master of [trunk, canopy]) {
@@ -1588,6 +1607,9 @@ export class WorldBuilder {
       master.alwaysSelectAsActiveMesh = true;
     }
     this.shadowCasters.push(canopy);
+    if (treeEntries.length > 0) {
+      this.destruction.registerDestructibleTreeGroup([trunk, canopy], buf, treeEntries);
+    }
   }
 
   /**
@@ -1596,7 +1618,9 @@ export class WorldBuilder {
    * - Dense 8-lobe golden-autumn deciduous leaf canopy clusters with spherical Frostbite normals
    *   and per-instance autumn color variation (1 draw call!)
    */
-  private buildThinInstancedAutumnBirchForest(transforms: { pos: Vector3; rotY: number; scale: number }[]): void {
+  private buildThinInstancedAutumnBirchForest(
+    transforms: { pos: Vector3; rotY: number; scale: number; collider?: CylinderCollider }[]
+  ): void {
     if (transforms.length === 0) return;
 
     // 1. Authentic 512x512 papery Russian Silver Birch bark: soft mottled ivory-silver, crisp horizontal charcoal lenticels,
@@ -1786,15 +1810,30 @@ export class WorldBuilder {
     const buf = new Float32Array(transforms.length * 16);
     const colBuf = new Float32Array(transforms.length * 4);
     const mat = new Matrix();
+    const treeEntries: {
+      instanceIndex: number;
+      pos: Vector3;
+      rotY: number;
+      scaleX: number;
+      scaleY: number;
+      scaleZ: number;
+      collider: CylinderCollider;
+    }[] = [];
     for (let i = 0; i < transforms.length; i++) {
       const tr = transforms[i];
+      const sx = tr.scale;
+      const sy = tr.scale * (0.90 + ((i * 11) % 7) * 0.04);
+      const sz = tr.scale;
       Matrix.ComposeToRef(
-        new Vector3(tr.scale, tr.scale * (0.90 + ((i * 11) % 7) * 0.04), tr.scale),
+        new Vector3(sx, sy, sz),
         Quaternion.RotationYawPitchRoll(tr.rotY, ((i % 5) - 2) * 0.025, (((i * 3) % 5) - 2) * 0.025),
         tr.pos,
         mat
       );
       mat.copyToArray(buf, i * 16);
+      if (tr.collider) {
+        treeEntries.push({ instanceIndex: i, pos: tr.pos, rotY: tr.rotY, scaleX: sx, scaleY: sy, scaleZ: sz, collider: tr.collider });
+      }
       // Iconic BF3/BF4 Caspian Border rich saturated autumn palette: deep amber gold, warm russet copper, olive poplar, ochre
       const variant = i % 4;
       if (variant === 0) {
@@ -1808,8 +1847,8 @@ export class WorldBuilder {
       }
     }
 
-    birchTrunk.thinInstanceSetBuffer('matrix', buf, 16, true);
-    birchCanopy.thinInstanceSetBuffer('matrix', buf, 16, true);
+    birchTrunk.thinInstanceSetBuffer('matrix', buf, 16, false);
+    birchCanopy.thinInstanceSetBuffer('matrix', buf, 16, false);
     birchCanopy.thinInstanceSetBuffer('color', colBuf, 4, true);
 
     for (const master of [birchTrunk, birchCanopy]) {
@@ -1819,6 +1858,9 @@ export class WorldBuilder {
       master.alwaysSelectAsActiveMesh = true;
     }
     this.shadowCasters.push(birchCanopy);
+    if (treeEntries.length > 0) {
+      this.destruction.registerDestructibleTreeGroup([birchTrunk, birchCanopy], buf, treeEntries);
+    }
   }
 
   /**
@@ -1984,8 +2026,8 @@ export class WorldBuilder {
       return true;
     };
 
-    const pineList: { pos: Vector3; rotY: number; scale: number }[] = [];
-    const birchList: { pos: Vector3; rotY: number; scale: number }[] = [];
+    const pineList: { pos: Vector3; rotY: number; scale: number; collider?: CylinderCollider }[] = [];
+    const birchList: { pos: Vector3; rotY: number; scale: number; collider?: CylinderCollider }[] = [];
     const shrubList: { pos: Vector3; rotY: number; scale: number }[] = [];
     const boulderList: { pos: Vector3; rotY: number; scale: number }[] = [];
     const rockList: { pos: Vector3; rotY: number; scale: number }[] = [];
@@ -2035,11 +2077,11 @@ export class WorldBuilder {
       const dRiver = Math.abs(x - this.terrain.getRiverCenterX(z));
       const preferBirch = (dRiver < 56 && rand() < groveBirchBias + 0.14) || (y < 11.5 && rand() < groveBirchBias);
       if (preferBirch && birchList.length < 115) {
-        birchList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc * 0.96 });
-        this.destruction.addCylinderCollider(`tree_birch_${birchList.length}`, x, z, 0.38 * sc, y - 0.5, y + 7.5);
+        const col = this.destruction.addCylinderCollider(`tree_birch_${birchList.length + 1}`, x, z, 0.38 * sc, y - 0.5, y + 7.5);
+        birchList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc * 0.96, collider: col });
       } else if (pineList.length < 195) {
-        pineList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc });
-        this.destruction.addCylinderCollider(`tree_pine_${pineList.length}`, x, z, 0.44 * sc, y - 0.5, y + 8.5);
+        const col = this.destruction.addCylinderCollider(`tree_pine_${pineList.length + 1}`, x, z, 0.44 * sc, y - 0.5, y + 8.5);
+        pineList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc, collider: col });
       }
       if (pineList.length >= 195 && birchList.length >= 115) break;
     }
@@ -2117,10 +2159,10 @@ export class WorldBuilder {
       if (grassList.length >= 5800) break;
     }
 
-    // 5. Poly Haven Concrete Jersey Barriers & Military Supply Crates fortifying Objectives A, B, D, E & Bridgeheads!
+    // 5. Destructible Poly Haven Concrete Jersey Barriers & Wooden Military Supply Crates fortifying Objectives A, B, D, E & Bridgeheads!
     // STRICTLY grounded on dry terrain, off paved roads, clear of Bridge C / river / runway / hangar / Comm Tower legs!
-    const barrierList: { pos: Vector3; rotY: number; scale: number }[] = [];
-    const crateList: { pos: Vector3; rotY: number; scale: number }[] = [];
+    const barrierList: { pos: Vector3; rotY: number; scale: number; collider: ColliderBox; centerPos: Vector3 }[] = [];
+    const crateList: { pos: Vector3; rotY: number; scale: number; collider: ColliderBox; centerPos: Vector3 }[] = [];
 
     const tryAddBarrier = (bx: number, bz: number, rotY: number) => {
       if (this.terrain.getRoadMask(bx, bz) > 0.14) return;
@@ -2129,8 +2171,8 @@ export class WorldBuilder {
       if (by < 1.6) return;
       if (this.terrain.getNormalAt(bx, bz).y < 0.80) return;
       if (!this.destruction.isCircleClear(bx, by, bz, 1.8, 1.85, true)) return;
-      barrierList.push({ pos: new Vector3(bx, by - 0.08, bz), rotY, scale: 1.0 });
-      this.destruction.addStaticCollider(`barrier_col_${barrierList.length}`, bx, by + 0.58, bz, 2.8, 1.25, 0.92, rotY);
+      const col = this.destruction.addStaticCollider(`barrier_col_${barrierList.length + 1}`, bx, by + 0.58, bz, 2.8, 1.25, 0.92, rotY);
+      barrierList.push({ pos: new Vector3(bx, by - 0.08, bz), rotY, scale: 1.0, collider: col, centerPos: new Vector3(bx, by + 0.62, bz) });
     };
 
     const tryAddCrate = (cx: number, cz: number, rotY: number) => {
@@ -2140,8 +2182,8 @@ export class WorldBuilder {
       if (cy < 1.6) return;
       if (this.terrain.getNormalAt(cx, cz).y < 0.80) return;
       if (!this.destruction.isCircleClear(cx, cy, cz, 1.6, 1.35, true)) return;
-      crateList.push({ pos: new Vector3(cx, cy - 0.06, cz), rotY, scale: 1.05 });
-      this.destruction.addStaticCollider(`crate_col_${crateList.length}`, cx, cy + 0.56, cz, 1.42, 1.15, 1.12, rotY);
+      const col = this.destruction.addStaticCollider(`crate_col_${crateList.length + 1}`, cx, cy + 0.56, cz, 1.42, 1.15, 1.12, rotY);
+      crateList.push({ pos: new Vector3(cx, cy - 0.06, cz), rotY, scale: 1.05, collider: col, centerPos: new Vector3(cx, cy + 0.58, cz) });
     };
 
     for (const obj of OBJECTIVES) {
@@ -2182,8 +2224,54 @@ export class WorldBuilder {
     this.assets.scatterThinInstances('ph_shrub', shrubList, 1.05);
     this.assets.scatterThinInstances('ph_boulder', boulderList, 2.5);
     this.assets.scatterThinInstances('ph_rock', rockList, 2.2);
-    this.assets.scatterThinInstances('ph_barrier', barrierList, 1.15);
-    this.assets.scatterThinInstances('ph_crate', crateList, 1.1);
+
+    const barrierGroup = this.assets.scatterDestructibleThinInstances('ph_barrier', barrierList, 1.15);
+    if (barrierGroup.meshes.length > 0) {
+      for (let i = 0; i < barrierList.length; i++) {
+        const b = barrierList[i];
+        this.destruction.registerDestructible({
+          id: `ph_barrier_${i + 1}`,
+          kind: 'wall',
+          materialKind: 'concrete',
+          thinHandle: {
+            meshes: barrierGroup.meshes,
+            buffers: barrierGroup.buffers,
+            origBuffers: barrierGroup.origBuffers,
+            index: i,
+          },
+          position: b.centerPos,
+          radius: 1.55,
+          hp: 115,
+          maxHp: 115,
+          destroyed: false,
+          collider: b.collider,
+        });
+      }
+    }
+
+    const crateGroup = this.assets.scatterDestructibleThinInstances('ph_crate', crateList, 1.1);
+    if (crateGroup.meshes.length > 0) {
+      for (let i = 0; i < crateList.length; i++) {
+        const c = crateList[i];
+        this.destruction.registerDestructible({
+          id: `ph_crate_${i + 1}`,
+          kind: 'crate',
+          materialKind: 'wood',
+          thinHandle: {
+            meshes: crateGroup.meshes,
+            buffers: crateGroup.buffers,
+            origBuffers: crateGroup.origBuffers,
+            index: i,
+          },
+          position: c.centerPos,
+          radius: 0.95,
+          hp: 55,
+          maxHp: 55,
+          destroyed: false,
+          collider: c.collider,
+        });
+      }
+    }
   }
 
   /**

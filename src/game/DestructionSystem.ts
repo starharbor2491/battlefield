@@ -1,9 +1,11 @@
 import {
   Color3,
   DynamicTexture,
+  Matrix,
   Mesh,
   MeshBuilder,
   PBRMaterial,
+  Quaternion,
   Scene,
   StandardMaterial,
   TransformNode,
@@ -11,7 +13,7 @@ import {
 } from '@babylonjs/core';
 import { AudioManager } from './AudioManager';
 import { TerrainSystem } from './TerrainSystem';
-import { VFXSystem } from './VFXSystem';
+import { DebrisMaterialKind, VFXSystem } from './VFXSystem';
 
 export interface ColliderBox {
   id: string;
@@ -42,6 +44,7 @@ export interface CylinderCollider {
   minY: number;
   maxY: number;
   active: boolean;
+  treeIndex?: number;
 }
 
 export interface CircleResolveResult {
@@ -52,34 +55,81 @@ export interface CircleResolveResult {
   normalZ: number;
 }
 
+export interface ThinDestructibleHandle {
+  meshes: Mesh[];
+  buffers: Float32Array[];
+  origBuffers: Float32Array[];
+  index: number;
+}
+
 export interface DestructibleItem {
   id: string;
   kind: 'wall' | 'barrel' | 'crate' | 'tower_leg';
-  mesh: Mesh;
+  mesh?: Mesh;
+  thinHandle?: ThinDestructibleHandle;
+  materialKind?: DebrisMaterialKind;
   position: Vector3;
   radius: number;
   hp: number;
   maxHp: number;
   destroyed: boolean;
   collider?: ColliderBox;
+  origY?: number;
+  origRotX?: number;
+  origRotY?: number;
+  origRotZ?: number;
+  damagedStage?: number;
+}
+
+export interface DestructibleTreeGroup {
+  meshes: Mesh[];
+  buf: Float32Array;
+  origBuf: Float32Array;
+  dirty: boolean;
+}
+
+export interface DestructibleTree {
+  group: DestructibleTreeGroup;
+  instanceIndex: number;
+  pos: Vector3;
+  rotY: number;
+  scaleX: number;
+  scaleY: number;
+  scaleZ: number;
+  collider: CylinderCollider;
+  state: 'STANDING' | 'FALLING' | 'FALLEN';
+  fallYaw: number;
+  fallAngle: number;
+  fallVel: number;
+  targetAngle: number;
+  bounced: boolean;
 }
 
 /**
- * Battlefield Micro-Destruction, True Oriented Bounding Box (OBB) Physics & 45m Comm Tower Levolution!
+ * Battlefield Micro-Destruction, True Oriented Bounding Box (OBB) Physics, Toppling Forest & 45m Comm Tower Levolution!
  * - True rotated OBB + cylinder colliders with smooth normal-based sliding (zero inflated AABB invisible walls!)
- * - Destructible village brick walls, sandbags, crates, and chain-reacting fuel barrels
- * - Destructible 45-meter Red/White Steel Lattice Radio Tower with real-time physics collapse!
+ * - Destructible brick walls, sandbag bunkers, concrete jersey barriers, supply crates, and chain-reacting fuel barrels
+ * - Progressive wall damage/chipping + persistent grounded rubble piles + toppling pine & birch trees!
+ * - Destructible 45-meter Red/White Steel Lattice Radio Tower with terrain-hugging hillside collapse!
  */
 export class DestructionSystem {
   public items: DestructibleItem[] = [];
   public colliders: ColliderBox[] = [];
   public cylinders: CylinderCollider[] = [];
+  public treeGroups: DestructibleTreeGroup[] = [];
+  public trees: DestructibleTree[] = [];
 
   // Levolution Comm Tower state
   public towerPivot!: TransformNode;
+  public towerMastRoot!: TransformNode;
   public towerBasePos!: Vector3;
   public towerState: 'STANDING' | 'COLLAPSING' | 'FALLEN' = 'STANDING';
   public towerLegsRemaining = 4;
+  private towerFallDirX = -0.880;
+  private towerFallDirZ = -0.475;
+  private towerFallYaw = 0;
+  private towerTargetFallAngle = 1.72;
+  private towerFallenPivotY = 0;
   private towerFallAngle = 0;
   private towerFallVel = 0;
   private towerNextBlastIdx = 0;
@@ -89,6 +139,12 @@ export class DestructionSystem {
   private towerShearedStumps: Mesh | null = null;
   private levoPlumes: { dispose: () => void }[] = [];
   private tmpPulsePos = new Vector3();
+  private tmpDir = new Vector3();
+  private tmpTreeScale = new Vector3();
+  private tmpTreePos = new Vector3();
+  private tmpTreeQuat = new Quaternion();
+  private tmpTreeSpin = new Quaternion();
+  private tmpTreeMat = new Matrix();
   private onLevolutionCallback?: () => void;
   private onScreenShakeCallback?: (amount: number) => void;
 
@@ -160,12 +216,63 @@ export class DestructionSystem {
   }
 
   public registerDestructible(item: DestructibleItem): void {
-    item.mesh.metadata = { destructibleId: item.id };
+    if (item.mesh) {
+      item.mesh.metadata = { destructibleId: item.id };
+      item.origY = item.mesh.position.y;
+      item.origRotX = item.mesh.rotation.x;
+      item.origRotY = item.mesh.rotation.y;
+      item.origRotZ = item.mesh.rotation.z;
+    }
+    item.damagedStage = 0;
     if (item.collider) {
       item.collider.destructibleId = item.id;
       item.collider.destructibleKind = item.kind;
     }
     this.items.push(item);
+  }
+
+  /** Registers a thin-instanced forest group so heavy tanks & explosions can physically topple trees at 0 extra draw calls! */
+  public registerDestructibleTreeGroup(
+    meshes: Mesh[],
+    buf: Float32Array,
+    entries: {
+      instanceIndex: number;
+      pos: Vector3;
+      rotY: number;
+      scaleX: number;
+      scaleY: number;
+      scaleZ: number;
+      collider: CylinderCollider;
+    }[]
+  ): void {
+    const group: DestructibleTreeGroup = {
+      meshes,
+      buf,
+      origBuf: new Float32Array(buf),
+      dirty: false,
+    };
+    this.treeGroups.push(group);
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const idx = this.trees.length;
+      e.collider.treeIndex = idx;
+      this.trees.push({
+        group,
+        instanceIndex: e.instanceIndex,
+        pos: e.pos.clone(),
+        rotY: e.rotY,
+        scaleX: e.scaleX,
+        scaleY: e.scaleY,
+        scaleZ: e.scaleZ,
+        collider: e.collider,
+        state: 'STANDING',
+        fallYaw: 0,
+        fallAngle: 0,
+        fallVel: 0,
+        targetAngle: Math.PI * 0.49,
+        bounced: false,
+      });
+    }
   }
 
   /**
@@ -217,11 +324,14 @@ export class DestructionSystem {
 
         if (distSq >= radius * radius) continue;
 
-        // Heavy tanks moving fast smash straight through destructible brick/sandbag cover walls!
-        if (crushWalls && col.destructibleKind === 'wall' && col.destructibleId) {
+        // Heavy tanks moving fast smash straight through destructible brick/sandbag walls, barriers & wooden crates!
+        if (crushWalls && (col.destructibleKind === 'wall' || col.destructibleKind === 'crate') && col.destructibleId) {
           const item = this.items.find((it) => !it.destroyed && it.id === col.destructibleId);
           if (item) {
-            this.applyDamage(item.id, 999, item.position);
+            this.tmpDir.set(item.position.x - px, 0.35, item.position.z - pz);
+            if (this.tmpDir.lengthSquared() > 1e-4) this.tmpDir.normalize();
+            else this.tmpDir.set(0, 0.5, 1);
+            this.applyDamage(item.id, 999, item.position, this.tmpDir);
             continue;
           }
         }
@@ -267,6 +377,18 @@ export class DestructionSystem {
           const dz = pz - cyl.cz;
           const dSq = dx * dx + dz * dz;
           if (dSq >= minR * minR) continue;
+
+          // Heavy tanks smash right through pine & birch trees, toppling them away from the hull!
+          if (crushWalls && cyl.treeIndex !== undefined) {
+            const tree = this.trees[cyl.treeIndex];
+            if (tree && tree.state === 'STANDING') {
+              const pushX = cyl.cx - px;
+              const pushZ = cyl.cz - pz;
+              this.toppleTree(tree, pushX, pushZ);
+              continue;
+            }
+          }
+
           const d = Math.sqrt(dSq);
           let nx = 1;
           let nz = 0;
@@ -329,100 +451,131 @@ export class DestructionSystem {
     return true;
   }
 
-  /**
-   * Exact swept 3D line segment intersection against all active OBB colliders (zero-GC!).
-   * Returns closest hit fraction `t` in [0, 1], or -1 if clear.
-   */
-  public raycastColliders(a: Vector3, b: Vector3): number {
-    let bestT = 2.0;
+  /** Exact swept 3D line segment intersection against a single OBB collider (zero-GC). Returns `t` in [0, 1] or -1. */
+  public raycastSingleCollider(a: Vector3, b: Vector3, col: ColliderBox): number {
+    if (!col.active) return -1;
     const segMinX = a.x < b.x ? a.x : b.x;
     const segMaxX = a.x > b.x ? a.x : b.x;
     const segMinY = a.y < b.y ? a.y : b.y;
     const segMaxY = a.y > b.y ? a.y : b.y;
     const segMinZ = a.z < b.z ? a.z : b.z;
     const segMaxZ = a.z > b.z ? a.z : b.z;
-
-    for (let i = 0; i < this.colliders.length; i++) {
-      const col = this.colliders[i];
-      if (!col.active) continue;
-      if (
-        segMaxX < col.minX ||
-        segMinX > col.maxX ||
-        segMaxY < col.minY ||
-        segMinY > col.maxY ||
-        segMaxZ < col.minZ ||
-        segMinZ > col.maxZ
-      ) {
-        continue;
-      }
-
-      // Transform endpoints into OBB local space
-      const adx = a.x - col.cx;
-      const adz = a.z - col.cz;
-      const lax = adx * col.cosR - adz * col.sinR;
-      const laz = adx * col.sinR + adz * col.cosR;
-
-      const bdx = b.x - col.cx;
-      const bdz = b.z - col.cz;
-      const lbx = bdx * col.cosR - bdz * col.sinR;
-      const lbz = bdx * col.sinR + bdz * col.cosR;
-
-      let tMin = 0;
-      let tMax = 1;
-
-      const dX = lbx - lax;
-      if (Math.abs(dX) < 1e-6) {
-        if (lax < -col.halfW || lax > col.halfW) continue;
-      } else {
-        let t1 = (-col.halfW - lax) / dX;
-        let t2 = (col.halfW - lax) / dX;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tMin) tMin = t1;
-        if (t2 < tMax) tMax = t2;
-        if (tMin > tMax) continue;
-      }
-
-      const dY = b.y - a.y;
-      if (Math.abs(dY) < 1e-6) {
-        if (a.y < col.minY || a.y > col.maxY) continue;
-      } else {
-        let t1 = (col.minY - a.y) / dY;
-        let t2 = (col.maxY - a.y) / dY;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tMin) tMin = t1;
-        if (t2 < tMax) tMax = t2;
-        if (tMin > tMax) continue;
-      }
-
-      const dZ = lbz - laz;
-      if (Math.abs(dZ) < 1e-6) {
-        if (laz < -col.halfD || laz > col.halfD) continue;
-      } else {
-        let t1 = (-col.halfD - laz) / dZ;
-        let t2 = (col.halfD - laz) / dZ;
-        if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-        if (t1 > tMin) tMin = t1;
-        if (t2 < tMax) tMax = t2;
-        if (tMin > tMax) continue;
-      }
-
-      if (tMin < bestT) bestT = tMin;
+    if (
+      segMaxX < col.minX ||
+      segMinX > col.maxX ||
+      segMaxY < col.minY ||
+      segMinY > col.maxY ||
+      segMaxZ < col.minZ ||
+      segMinZ > col.maxZ
+    ) {
+      return -1;
     }
 
+    const adx = a.x - col.cx;
+    const adz = a.z - col.cz;
+    const lax = adx * col.cosR - adz * col.sinR;
+    const laz = adx * col.sinR + adz * col.cosR;
+
+    const bdx = b.x - col.cx;
+    const bdz = b.z - col.cz;
+    const lbx = bdx * col.cosR - bdz * col.sinR;
+    const lbz = bdx * col.sinR + bdz * col.cosR;
+
+    let tMin = 0;
+    let tMax = 1;
+
+    const dX = lbx - lax;
+    if (Math.abs(dX) < 1e-6) {
+      if (lax < -col.halfW || lax > col.halfW) return -1;
+    } else {
+      let t1 = (-col.halfW - lax) / dX;
+      let t2 = (col.halfW - lax) / dX;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      if (t1 > tMin) tMin = t1;
+      if (t2 < tMax) tMax = t2;
+      if (tMin > tMax) return -1;
+    }
+
+    const dY = b.y - a.y;
+    if (Math.abs(dY) < 1e-6) {
+      if (a.y < col.minY || a.y > col.maxY) return -1;
+    } else {
+      let t1 = (col.minY - a.y) / dY;
+      let t2 = (col.maxY - a.y) / dY;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      if (t1 > tMin) tMin = t1;
+      if (t2 < tMax) tMax = t2;
+      if (tMin > tMax) return -1;
+    }
+
+    const dZ = lbz - laz;
+    if (Math.abs(dZ) < 1e-6) {
+      if (laz < -col.halfD || laz > col.halfD) return -1;
+    } else {
+      let t1 = (-col.halfD - laz) / dZ;
+      let t2 = (col.halfD - laz) / dZ;
+      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
+      if (t1 > tMin) tMin = t1;
+      if (t2 < tMax) tMax = t2;
+      if (tMin > tMax) return -1;
+    }
+
+    return tMin <= 1.0 ? tMin : -1;
+  }
+
+  /**
+   * Exact swept 3D line segment intersection against all active OBB colliders (zero-GC!).
+   * Returns closest hit fraction `t` in [0, 1], or -1 if clear.
+   */
+  public raycastColliders(a: Vector3, b: Vector3): number {
+    let bestT = 2.0;
+    for (let i = 0; i < this.colliders.length; i++) {
+      const t = this.raycastSingleCollider(a, b, this.colliders[i]);
+      if (t >= 0 && t < bestT) bestT = t;
+    }
     return bestT <= 1.0 ? bestT : -1;
   }
 
   /**
    * Builds the iconic 45-meter Caspian Border inspired Steel Lattice Comm Tower at Objective E!
-   * Visible across the entire 440m valley as the defining silhouette landmark.
+   * Uses a two-node hinge (`towerPivot` -> `towerMastRoot`) with terrain-sampled hillside landing angle
+   * so the collapsed 45m lattice lies 100% flush along the sloped hillside with zero mid-air hover!
    */
   public buildLevolutionTower(x: number, z: number, shadowCasters: Mesh[]): void {
     const baseY = this.terrain.getGroundHeightOnly(x, z);
     const hingeY = baseY + 2.45;
     this.towerBasePos = new Vector3(x, baseY, z);
+
+    // Normalized SW valley collapse vector & exact terrain-sampled landing angle
+    const dLen = Math.hypot(-0.88, -0.475);
+    this.towerFallDirX = -0.88 / dLen;
+    this.towerFallDirZ = -0.475 / dLen;
+    this.towerFallYaw = Math.atan2(this.towerFallDirX, this.towerFallDirZ);
+    this.towerFallenPivotY = baseY + 1.05;
+
+    const fx0 = x + this.towerFallDirX * 1.8;
+    const fz0 = z + this.towerFallDirZ * 1.8;
+    const sampleFallAngle = (d: number): number => {
+      const gx = fx0 + this.towerFallDirX * d;
+      const gz = fz0 + this.towerFallDirZ * d;
+      const gy = this.terrain.getGroundHeightOnly(gx, gz);
+      const halfW = Math.max(0.55, 2.75 * (1 - Math.min(1, d / 44.5) * 0.72));
+      const cosA = Math.max(-0.55, Math.min(0.92, (gy + halfW * 0.65 - this.towerFallenPivotY) / d));
+      return Math.acos(cosA);
+    };
+    const aMid = sampleFallAngle(24);
+    const aDeck = sampleFallAngle(35);
+    const aTip = sampleFallAngle(44);
+    this.towerTargetFallAngle = Math.max(aMid, aDeck * 0.55 + aTip * 0.45);
+
     this.towerPivot = new TransformNode('levolution_comm_tower', this.scene);
-    // Anchor pivot right atop the concrete footings (zero floating sky gap during collapse!)
     this.towerPivot.position.set(x, hingeY, z);
+    this.towerPivot.rotation.set(0, this.towerFallYaw, 0);
+
+    // Counter-rotated inner mast root aligns square footings cleanly at fallAngle=0 while pitching around single X hinge!
+    this.towerMastRoot = new TransformNode('levolution_comm_tower_mast', this.scene);
+    this.towerMastRoot.parent = this.towerPivot;
+    this.towerMastRoot.rotation.set(0, -this.towerFallYaw, 0);
 
     const redSteel = new PBRMaterial('tower_red_steel', this.scene);
     redSteel.albedoColor = new Color3(0.62, 0.14, 0.10); // Weathered industrial aviation red (zero toy-bright red!)
@@ -497,7 +650,7 @@ export class DestructionSystem {
       foot.material = concreteBaseMat;
       footParts.push(foot);
 
-      // Destructible steel gusset anchor collar (disabled immediately upon Levolution collapse!)
+      // Destructible heavy steel gusset anchor collar (reinforced against stray AI rifle crossfire!)
       const leg = MeshBuilder.CreateBox(
         `tower_leg_${idx}`,
         { width: 1.05, height: 2.1, depth: 1.05 },
@@ -525,11 +678,12 @@ export class DestructionSystem {
       this.registerDestructible({
         id: `tower_leg_${idx}`,
         kind: 'tower_leg',
+        materialKind: 'metal',
         mesh: leg,
         position: new Vector3(x + ox, baseY + 2.5, z + oz),
-        radius: 2.2,
-        hp: 160,
-        maxHp: 160,
+        radius: 1.75,
+        hp: 520,
+        maxHp: 520,
         destroyed: false,
         collider: col,
       });
@@ -649,7 +803,7 @@ export class DestructionSystem {
       if (merged) {
         merged.name = mName;
         merged.material = mat;
-        merged.parent = this.towerPivot;
+        merged.parent = this.towerMastRoot;
         merged.receiveShadows = true;
         merged.isPickable = true;
         if (mName !== 'tower_merged_dark') shadowCasters.push(merged);
@@ -667,7 +821,7 @@ export class DestructionSystem {
     if (mergedBeacons) {
       mergedBeacons.name = 'tower_beacons_merged';
       mergedBeacons.material = beaconMat;
-      mergedBeacons.parent = this.towerPivot;
+      mergedBeacons.parent = this.towerMastRoot;
       this.towerBeacons.push(mergedBeacons);
     }
 
@@ -695,7 +849,7 @@ export class DestructionSystem {
     if (mergedWires) {
       mergedWires.name = 'tower_guy_wires_merged';
       mergedWires.material = darkSteel;
-      mergedWires.parent = this.towerPivot;
+      mergedWires.parent = this.towerMastRoot;
       this.towerGuyWires.push(mergedWires);
     }
   }
@@ -718,17 +872,48 @@ export class DestructionSystem {
     return box;
   }
 
-  public applyDamage(id: string, dmg: number, hitPos?: Vector3): boolean {
+  private getItemDebrisKind(item: DestructibleItem): DebrisMaterialKind {
+    if (item.materialKind) return item.materialKind;
+    if (item.kind === 'crate') return 'wood';
+    if (item.kind === 'barrel' || item.kind === 'tower_leg') return 'metal';
+    return 'concrete';
+  }
+
+  public applyDamage(id: string, dmg: number, hitPos?: Vector3, hitDir?: Vector3): boolean {
     const item = this.items.find((it) => it.id === id && !it.destroyed);
     if (!item) return false;
-    item.hp -= dmg;
+
+    // Reinforced structural steel tower legs resist light rifle chip damage (use explosives, tank shells, RPGs, or C4!)
+    const effectiveDmg = item.kind === 'tower_leg' && dmg < 45 ? dmg * 0.2 : dmg;
+    item.hp -= effectiveDmg;
+
+    const matKind = this.getItemDebrisKind(item);
+    const fxPos = hitPos ?? item.position;
     if (hitPos) {
-      this.vfx.spawnImpact(hitPos, Vector3.Up(), item.kind === 'barrel' || item.kind === 'tower_leg' ? 'metal' : 'concrete');
+      const impKind = item.kind === 'barrel' || item.kind === 'tower_leg' ? 'metal' : item.kind === 'crate' ? 'dirt' : 'concrete';
+      this.vfx.spawnImpact(hitPos, Vector3.Up(), impKind);
     }
+
     if (item.hp <= 0) {
-      this.destroyItem(item);
+      this.destroyItem(item, hitDir);
       return true;
     }
+
+    // Visceral hit-chipping debris slabs flying off the exact impact point on every hit!
+    const chipDir = hitDir ? this.tmpDir.set(-hitDir.x, Math.max(0.25, -hitDir.y + 0.35), -hitDir.z).normalize() : null;
+    this.vfx.spawnDirectionalDebrisBurst(fxPos, chipDir, item.kind === 'barrel' ? 2 : 4, matKind, 6.5, 0.72, 0.35);
+
+    // Progressive structural wall crack/tilt when damaged past 58% HP!
+    if (item.kind === 'wall' && item.mesh && item.damagedStage === 0 && item.hp < item.maxHp * 0.58) {
+      item.damagedStage = 1;
+      item.mesh.unfreezeWorldMatrix();
+      item.mesh.position.y = (item.origY ?? item.mesh.position.y) - 0.12;
+      item.mesh.rotation.z = (item.origRotZ ?? 0) + (item.id.length % 2 === 0 ? 0.065 : -0.065);
+      item.mesh.rotation.x = (item.origRotX ?? 0) + 0.04;
+      item.mesh.computeWorldMatrix(true);
+      this.vfx.spawnDirectionalDebrisBurst(item.position, chipDir, 8, matKind, 7.5, 0.95, 1.4);
+    }
+
     return false;
   }
 
@@ -738,43 +923,126 @@ export class DestructionSystem {
       const dist = Vector3.Distance(center, item.position);
       if (dist <= radius + item.radius) {
         const falloff = Math.max(0.25, 1 - dist / (radius + item.radius + 1));
-        item.hp -= maxDamage * falloff;
+        const dmg = maxDamage * falloff;
+        const effectiveDmg = item.kind === 'tower_leg' && dmg < 45 ? dmg * 0.2 : dmg;
+        item.hp -= effectiveDmg;
         if (item.hp <= 0) {
-          this.destroyItem(item);
+          this.tmpDir.set(item.position.x - center.x, 0.45, item.position.z - center.z);
+          if (this.tmpDir.lengthSquared() > 1e-4) this.tmpDir.normalize();
+          else this.tmpDir.set(0, 0.6, 1);
+          this.destroyItem(item, this.tmpDir);
+        } else if (item.kind === 'wall' && item.mesh && item.damagedStage === 0 && item.hp < item.maxHp * 0.58) {
+          item.damagedStage = 1;
+          item.mesh.unfreezeWorldMatrix();
+          item.mesh.position.y = (item.origY ?? item.mesh.position.y) - 0.12;
+          item.mesh.rotation.z = (item.origRotZ ?? 0) + (item.id.length % 2 === 0 ? 0.065 : -0.065);
+          item.mesh.computeWorldMatrix(true);
+          this.vfx.spawnDirectionalDebrisBurst(item.position, null, 7, this.getItemDebrisKind(item), 8.5, 0.95, 1.2);
+        }
+      }
+    }
+
+    // High-explosive blasts (tank 120mm, RPG-7, C4, Hydra rockets, frag grenades) physically topple nearby pine & birch trees!
+    if (maxDamage >= 75 && this.trees.length > 0) {
+      const treeBlastR = radius * 0.95;
+      const treeBlastRSq = treeBlastR * treeBlastR;
+      for (let i = 0; i < this.trees.length; i++) {
+        const tree = this.trees[i];
+        if (tree.state !== 'STANDING') continue;
+        const dx = tree.pos.x - center.x;
+        const dz = tree.pos.z - center.z;
+        if (dx * dx + dz * dz <= treeBlastRSq) {
+          this.toppleTree(tree, dx, dz);
         }
       }
     }
   }
 
-  private destroyItem(item: DestructibleItem): void {
+  /** Snaps a pine/birch tree collider and triggers gravity-driven toppling physics + flying timber splinters! */
+  public toppleTree(tree: DestructibleTree, pushX: number, pushZ: number): void {
+    if (tree.state !== 'STANDING') return;
+    tree.state = 'FALLING';
+    tree.collider.active = false;
+    const len = Math.hypot(pushX, pushZ);
+    const dx = len > 1e-4 ? pushX / len : Math.sin(tree.rotY);
+    const dz = len > 1e-4 ? pushZ / len : Math.cos(tree.rotY);
+    tree.fallYaw = Math.atan2(dx, dz);
+    tree.fallAngle = 0.04;
+    tree.fallVel = 0.85;
+    tree.bounced = false;
+
+    // Sample downhill terrain 8.5m along the tree's fall line so the felled trunk rests flush on slopes!
+    const y0 = this.terrain.getGroundHeightOnly(tree.pos.x, tree.pos.z);
+    const yTip = this.terrain.getGroundHeightOnly(tree.pos.x + dx * 8.5, tree.pos.z + dz * 8.5);
+    tree.targetAngle = Math.max(1.22, Math.min(1.88, Math.PI * 0.49 + Math.atan2(y0 - yTip, 8.5)));
+
+    this.tmpDir.set(dx, 0.42, dz).normalize();
+    this.vfx.spawnDirectionalDebrisBurst(
+      new Vector3(tree.pos.x, y0 + 1.4, tree.pos.z),
+      this.tmpDir,
+      10,
+      'wood',
+      9.2,
+      1.05,
+      0.8
+    );
+    this.vfx.spawnImpact(new Vector3(tree.pos.x, y0 + 0.8, tree.pos.z), Vector3.Up(), 'dirt');
+  }
+
+  private hideThinDestructible(handle: ThinDestructibleHandle): void {
+    const off = handle.index * 16;
+    for (let m = 0; m < handle.meshes.length; m++) {
+      const buf = handle.buffers[m];
+      for (let k = 0; k < 16; k++) buf[off + k] = 0;
+      handle.meshes[m].thinInstanceBufferUpdated('matrix');
+    }
+  }
+
+  private destroyItem(item: DestructibleItem, hitDir?: Vector3): void {
     if (item.destroyed) return;
     item.destroyed = true;
     if (item.collider) item.collider.active = false;
-    item.mesh.setEnabled(false);
+    if (item.mesh) item.mesh.setEnabled(false);
+    if (item.thinHandle) this.hideThinDestructible(item.thinHandle);
 
     const camPos = this.scene.activeCamera?.globalPosition;
     const dist = camPos ? Vector3.Distance(item.position, camPos) : 0;
+    const matKind = this.getItemDebrisKind(item);
+    const getGround = (gx: number, gz: number) => this.terrain.getGroundHeightOnly(gx, gz);
 
     if (item.kind === 'barrel') {
-      // Explosive red fuel barrel chain reaction!
+      // Explosive red fuel barrel chain reaction + charred shrapnel + scorch crater!
       this.vfx.spawnExplosion(item.position, 1.35);
+      this.vfx.spawnDirectionalDebrisBurst(item.position, hitDir ?? null, 14, 'metal', 14.5, 1.0, 0.7);
+      this.vfx.spawnRubblePile(item.position, 1.15, 'metal', getGround, 2);
       this.terrain.addBlastScorch(item.position.x, item.position.z, 5.5);
       this.audio.playExplosion(dist, 1.15);
       if (dist < 95) this.onScreenShakeCallback?.(0.45 * (1 - dist / 95));
       // Chain-react nearby destructibles
       this.applySplashDamage(item.position, 8.5, 120);
     } else if (item.kind === 'wall') {
-      this.vfx.spawnDebrisBurst(item.position, 10, 0.35, 10);
+      // Visceral wall/barrier collapse: 24 directional slabs + dust cloud + persistent grounded rubble mounds!
+      const blastSpread = Math.min(3.0, Math.max(1.0, item.radius * 0.75));
+      this.vfx.spawnDirectionalDebrisBurst(item.position, hitDir ?? null, 22, matKind, 11.5, 1.25, blastSpread);
+      this.vfx.spawnDirectionalDebrisBurst(item.position, hitDir ?? null, 8, 'dirt', 8.5, 0.95, blastSpread);
       this.vfx.spawnImpact(item.position, Vector3.Up(), 'concrete');
-      this.audio.playExplosion(dist, 0.55);
+      this.vfx.spawnRubblePile(item.position, Math.min(2.8, Math.max(1.2, item.radius * 0.72)), matKind, getGround, 3);
+      this.audio.playExplosion(dist, 0.62);
+      if (dist < 42) this.onScreenShakeCallback?.(0.24 * (1 - dist / 42));
     } else if (item.kind === 'crate') {
-      this.vfx.spawnDebrisBurst(item.position, 6, 0.24, 8);
+      // Splintering wooden military crate: 18 flying timber planks + grounded splinter pile!
+      this.vfx.spawnDirectionalDebrisBurst(item.position, hitDir ?? null, 18, 'wood', 10.2, 1.05, 0.9);
+      this.vfx.spawnImpact(item.position, Vector3.Up(), 'dirt');
+      this.vfx.spawnRubblePile(item.position, 0.95, 'wood', getGround, 2);
+      this.audio.playExplosion(dist, 0.42);
     } else if (item.kind === 'tower_leg') {
-      this.vfx.spawnExplosion(item.position, 1.4);
+      this.vfx.spawnExplosion(item.position, 1.45);
+      this.vfx.spawnDirectionalDebrisBurst(item.position, hitDir ?? null, 16, 'metal', 14, 1.2, 1.1);
+      this.vfx.spawnRubblePile(item.position, 1.5, 'concrete', getGround, 2);
       this.audio.playExplosion(dist, 1.25);
       if (dist < 140) this.onScreenShakeCallback?.(0.52 * (1 - dist / 140));
       this.towerLegsRemaining--;
-      if (this.towerLegsRemaining <= 2 && this.towerState === 'STANDING') {
+      if (this.towerLegsRemaining <= 1 && this.towerState === 'STANDING') {
         this.triggerLevolutionCollapse();
       }
     }
@@ -793,7 +1061,7 @@ export class DestructionSystem {
     for (const item of this.items) {
       if (item.kind === 'tower_leg') {
         item.destroyed = true;
-        item.mesh.setEnabled(false);
+        if (item.mesh) item.mesh.setEnabled(false);
         if (item.collider) item.collider.active = false;
       }
     }
@@ -815,7 +1083,7 @@ export class DestructionSystem {
     this.onLevolutionCallback?.();
   }
 
-  /** Restores the 45m Comm Tower, guy wires, and all destructible walls/barrels & disposes Levolution smoke plumes on match reset! */
+  /** Restores the 45m Comm Tower, guy wires, felled trees, and all destructible walls/barriers/crates/barrels on match reset! */
   public reset(): void {
     for (const p of this.levoPlumes) p.dispose();
     this.levoPlumes.length = 0;
@@ -827,7 +1095,7 @@ export class DestructionSystem {
     this.towerNextBlastIdx = 0;
     this.towerFireTimer = 0;
     if (this.towerPivot && this.towerBasePos) {
-      this.towerPivot.rotation.set(0, 0, 0);
+      this.towerPivot.rotation.set(0, this.towerFallYaw, 0);
       this.towerPivot.position.set(this.towerBasePos.x, this.towerBasePos.y + 2.45, this.towerBasePos.z);
     }
     if (this.towerShearedStumps) {
@@ -836,12 +1104,66 @@ export class DestructionSystem {
     for (const w of this.towerGuyWires) {
       w.setEnabled(true);
     }
+
+    // Restore individual meshes & thin-instanced crates/barriers
+    const restoredThinMeshes = new Set<Mesh>();
     for (const item of this.items) {
       item.destroyed = false;
       item.hp = item.maxHp;
-      item.mesh.setEnabled(true);
+      item.damagedStage = 0;
+      if (item.mesh) {
+        if (item.origY !== undefined) item.mesh.position.y = item.origY;
+        if (item.origRotX !== undefined) item.mesh.rotation.x = item.origRotX;
+        if (item.origRotY !== undefined) item.mesh.rotation.y = item.origRotY;
+        if (item.origRotZ !== undefined) item.mesh.rotation.z = item.origRotZ;
+        item.mesh.setEnabled(true);
+        item.mesh.computeWorldMatrix(true);
+        item.mesh.freezeWorldMatrix();
+      }
+      if (item.thinHandle) {
+        const off = item.thinHandle.index * 16;
+        for (let m = 0; m < item.thinHandle.meshes.length; m++) {
+          const buf = item.thinHandle.buffers[m];
+          const orig = item.thinHandle.origBuffers[m];
+          for (let k = 0; k < 16; k++) buf[off + k] = orig[off + k];
+          restoredThinMeshes.add(item.thinHandle.meshes[m]);
+        }
+      }
       if (item.collider) item.collider.active = true;
     }
+    for (const m of restoredThinMeshes) {
+      m.thinInstanceBufferUpdated('matrix');
+    }
+
+    // Stand all felled pine & birch trees back upright and reactivate their trunk colliders!
+    for (let i = 0; i < this.trees.length; i++) {
+      const t = this.trees[i];
+      t.state = 'STANDING';
+      t.fallAngle = 0;
+      t.fallVel = 0;
+      t.bounced = false;
+      t.collider.active = true;
+    }
+    for (let g = 0; g < this.treeGroups.length; g++) {
+      const grp = this.treeGroups[g];
+      grp.buf.set(grp.origBuf);
+      grp.dirty = false;
+      for (let m = 0; m < grp.meshes.length; m++) {
+        grp.meshes[m].thinInstanceBufferUpdated('matrix');
+      }
+    }
+  }
+
+  public getDestroyedItemCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.items.length; i++) if (this.items[i].destroyed) n++;
+    return n;
+  }
+
+  public getFelledTreeCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.trees.length; i++) if (this.trees[i].state !== 'STANDING') n++;
+    return n;
   }
 
   public update(dt: number, elapsedSec: number, camPos?: Vector3): void {
@@ -854,66 +1176,122 @@ export class DestructionSystem {
     // Distance-cull small destructible cover walls & barrels beyond 115m to keep WebGL draw calls ultra-lean!
     if (camPos) {
       for (const item of this.items) {
-        if (item.destroyed || item.kind === 'tower_leg') continue;
+        if (item.destroyed || item.kind === 'tower_leg' || !item.mesh) continue;
         const show = Vector3.DistanceSquared(item.position, camPos) < 115 * 115;
         if (item.mesh.isEnabled() !== show) item.mesh.setEnabled(show);
       }
     }
 
+    // Step toppling pine & birch trees (ONLY updates GPU thin-instance matrix buffer when a tree is actively falling!)
+    for (let i = 0; i < this.trees.length; i++) {
+      const tree = this.trees[i];
+      if (tree.state !== 'FALLING') continue;
+
+      tree.fallVel += 2.65 * dt;
+      tree.fallAngle += tree.fallVel * dt;
+      if (tree.fallAngle >= tree.targetAngle) {
+        tree.fallAngle = tree.targetAngle;
+        if (!tree.bounced && tree.fallVel > 1.2) {
+          tree.bounced = true;
+          tree.fallVel = -tree.fallVel * 0.24;
+          const tipX = tree.pos.x + Math.sin(tree.fallYaw) * 6.5;
+          const tipZ = tree.pos.z + Math.cos(tree.fallYaw) * 6.5;
+          const tipY = this.terrain.getGroundHeightOnly(tipX, tipZ);
+          this.vfx.spawnImpact(new Vector3(tipX, tipY + 0.3, tipZ), Vector3.Up(), 'dirt');
+          this.vfx.spawnDirectionalDebrisBurst(new Vector3(tipX, tipY + 0.4, tipZ), null, 6, 'wood', 6.0, 0.85, 1.5);
+        } else {
+          tree.state = 'FALLEN';
+          tree.fallVel = 0;
+        }
+      }
+
+      this.tmpTreeScale.set(tree.scaleX, tree.scaleY, tree.scaleZ);
+      Quaternion.RotationYawPitchRollToRef(tree.fallYaw, tree.fallAngle, 0, this.tmpTreeQuat);
+      Quaternion.RotationYawPitchRollToRef(tree.rotY - tree.fallYaw, 0, 0, this.tmpTreeSpin);
+      this.tmpTreeQuat.multiplyInPlace(this.tmpTreeSpin);
+      this.tmpTreePos.set(tree.pos.x, tree.pos.y + Math.sin(Math.min(Math.PI * 0.5, tree.fallAngle)) * 0.28, tree.pos.z);
+      Matrix.ComposeToRef(this.tmpTreeScale, this.tmpTreeQuat, this.tmpTreePos, this.tmpTreeMat);
+      this.tmpTreeMat.copyToArray(tree.group.buf, tree.instanceIndex * 16);
+      tree.group.dirty = true;
+    }
+
+    for (let g = 0; g < this.treeGroups.length; g++) {
+      const grp = this.treeGroups[g];
+      if (!grp.dirty) continue;
+      grp.dirty = false;
+      for (let m = 0; m < grp.meshes.length; m++) {
+        grp.meshes[m].thinInstanceBufferUpdated('matrix');
+      }
+    }
+
     if (this.towerState === 'COLLAPSING') {
       // Accelerating gravity-driven rotational topple directly off the shattered concrete footings!
-      this.towerFallVel += 0.56 * dt;
+      this.towerFallVel += 0.62 * dt;
       this.towerFallAngle += this.towerFallVel * dt;
 
-      // Fall along diagonal toward the valley floor (-X, -Z) with subtle downward settle as steel buckles
-      this.towerPivot.rotation.z = this.towerFallAngle * 0.85;
-      this.towerPivot.rotation.x = -this.towerFallAngle * 0.42;
-      this.towerPivot.position.y = this.towerBasePos.y + 2.45 - Math.min(0.65, this.towerFallAngle * 0.55);
+      const frac = Math.min(1, this.towerFallAngle / Math.max(0.1, this.towerTargetFallAngle));
+      const clampedAngle = Math.min(this.towerTargetFallAngle, this.towerFallAngle);
+
+      // Single clean hinge pitch along exact hillside vector + smooth downward shear off concrete plinths!
+      const pivX = this.towerBasePos.x + this.towerFallDirX * 1.8 * frac;
+      const pivY = this.towerBasePos.y + 2.45 + (this.towerFallenPivotY - (this.towerBasePos.y + 2.45)) * frac;
+      const pivZ = this.towerBasePos.z + this.towerFallDirZ * 1.8 * frac;
+      this.towerPivot.position.set(pivX, pivY, pivZ);
+      this.towerPivot.rotation.set(clampedAngle, this.towerFallYaw, 0);
 
       // Continuous roaring pyroclastic hinge fireballs & shearing molten spark showers right atop the shattered concrete footings!
       this.towerFireTimer -= dt;
       if (this.towerFireTimer <= 0) {
         this.towerFireTimer = 0.12;
-        const a = this.towerFallAngle;
-        // Blazing fire & smoke shear erupting cleanly over the front sheared concrete footings!
         this.tmpPulsePos.set(
           this.towerBasePos.x + (Math.random() - 0.5) * 4.4,
           this.towerBasePos.y + 3.1 + Math.random() * 1.1,
           this.towerBasePos.z - 1.4 + (Math.random() - 0.5) * 2.8
         );
         this.vfx.spawnLevolutionFirePulse(this.tmpPulsePos, 1.05);
-        // Secondary mid-mast structural buckling spark & dark wind-sheared smoke shear (zero round balloon!)
-        const midH = 8 + (elapsedSec * 14) % 14;
+        // Secondary mid-mast structural buckling spark & dark wind-sheared smoke shear aligned directly along falling mast!
+        const midH = 10 + (elapsedSec * 14) % 18;
         this.tmpPulsePos.set(
-          this.towerBasePos.x - Math.sin(a * 0.85) * midH,
-          this.towerBasePos.y + 2.6 + Math.cos(a * 0.85) * midH,
-          this.towerBasePos.z - Math.sin(a * 0.42) * midH
+          pivX + this.towerFallDirX * Math.sin(clampedAngle) * midH,
+          pivY + Math.cos(clampedAngle) * midH,
+          pivZ + this.towerFallDirZ * Math.sin(clampedAngle) * midH
         );
         this.vfx.spawnLevolutionFirePulse(this.tmpPulsePos, 0.44);
       }
 
       // Cascading fiery orange-red structural detonations & billowing charcoal smoke along the collapsing mast!
-      const blastAngles = [0.14, 0.30, 0.48, 0.68, 0.92, 1.18];
+      const blastFracs = [0.10, 0.22, 0.36, 0.52, 0.70, 0.86];
       const blastHeights = [7, 16, 25, 33, 21, 12];
-      while (this.towerNextBlastIdx < blastAngles.length && this.towerFallAngle >= blastAngles[this.towerNextBlastIdx]) {
+      while (this.towerNextBlastIdx < blastFracs.length && frac >= blastFracs[this.towerNextBlastIdx]) {
         const h = blastHeights[this.towerNextBlastIdx];
-        const a = this.towerFallAngle;
         this.tmpPulsePos.set(
-          this.towerBasePos.x - Math.sin(a * 0.85) * h,
-          this.towerBasePos.y + 2.5 + Math.cos(a * 0.85) * h,
-          this.towerBasePos.z - Math.sin(a * 0.42) * h
+          pivX + this.towerFallDirX * Math.sin(clampedAngle) * h,
+          pivY + Math.cos(clampedAngle) * h,
+          pivZ + this.towerFallDirZ * Math.sin(clampedAngle) * h
         );
         this.vfx.spawnLevolutionCatastrophe(this.tmpPulsePos, 0.50 + (this.towerNextBlastIdx % 2) * 0.12);
         this.onScreenShakeCallback?.(0.65);
         this.towerNextBlastIdx++;
       }
 
-      if (this.towerFallAngle >= 1.46) {
+      if (this.towerFallAngle >= this.towerTargetFallAngle) {
         this.towerState = 'FALLEN';
-        const impactPos = this.towerBasePos.add(new Vector3(-34, -6, -15));
-        impactPos.y = this.terrain.getGroundHeightOnly(impactPos.x, impactPos.z);
+        const getGround = (gx: number, gz: number) => this.terrain.getGroundHeightOnly(gx, gz);
+        const impactDist = 34;
+        const impactX = pivX + this.towerFallDirX * Math.sin(this.towerTargetFallAngle) * impactDist;
+        const impactZ = pivZ + this.towerFallDirZ * Math.sin(this.towerTargetFallAngle) * impactDist;
+        const impactPos = new Vector3(impactX, getGround(impactX, impactZ), impactZ);
+        const midX = pivX + this.towerFallDirX * Math.sin(this.towerTargetFallAngle) * 18;
+        const midZ = pivZ + this.towerFallDirZ * Math.sin(this.towerTargetFallAngle) * 18;
+        const midPos = new Vector3(midX, getGround(midX, midZ), midZ);
+
         this.vfx.spawnLevolutionCatastrophe(impactPos, 1.35);
-        this.vfx.spawnLevolutionCatastrophe(impactPos.add(new Vector3(12, 1, 5)), 0.95);
+        this.vfx.spawnLevolutionCatastrophe(midPos, 0.95);
+        this.vfx.spawnDirectionalDebrisBurst(impactPos, null, 20, 'metal', 14.5, 1.35, 4.0);
+        this.vfx.spawnDirectionalDebrisBurst(midPos, null, 16, 'concrete', 11.5, 1.35, 3.5);
+        this.vfx.spawnRubblePile(this.towerBasePos, 3.2, 'concrete', getGround, 3);
+        this.vfx.spawnRubblePile(midPos, 3.0, 'metal', getGround, 3);
+        this.vfx.spawnRubblePile(impactPos, 3.6, 'metal', getGround, 4);
         this.terrain.addBlastScorch(impactPos.x, impactPos.z, 18);
         this.levoPlumes.push(this.vfx.spawnPersistentSmokePlume(impactPos, 1.55));
         this.onScreenShakeCallback?.(1.2);

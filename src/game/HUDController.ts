@@ -1137,8 +1137,7 @@ export class HUDController {
 
     // ==================== TACTICAL SCOUT HUMVEE / GAZ TIGR HUD (3P & 1P) ====================
     if (jeepHudOn && v) {
-      // 1P .50 Cal Gunner Sight Header Badge
-      this.setToggle(e.jeep1pBadge, 'hidden', !v.isFirstPersonCam);
+      // 1P .50 Cal Gunner Sight Header Badge (visibility strictly governed above by !jeep1pOn || topSlotBusy!)
       if (v.isFirstPersonCam) {
         this.setText(e.jeep1pBadge, `${v.name} // 1P .50 CAL GUNNER SIGHT`);
       }

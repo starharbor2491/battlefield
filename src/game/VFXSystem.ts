@@ -21,26 +21,50 @@ interface PooledLightFlash {
   active: boolean;
 }
 
+export type DebrisMaterialKind = 'brick' | 'sandbag' | 'concrete' | 'wood' | 'metal' | 'dirt';
+
 interface PooledDebris {
   pos: Vector3;
   rot: Vector3;
-  scale: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  r: number;
+  g: number;
+  b: number;
   vel: Vector3;
   rotVel: Vector3;
+  bounces: number;
   age: number;
   maxAge: number;
   active: boolean;
 }
 
-const DEBRIS_POOL_SIZE = 48;
+interface PersistentRubble {
+  pos: Vector3;
+  rotY: number;
+  rotX: number;
+  rotZ: number;
+  sx: number;
+  sy: number;
+  sz: number;
+  r: number;
+  g: number;
+  b: number;
+  active: boolean;
+}
+
+const DEBRIS_POOL_SIZE = 128;
+const RUBBLE_POOL_SIZE = 48;
 
 /**
- * Hyperrealistic Zero-GC Frostbite-Calibrated Battlefield VFX Pipeline:
- * - Procedural turbulent fBM cloud-billow particle texture + sharp directional spark-streak texture!
+ * Hyperrealistic Zero-GC Frostbite-Calibrated Battlefield VFX & Destruction Physics Pipeline:
+ * - Procedural turbulent fBM cloud-billow particle texture + soft 2D Gaussian-feathered spark texture!
  * - Pre-allocated pooled ParticleSystems (impacts, explosions, smoke screen, flares, Levolution fire/smoke/sparks) ->
- *   ZERO mid-combat GPU VBO churn and capped Levolution draw calls well below 155!
+ *   ZERO mid-combat GPU VBO churn and capped draw calls well below 165!
  * - Pre-allocated pooled PointLights (intensity=0 at rest) -> ZERO mid-combat PBR shader recompilations!
- * - Single Thin-Instanced Master Mesh for ALL 48 charred rubble shards (1 draw call instead of 48!)
+ * - Single Thin-Instanced Master Mesh for ALL 128 colored non-uniform rigid-body debris slabs/planks/bricks (1 draw call!)
+ * - Single Thin-Instanced Master Mesh for up to 48 persistent grounded rubble mounds (0–1 draw call!)
  */
 export class VFXSystem {
   private cloudTex: DynamicTexture;
@@ -48,13 +72,24 @@ export class VFXSystem {
   private lightPool: PooledLightFlash[] = [];
   private lightCursor = 0;
 
-  // Single Thin-Instanced charred rubble pool (slashes up to 47 draw calls in combat & Levolution!)
+  // Single Thin-Instanced colored rigid-body debris pool (128 slabs/bricks/planks/shrapnel = 1 draw call!)
   private debrisMaster: Mesh;
   private debrisMatrices = new Float32Array(DEBRIS_POOL_SIZE * 16);
+  private debrisColors = new Float32Array(DEBRIS_POOL_SIZE * 4);
   private debrisPool: PooledDebris[] = [];
   private debrisCursor = 0;
   private debrisLastCount = -1;
   private debrisMat: PBRMaterial;
+
+  // Single Thin-Instanced persistent grounded rubble pile pool (only enabled when >= 1 structure destroyed!)
+  private rubbleMaster: Mesh;
+  private rubbleMatrices = new Float32Array(RUBBLE_POOL_SIZE * 16);
+  private rubbleColors = new Float32Array(RUBBLE_POOL_SIZE * 4);
+  private rubblePool: PersistentRubble[] = [];
+  private rubbleCursor = 0;
+  private rubbleDirty = false;
+  private rubbleLastCount = 0;
+  private rubbleMat: PBRMaterial;
 
   // Scratch transform objects (zero per-frame GC!)
   private tmpScale = new Vector3();
@@ -83,25 +118,28 @@ export class VFXSystem {
   constructor(private scene: Scene) {
     this.cloudTex = this.createTurbulentCloudTexture();
     this.sparkTex = this.createSparkStreakTexture();
+    const rubbleTex = this.createRubbleGrainTexture();
 
-    // Dark charred PBR concrete/steel rubble (properly calibrated for golden-hour PBR sun!)
-    this.debrisMat = new PBRMaterial('debris_char_pbr', this.scene);
-    this.debrisMat.albedoColor = new Color3(0.085, 0.080, 0.075);
-    this.debrisMat.metallic = 0.14;
+    // Fractured matte PBR concrete/masonry grain so per-instance RGBA colors render realistic bricks, concrete slabs, timber & charred shrapnel!
+    this.debrisMat = new PBRMaterial('debris_phys_pbr', this.scene);
+    this.debrisMat.albedoTexture = rubbleTex;
+    this.debrisMat.albedoColor = new Color3(0.95, 0.93, 0.90);
+    this.debrisMat.metallic = 0.06;
     this.debrisMat.roughness = 0.95;
-    this.debrisMat.specularIntensity = 0.14;
-    this.debrisMat.environmentIntensity = 0.42;
+    this.debrisMat.specularIntensity = 0.10;
+    this.debrisMat.environmentIntensity = 0.45;
 
-    // Single Thin-Instanced Master Mesh for all 48 charred debris shards (1 WebGL draw call total!)
-    this.debrisMaster = MeshBuilder.CreatePolyhedron(
+    // Single Thin-Instanced Master Mesh for all 128 fractured masonry/brick/plank/shrapnel blocks (1 WebGL draw call total!)
+    this.debrisMaster = MeshBuilder.CreateBox(
       'debris_thin_master',
-      { type: 1, size: 0.065, sizeX: 0.08, sizeY: 0.045, sizeZ: 0.07 },
+      { width: 0.105, height: 0.062, depth: 0.088 },
       this.scene
     );
     this.debrisMaster.material = this.debrisMat;
     this.debrisMaster.isPickable = false;
     this.debrisMaster.alwaysSelectAsActiveMesh = true;
     this.debrisMaster.thinInstanceSetBuffer('matrix', this.debrisMatrices, 16, false);
+    this.debrisMaster.thinInstanceSetBuffer('color', this.debrisColors, 4, false);
     this.debrisMaster.thinInstanceCount = 0;
     this.debrisMaster.setEnabled(false);
 
@@ -109,11 +147,56 @@ export class VFXSystem {
       this.debrisPool.push({
         pos: Vector3.Zero(),
         rot: Vector3.Zero(),
-        scale: 1,
+        sx: 1,
+        sy: 1,
+        sz: 1,
+        r: 0.35,
+        g: 0.33,
+        b: 0.30,
         vel: Vector3.Zero(),
         rotVel: Vector3.Zero(),
+        bounces: 0,
         age: 0,
         maxAge: 1,
+        active: false,
+      });
+    }
+
+    // Persistent Grounded Rubble Mound Pool (0 draw calls until destruction occurs, max 1 draw call total!)
+    this.rubbleMat = new PBRMaterial('rubble_mound_pbr', this.scene);
+    this.rubbleMat.albedoTexture = rubbleTex;
+    this.rubbleMat.albedoColor = new Color3(0.92, 0.89, 0.86);
+    this.rubbleMat.metallic = 0.03;
+    this.rubbleMat.roughness = 0.97;
+    this.rubbleMat.specularIntensity = 0.08;
+    this.rubbleMat.environmentIntensity = 0.44;
+
+    this.rubbleMaster = MeshBuilder.CreateIcoSphere(
+      'rubble_mound_thin_master',
+      { radius: 0.55, radiusX: 0.92, radiusY: 0.25, radiusZ: 0.78, subdivisions: 2, flat: true },
+      this.scene
+    );
+    this.rubbleMaster.material = this.rubbleMat;
+    this.rubbleMaster.isPickable = false;
+    this.rubbleMaster.receiveShadows = true;
+    this.rubbleMaster.alwaysSelectAsActiveMesh = true;
+    this.rubbleMaster.thinInstanceSetBuffer('matrix', this.rubbleMatrices, 16, false);
+    this.rubbleMaster.thinInstanceSetBuffer('color', this.rubbleColors, 4, false);
+    this.rubbleMaster.thinInstanceCount = 0;
+    this.rubbleMaster.setEnabled(false);
+
+    for (let i = 0; i < RUBBLE_POOL_SIZE; i++) {
+      this.rubblePool.push({
+        pos: Vector3.Zero(),
+        rotY: 0,
+        rotX: 0,
+        rotZ: 0,
+        sx: 1,
+        sy: 1,
+        sz: 1,
+        r: 0.38,
+        g: 0.35,
+        b: 0.31,
         active: false,
       });
     }
@@ -131,7 +214,7 @@ export class VFXSystem {
     // Pre-allocate persistent pooled ParticleSystems (ZERO runtime GPU buffer allocation/disposal!)
     this.impactDirtPS = this.createPooledImpactPS('imp_dirt', new Color4(0.36, 0.30, 0.22, 0.78), new Color4(0.28, 0.24, 0.19, 0.52), 0.34, 0.92, ParticleSystem.BLENDMODE_STANDARD, this.cloudTex);
     this.impactConcretePS = this.createPooledImpactPS('imp_conc', new Color4(0.54, 0.52, 0.48, 0.76), new Color4(0.34, 0.32, 0.29, 0.50), 0.34, 0.90, ParticleSystem.BLENDMODE_STANDARD, this.cloudTex);
-    this.impactMetalPS = this.createPooledImpactPS('imp_metal', new Color4(1.0, 0.84, 0.36, 0.92), new Color4(1.0, 0.44, 0.08, 0.80), 0.12, 0.36, ParticleSystem.BLENDMODE_ADD, this.sparkTex, true);
+    this.impactMetalPS = this.createPooledImpactPS('imp_metal', new Color4(1.0, 0.88, 0.46, 0.90), new Color4(1.0, 0.46, 0.10, 0.72), 0.032, 0.092, ParticleSystem.BLENDMODE_ADD, this.sparkTex, true);
     this.impactBloodPS = this.createPooledImpactPS('imp_blood', new Color4(0.62, 0.05, 0.04, 0.88), new Color4(0.40, 0.03, 0.02, 0.72), 0.22, 0.46, ParticleSystem.BLENDMODE_STANDARD, this.cloudTex);
 
     // Render order matters in WebGL alpha blending: dust & billowing smoke FIRST (background),
@@ -145,6 +228,46 @@ export class VFXSystem {
     this.levoSparksPS = this.createPooledLevoSparksPS();
     this.smokeScreenPS = this.createPooledSmokeScreenPS();
     this.flaresPS = this.createPooledFlaresPS();
+  }
+
+  /** Generates a gritty fractured concrete/brick/stone rubble albedo grain texture (ZERO untextured flat polygons!) */
+  private createRubbleGrainTexture(): DynamicTexture {
+    const S = 128;
+    const tex = new DynamicTexture('vfx_rubble_grain', S, this.scene, false);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.fillStyle = '#c8c4be';
+    ctx.fillRect(0, 0, S, S);
+    let seed = 41927;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let i = 0; i < 420; i++) {
+      const x = rnd() * S;
+      const y = rnd() * S;
+      const w = 3 + rnd() * 14;
+      const h = 3 + rnd() * 11;
+      const v = Math.round(118 + rnd() * 98);
+      ctx.fillStyle = `rgb(${v},${v - 2},${v - 5})`;
+      ctx.fillRect(x, y, w, h);
+    }
+    // Fine hairline fractures & scorched soot crevices
+    ctx.strokeStyle = 'rgba(42, 38, 34, 0.55)';
+    ctx.lineWidth = 1.4;
+    for (let c = 0; c < 18; c++) {
+      let cx = rnd() * S;
+      let cy = rnd() * S;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      for (let s = 0; s < 4; s++) {
+        cx += (rnd() - 0.5) * 26;
+        cy += (rnd() - 0.5) * 26;
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+    tex.update();
+    return tex;
   }
 
   /**
@@ -216,21 +339,36 @@ export class VFXSystem {
     return tex;
   }
 
-  /** Generates a razor-sharp elongated incandescent metallic spark streak texture (ZERO round bubble dots!) */
+  /** Generates a soft 2D Gaussian-feathered incandescent spark streak (ZERO hard-edged polygon blades!) */
   private createSparkStreakTexture(): DynamicTexture {
-    const tex = new DynamicTexture('vfx_spark_streak', { width: 32, height: 128 }, this.scene, false);
+    const W = 32;
+    const H = 96;
+    const tex = new DynamicTexture('vfx_spark_streak', { width: W, height: H }, this.scene, false);
     tex.hasAlpha = true;
     const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
-    ctx.clearRect(0, 0, 32, 128);
-    const grad = ctx.createLinearGradient(16, 4, 16, 124);
-    grad.addColorStop(0.0, 'rgba(255, 255, 235, 0.0)');
-    grad.addColorStop(0.22, 'rgba(255, 248, 210, 1.0)');
-    grad.addColorStop(0.55, 'rgba(255, 185, 65, 0.85)');
-    grad.addColorStop(1.0, 'rgba(255, 80, 10, 0.0)');
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.ellipse(16, 64, 5.5, 58, 0, 0, Math.PI * 2);
-    ctx.fill();
+    const img = ctx.createImageData(W, H);
+    const data = img.data;
+    for (let y = 0; y < H; y++) {
+      const ny = (y / (H - 1)) * 2 - 1;
+      for (let x = 0; x < W; x++) {
+        const nx = (x / (W - 1)) * 2 - 1;
+        // Soft tapered Gaussian glow across BOTH X and Y, smoothly decaying to 0 well before quad borders
+        const xSpread = 0.28 * (1 - 0.55 * Math.abs(ny));
+        const gx = nx / Math.max(0.08, xSpread);
+        const gy = (ny + 0.14) / 0.62;
+        const core = Math.exp(-(gx * gx + gy * gy));
+        const halo = Math.exp(-((nx / 0.58) * (nx / 0.58) + (ny / 0.84) * (ny / 0.84))) * 0.36;
+        const edgeFade = Math.max(0, 1 - Math.max(Math.abs(nx), Math.abs(ny)) * 1.06);
+        const alpha = Math.max(0, Math.min(1, (core + halo) * edgeFade));
+        const hot = Math.min(1, core * 1.35);
+        const idx = (y * W + x) * 4;
+        data[idx] = 255;
+        data[idx + 1] = Math.round(145 + hot * 110);
+        data[idx + 2] = Math.round(32 + hot * 208);
+        data[idx + 3] = Math.round(alpha * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
     tex.update();
     return tex;
   }
@@ -254,14 +392,17 @@ export class VFXSystem {
     ps.minSize = minSize;
     ps.maxSize = maxSize;
     if (stretched) {
-      ps.minScaleX = 0.25;
-      ps.maxScaleX = 0.45;
-      ps.minScaleY = 1.6;
-      ps.maxScaleY = 3.2;
+      ps.minScaleX = 0.16;
+      ps.maxScaleX = 0.28;
+      ps.minScaleY = 0.80;
+      ps.maxScaleY = 1.45;
       ps.billboardMode = ParticleSystem.BILLBOARDMODE_STRETCHED;
+      ps.minLifeTime = 0.10;
+      ps.maxLifeTime = 0.24;
+    } else {
+      ps.minLifeTime = 0.16;
+      ps.maxLifeTime = 0.38;
     }
-    ps.minLifeTime = 0.16;
-    ps.maxLifeTime = 0.38;
     ps.emitRate = 0; // Purely on-demand via manualEmitCount -> 0 draw overhead when idle!
     ps.minEmitPower = 2.6;
     ps.maxEmitPower = 6.8;
@@ -448,28 +589,28 @@ export class VFXSystem {
   }
 
   private createPooledLevoSparksPS(): ParticleSystem {
-    const sparks = new ParticleSystem('levo_sparks_pool', 220, this.scene);
+    const sparks = new ParticleSystem('levo_sparks_pool', 180, this.scene);
     sparks.particleTexture = this.sparkTex;
     sparks.emitter = new Vector3(0, -100, 0);
-    sparks.color1 = new Color4(1.0, 0.84, 0.36, 0.95);
-    sparks.color2 = new Color4(1.0, 0.42, 0.06, 0.88);
+    sparks.color1 = new Color4(1.0, 0.86, 0.42, 0.92);
+    sparks.color2 = new Color4(1.0, 0.44, 0.08, 0.82);
     sparks.colorDead = new Color4(0.55, 0.10, 0.02, 0.0);
-    // Crisp realistic metallic ember streaks (0.10-0.40m, ZERO 3.9m spiky sea-urchin straws!)
-    sparks.minSize = 0.08;
-    sparks.maxSize = 0.17;
-    sparks.minScaleX = 0.16;
-    sparks.maxScaleX = 0.26;
-    sparks.minScaleY = 1.3;
-    sparks.maxScaleY = 2.4;
+    // Compact feathered metallic ember streaks (0.06–0.24m, ZERO oversized razor blades!)
+    sparks.minSize = 0.055;
+    sparks.maxSize = 0.125;
+    sparks.minScaleX = 0.14;
+    sparks.maxScaleX = 0.24;
+    sparks.minScaleY = 0.95;
+    sparks.maxScaleY = 1.85;
     sparks.billboardMode = ParticleSystem.BILLBOARDMODE_STRETCHED;
-    sparks.minLifeTime = 0.32;
-    sparks.maxLifeTime = 0.78;
+    sparks.minLifeTime = 0.24;
+    sparks.maxLifeTime = 0.62;
     sparks.emitRate = 0;
-    sparks.minEmitPower = 8.5;
-    sparks.maxEmitPower = 19;
+    sparks.minEmitPower = 8.0;
+    sparks.maxEmitPower = 17.5;
     sparks.direction1 = new Vector3(-1, -0.05, -1);
-    sparks.direction2 = new Vector3(1, 1.6, 1);
-    sparks.gravity = new Vector3(0, -20, 0);
+    sparks.direction2 = new Vector3(1, 1.5, 1);
+    sparks.gravity = new Vector3(0, -21, 0);
     sparks.blendMode = ParticleSystem.BLENDMODE_ADD;
     sparks.start();
     return sparks;
@@ -521,6 +662,12 @@ export class VFXSystem {
     return ps;
   }
 
+  /** Caps queued manual particle emissions strictly to the pool's capacity (prevents stacked spark/smoke bloat!) */
+  private emitCapped(ps: ParticleSystem, count: number): void {
+    const cap = ps.getCapacity();
+    ps.manualEmitCount = Math.min(cap, Math.max(0, ps.manualEmitCount) + count);
+  }
+
   /** Clears all currently flying debris shards (used on respawn/camera cuts so shards never photobomb 1P optics!) */
   public clearActiveDebris(): void {
     for (let i = 0; i < this.debrisPool.length; i++) {
@@ -531,31 +678,53 @@ export class VFXSystem {
     this.debrisLastCount = 0;
   }
 
-  /** Subtle lukewarm masonry glow on debris shards in FLIR (avoids both pitch-black cutouts and glaring white origami polygons!) */
+  /** Clears persistent grounded rubble piles on match reset. */
+  public clearRubble(): void {
+    for (let i = 0; i < this.rubblePool.length; i++) {
+      this.rubblePool[i].active = false;
+    }
+    this.rubbleCursor = 0;
+    this.rubbleDirty = false;
+    this.rubbleLastCount = 0;
+    this.rubbleMaster.thinInstanceCount = 0;
+    this.rubbleMaster.setEnabled(false);
+  }
+
+  public getActiveDebrisCount(): number {
+    return Math.max(0, this.debrisLastCount);
+  }
+
+  public getActiveRubbleCount(): number {
+    return this.rubbleLastCount;
+  }
+
+  /** Subtle lukewarm masonry glow on debris & rubble in FLIR */
   public setThermalMode(active: boolean): void {
     if (active) {
       this.debrisMat.emissiveColor.set(0.22, 0.25, 0.23);
+      this.rubbleMat.emissiveColor.set(0.18, 0.21, 0.19);
     } else {
       this.debrisMat.emissiveColor.set(0, 0, 0);
+      this.rubbleMat.emissiveColor.set(0, 0, 0);
     }
   }
 
   /**
    * Zero-GC Frostbite Multi-Stage Armored Explosion:
-   * Emits into persistent pooled fire, smoke, dust, spark & PointLight systems!
+   * Emits into persistent pooled fire, smoke, dust, spark & PointLight systems + flying dirt & shrapnel slabs!
    */
   public spawnExplosion(pos: Vector3, scale = 1.0): void {
     (this.expSmokePS.emitter as Vector3).set(pos.x, pos.y + 0.85 * scale, pos.z);
-    this.expSmokePS.manualEmitCount += Math.round(28 * scale);
+    this.emitCapped(this.expSmokePS, Math.round(28 * scale));
 
     (this.expFirePS.emitter as Vector3).copyFrom(pos);
-    this.expFirePS.manualEmitCount += Math.round(18 * scale);
+    this.emitCapped(this.expFirePS, Math.round(18 * scale));
 
     (this.expDustPS.emitter as Vector3).set(pos.x, pos.y + 0.35, pos.z);
-    this.expDustPS.manualEmitCount += Math.round(12 * scale);
+    this.emitCapped(this.expDustPS, Math.round(12 * scale));
 
     (this.levoSparksPS.emitter as Vector3).set(pos.x, pos.y + 0.5, pos.z);
-    this.levoSparksPS.manualEmitCount += Math.round(16 * scale);
+    this.emitCapped(this.levoSparksPS, Math.round(14 * scale));
 
     // Activate pooled PointLight (ZERO shader recompile!)
     const slot = this.lightPool[this.lightCursor % this.lightPool.length];
@@ -568,37 +737,38 @@ export class VFXSystem {
     slot.maxAge = 0.32;
     slot.active = true;
 
-    this.spawnDebrisBurst(pos, Math.min(8, Math.round(5 * scale)), Math.min(0.18, 0.12 * scale), 10 * scale);
+    this.spawnDirectionalDebrisBurst(pos, null, Math.min(18, Math.round(10 * scale)), 'dirt', 12 * scale, 1.0);
+    this.spawnDirectionalDebrisBurst(pos, null, Math.min(10, Math.round(5 * scale)), 'metal', 14 * scale, 0.9);
   }
 
   /** Continuous high-intensity pyroclastic flame, charcoal smoke & shearing spark pulse during Levolution collapse! */
   public spawnLevolutionFirePulse(pos: Vector3, scale = 1.0): void {
     (this.levoSmokePS.emitter as Vector3).set(pos.x, pos.y + 0.8, pos.z);
-    this.levoSmokePS.manualEmitCount += Math.round(11 * scale);
+    this.emitCapped(this.levoSmokePS, Math.round(11 * scale));
 
     (this.levoFirePS.emitter as Vector3).copyFrom(pos);
-    this.levoFirePS.manualEmitCount += Math.round(6 * scale);
+    this.emitCapped(this.levoFirePS, Math.round(6 * scale));
 
     (this.levoFlameCorePS.emitter as Vector3).copyFrom(pos);
-    this.levoFlameCorePS.manualEmitCount += Math.round(4 * scale);
+    this.emitCapped(this.levoFlameCorePS, Math.round(4 * scale));
 
     (this.levoSparksPS.emitter as Vector3).copyFrom(pos);
-    this.levoSparksPS.manualEmitCount += Math.round(16 * scale);
+    this.emitCapped(this.levoSparksPS, Math.round(12 * scale));
   }
 
-  /** Catastrophic pooled Levolution detonation with blazing flame core, stretched ember streaks & billowing smoke! */
+  /** Catastrophic pooled Levolution detonation with blazing flame core, ember streaks, billowing smoke & physical steel/concrete debris! */
   public spawnLevolutionCatastrophe(pos: Vector3, scale = 1.0): void {
     (this.levoSmokePS.emitter as Vector3).set(pos.x, pos.y + 1.4, pos.z);
-    this.levoSmokePS.manualEmitCount += Math.round(30 * scale);
+    this.emitCapped(this.levoSmokePS, Math.round(28 * scale));
 
     (this.levoFirePS.emitter as Vector3).copyFrom(pos);
-    this.levoFirePS.manualEmitCount += Math.round(16 * scale);
+    this.emitCapped(this.levoFirePS, Math.round(16 * scale));
 
     (this.levoFlameCorePS.emitter as Vector3).copyFrom(pos);
-    this.levoFlameCorePS.manualEmitCount += Math.round(10 * scale);
+    this.emitCapped(this.levoFlameCorePS, Math.round(10 * scale));
 
     (this.levoSparksPS.emitter as Vector3).copyFrom(pos);
-    this.levoSparksPS.manualEmitCount += Math.round(34 * scale);
+    this.emitCapped(this.levoSparksPS, Math.round(24 * scale));
 
     const slot = this.lightPool[this.lightCursor % this.lightPool.length];
     this.lightCursor++;
@@ -610,7 +780,8 @@ export class VFXSystem {
     slot.maxAge = 0.45;
     slot.active = true;
 
-    this.spawnDebrisBurst(pos, 8, 0.16, 12 * scale);
+    this.spawnDirectionalDebrisBurst(pos, null, Math.round(12 * scale), 'metal', 14 * scale, 1.35);
+    this.spawnDirectionalDebrisBurst(pos, null, Math.round(10 * scale), 'concrete', 11 * scale, 1.45);
   }
 
   /** Zero-GC pooled bullet impact burst! */
@@ -628,17 +799,17 @@ export class VFXSystem {
     this.tmpDir2.set(normal.x * 1.8 + 0.7, normal.y * 1.8 + 1.2, normal.z * 1.8 + 0.7);
     ps.direction1.copyFrom(this.tmpDir1);
     ps.direction2.copyFrom(this.tmpDir2);
-    ps.manualEmitCount += kind === 'metal' ? 8 : 6;
+    this.emitCapped(ps, kind === 'metal' ? 6 : 6);
   }
 
   public spawnSmokeScreen(pos: Vector3): void {
     (this.smokeScreenPS.emitter as Vector3).set(pos.x, pos.y + 1.2, pos.z);
-    this.smokeScreenPS.manualEmitCount += 44;
+    this.emitCapped(this.smokeScreenPS, 44);
   }
 
   public spawnFlares(pos: Vector3): void {
     (this.flaresPS.emitter as Vector3).copyFrom(pos);
-    this.flaresPS.manualEmitCount += 34;
+    this.emitCapped(this.flaresPS, 34);
   }
 
   /** Wind-sheared continuous billowing warzone oil-fire smoke plume grounded directly over charred wrecks (zero leak handle!) */
@@ -712,25 +883,173 @@ export class VFXSystem {
     };
   }
 
-  public spawnDebrisBurst(pos: Vector3, count: number, size: number, speed: number): void {
-    const scaleFactor = Math.min(1.0, Math.max(0.55, size / 0.14));
+  private getMaterialRGB(kind: DebrisMaterialKind): [number, number, number] {
+    const jitter = (Math.random() - 0.5) * 0.09;
+    switch (kind) {
+      case 'brick':
+        return [
+          Math.max(0.15, Math.min(0.82, 0.46 + jitter)),
+          Math.max(0.10, Math.min(0.45, 0.21 + jitter * 0.6)),
+          Math.max(0.08, Math.min(0.38, 0.16 + jitter * 0.5)),
+        ];
+      case 'sandbag':
+        return [
+          Math.max(0.25, Math.min(0.76, 0.54 + jitter)),
+          Math.max(0.22, Math.min(0.68, 0.47 + jitter)),
+          Math.max(0.16, Math.min(0.54, 0.35 + jitter)),
+        ];
+      case 'concrete':
+        return [
+          Math.max(0.22, Math.min(0.70, 0.46 + jitter)),
+          Math.max(0.22, Math.min(0.68, 0.45 + jitter)),
+          Math.max(0.20, Math.min(0.65, 0.42 + jitter)),
+        ];
+      case 'wood':
+        return [
+          Math.max(0.18, Math.min(0.64, 0.42 + jitter)),
+          Math.max(0.12, Math.min(0.48, 0.29 + jitter * 0.8)),
+          Math.max(0.07, Math.min(0.32, 0.17 + jitter * 0.6)),
+        ];
+      case 'metal':
+        return [
+          Math.max(0.07, Math.min(0.30, 0.16 + jitter * 0.5)),
+          Math.max(0.07, Math.min(0.30, 0.16 + jitter * 0.5)),
+          Math.max(0.08, Math.min(0.32, 0.18 + jitter * 0.5)),
+        ];
+      case 'dirt':
+      default:
+        return [
+          Math.max(0.09, Math.min(0.36, 0.22 + jitter * 0.7)),
+          Math.max(0.08, Math.min(0.32, 0.18 + jitter * 0.6)),
+          Math.max(0.06, Math.min(0.24, 0.13 + jitter * 0.5)),
+        ];
+    }
+  }
+
+  /**
+   * Launches directional, material-colored, non-uniform 3D rigid-body destruction chunks
+   * (masonry slabs, bricks, splintered timber planks, sandbag clods, jagged steel shrapnel)
+   * with realistic parabolic arcs, tumbling spin, multi-bounce ground physics, and impact dust puffs!
+   */
+  public spawnDirectionalDebrisBurst(
+    pos: Vector3,
+    dir: Vector3 | null,
+    count: number,
+    kind: DebrisMaterialKind,
+    speed: number,
+    sizeScale = 1.0,
+    spawnSpread = 0.65
+  ): void {
     for (let i = 0; i < count; i++) {
       const slot = this.debrisPool[this.debrisCursor % this.debrisPool.length];
       this.debrisCursor++;
 
-      slot.pos.set(pos.x, pos.y + 0.25 + Math.random() * 0.45, pos.z);
-      slot.scale = scaleFactor * (0.60 + Math.random() * 0.45);
-      slot.rot.set(Math.random() * 6, Math.random() * 6, Math.random() * 6);
+      slot.pos.set(
+        pos.x + (Math.random() - 0.5) * spawnSpread,
+        pos.y + 0.18 + Math.random() * 0.55,
+        pos.z + (Math.random() - 0.5) * spawnSpread
+      );
+
+      // Material-authentic compact 3D masonry/brick/plank/shrapnel proportions (ZERO oversized sky kites!)
+      const base = Math.min(1.25, sizeScale) * (0.52 + Math.random() * 0.56);
+      if (kind === 'wood') {
+        slot.sx = base * (1.75 + Math.random() * 0.95);
+        slot.sy = base * (0.28 + Math.random() * 0.16);
+        slot.sz = base * (0.45 + Math.random() * 0.28);
+      } else if (kind === 'concrete' || kind === 'brick') {
+        slot.sx = base * (0.88 + Math.random() * 0.58);
+        slot.sy = base * (0.58 + Math.random() * 0.42);
+        slot.sz = base * (0.75 + Math.random() * 0.52);
+      } else if (kind === 'metal') {
+        slot.sx = base * (1.15 + Math.random() * 0.55);
+        slot.sy = base * (0.24 + Math.random() * 0.16);
+        slot.sz = base * (0.82 + Math.random() * 0.45);
+      } else {
+        slot.sx = base * (0.78 + Math.random() * 0.48);
+        slot.sy = base * (0.62 + Math.random() * 0.38);
+        slot.sz = base * (0.75 + Math.random() * 0.46);
+      }
+
+      const [r, g, b] = this.getMaterialRGB(kind);
+      slot.r = r;
+      slot.g = g;
+      slot.b = b;
+
+      slot.rot.set(Math.random() * 6.28, Math.random() * 6.28, Math.random() * 6.28);
 
       const angle = Math.random() * Math.PI * 2;
-      const horiz = speed * (0.30 + Math.random() * 0.65);
-      // Low parabolic arc with strong gravity so shards never float unnaturally high around trees!
-      slot.vel.set(Math.cos(angle) * horiz, Math.min(9.5, speed * (0.32 + Math.random() * 0.42)), Math.sin(angle) * horiz);
-      slot.rotVel.set((Math.random() - 0.5) * 11, (Math.random() - 0.5) * 11, (Math.random() - 0.5) * 11);
+      const horiz = speed * (0.28 + Math.random() * 0.65);
+      let vx = Math.cos(angle) * horiz;
+      let vz = Math.sin(angle) * horiz;
+      let vy = Math.min(7.2, speed * (0.26 + Math.random() * 0.36));
+
+      if (dir) {
+        const push = speed * (0.42 + Math.random() * 0.48);
+        vx = vx * 0.55 + dir.x * push;
+        vz = vz * 0.55 + dir.z * push;
+        vy = Math.max(1.8, Math.min(7.6, vy + Math.max(0, dir.y) * push * 0.35));
+      }
+
+      slot.vel.set(vx, vy, vz);
+      slot.rotVel.set((Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14, (Math.random() - 0.5) * 14);
+      slot.bounces = 0;
       slot.age = 0;
-      slot.maxAge = 1.4 + Math.random() * 0.7;
+      slot.maxAge = 2.4 + Math.random() * 1.8;
       slot.active = true;
     }
+  }
+
+  /** Backward-compatible debris burst helper */
+  public spawnDebrisBurst(
+    pos: Vector3,
+    count: number,
+    size: number,
+    speed: number,
+    kind: DebrisMaterialKind = 'concrete'
+  ): void {
+    const scaleFactor = Math.min(1.6, Math.max(0.55, size / 0.20));
+    this.spawnDirectionalDebrisBurst(pos, null, count, kind, speed, scaleFactor);
+  }
+
+  /**
+   * Lays down grounded, irregular persistent rubble mounds at the footprint of destroyed walls, barriers, crates, or Comm Tower!
+   * Uses the single thin-instanced `rubbleMaster` (0–1 draw call across the entire map!).
+   */
+  public spawnRubblePile(
+    pos: Vector3,
+    radius: number,
+    kind: DebrisMaterialKind,
+    getTerrainHeight: (x: number, z: number) => number,
+    chunks = 3
+  ): void {
+    const clampedChunks = Math.max(1, Math.min(5, chunks));
+    for (let i = 0; i < clampedChunks; i++) {
+      const slot = this.rubblePool[this.rubbleCursor % this.rubblePool.length];
+      this.rubbleCursor++;
+
+      const ang = (i / clampedChunks) * Math.PI * 2 + Math.random() * 0.8;
+      const dist = i === 0 ? radius * 0.12 : radius * (0.25 + Math.random() * 0.45);
+      const rx = pos.x + Math.cos(ang) * dist;
+      const rz = pos.z + Math.sin(ang) * dist;
+      const ry = getTerrainHeight(rx, rz);
+
+      const scale = Math.max(0.55, Math.min(2.4, radius * (0.42 + Math.random() * 0.28)));
+      slot.pos.set(rx, ry + 0.04 * scale, rz);
+      slot.rotY = Math.random() * Math.PI * 2;
+      slot.rotX = (Math.random() - 0.5) * 0.24;
+      slot.rotZ = (Math.random() - 0.5) * 0.24;
+      slot.sx = scale * (0.95 + Math.random() * 0.45);
+      slot.sy = scale * (0.55 + Math.random() * 0.35);
+      slot.sz = scale * (0.85 + Math.random() * 0.45);
+
+      const [r, g, b] = this.getMaterialRGB(kind);
+      // Slightly darken grounded collapsed rubble for scorched/dusty realism
+      slot.r = r * 0.78;
+      slot.g = g * 0.78;
+      slot.b = b * 0.78;
+      slot.active = true;
+    }
+    this.rubbleDirty = true;
   }
 
   public update(dt: number, getTerrainHeight: (x: number, z: number) => number): void {
@@ -756,26 +1075,53 @@ export class VFXSystem {
         d.active = false;
         continue;
       }
-      d.vel.y -= 28 * dt;
+
+      d.vel.y -= 25.5 * dt;
       d.pos.x += d.vel.x * dt;
       d.pos.y += d.vel.y * dt;
       d.pos.z += d.vel.z * dt;
       d.rot.x += d.rotVel.x * dt;
       d.rot.y += d.rotVel.y * dt;
       d.rot.z += d.rotVel.z * dt;
-      const floor = getTerrainHeight(d.pos.x, d.pos.z) + 0.08;
+
+      const halfH = Math.max(0.05, d.sy * 0.085);
+      const floor = getTerrainHeight(d.pos.x, d.pos.z) + halfH;
       if (d.pos.y < floor) {
         d.pos.y = floor;
-        d.vel.y *= -0.22;
-        d.vel.x *= 0.48;
-        d.vel.z *= 0.48;
-        d.rotVel.scaleInPlace(0.45);
+        if (d.vel.y < -4.8 && d.bounces === 0) {
+          // Ground dust puff when a heavy destroyed slab slams into the earth!
+          (this.impactDirtPS.emitter as Vector3).set(d.pos.x, floor + 0.05, d.pos.z);
+          this.emitCapped(this.impactDirtPS, 2);
+        }
+        d.bounces++;
+        if (Math.abs(d.vel.y) > 1.35) {
+          d.vel.y = -d.vel.y * 0.34;
+          d.vel.x *= 0.62;
+          d.vel.z *= 0.62;
+          d.rotVel.x = d.rotVel.x * 0.55 + (Math.random() - 0.5) * 4.5;
+          d.rotVel.y = d.rotVel.y * 0.55 + (Math.random() - 0.5) * 4.5;
+          d.rotVel.z = d.rotVel.z * 0.55 + (Math.random() - 0.5) * 4.5;
+        } else {
+          d.vel.y = 0;
+          d.vel.x *= Math.pow(0.06, dt);
+          d.vel.z *= Math.pow(0.06, dt);
+          d.rotVel.scaleInPlace(Math.pow(0.04, dt));
+        }
       }
 
-      this.tmpScale.set(d.scale, d.scale, d.scale);
+      // Smooth fade-out shrink over final 0.45s so settled debris disappears cleanly instead of popping!
+      const rem = d.maxAge - d.age;
+      const fade = rem < 0.45 ? Math.max(0.02, rem / 0.45) : 1.0;
+
+      this.tmpScale.set(d.sx * fade, d.sy * fade, d.sz * fade);
       Quaternion.FromEulerAnglesToRef(d.rot.x, d.rot.y, d.rot.z, this.tmpQuat);
       Matrix.ComposeToRef(this.tmpScale, this.tmpQuat, d.pos, this.tmpMat);
       this.tmpMat.copyToArray(this.debrisMatrices, activeCount * 16);
+      const ci = activeCount * 4;
+      this.debrisColors[ci] = d.r;
+      this.debrisColors[ci + 1] = d.g;
+      this.debrisColors[ci + 2] = d.b;
+      this.debrisColors[ci + 3] = 1.0;
       activeCount++;
     }
 
@@ -783,11 +1129,42 @@ export class VFXSystem {
       if (!this.debrisMaster.isEnabled()) this.debrisMaster.setEnabled(true);
       this.debrisMaster.thinInstanceCount = activeCount;
       this.debrisMaster.thinInstanceBufferUpdated('matrix');
+      this.debrisMaster.thinInstanceBufferUpdated('color');
       this.debrisLastCount = activeCount;
     } else if (this.debrisLastCount !== 0) {
       this.debrisMaster.thinInstanceCount = 0;
       this.debrisMaster.setEnabled(false);
       this.debrisLastCount = 0;
+    }
+
+    // Upload persistent grounded rubble mounds ONLY on frames when a new structure collapses (0 per-frame overhead!)
+    if (this.rubbleDirty) {
+      this.rubbleDirty = false;
+      let rCount = 0;
+      for (let i = 0; i < this.rubblePool.length; i++) {
+        const rb = this.rubblePool[i];
+        if (!rb.active) continue;
+        this.tmpScale.set(rb.sx, rb.sy, rb.sz);
+        Quaternion.RotationYawPitchRollToRef(rb.rotY, rb.rotX, rb.rotZ, this.tmpQuat);
+        Matrix.ComposeToRef(this.tmpScale, this.tmpQuat, rb.pos, this.tmpMat);
+        this.tmpMat.copyToArray(this.rubbleMatrices, rCount * 16);
+        const ci = rCount * 4;
+        this.rubbleColors[ci] = rb.r;
+        this.rubbleColors[ci + 1] = rb.g;
+        this.rubbleColors[ci + 2] = rb.b;
+        this.rubbleColors[ci + 3] = 1.0;
+        rCount++;
+      }
+      this.rubbleLastCount = rCount;
+      if (rCount > 0) {
+        if (!this.rubbleMaster.isEnabled()) this.rubbleMaster.setEnabled(true);
+        this.rubbleMaster.thinInstanceCount = rCount;
+        this.rubbleMaster.thinInstanceBufferUpdated('matrix');
+        this.rubbleMaster.thinInstanceBufferUpdated('color');
+      } else {
+        this.rubbleMaster.thinInstanceCount = 0;
+        this.rubbleMaster.setEnabled(false);
+      }
     }
   }
 }

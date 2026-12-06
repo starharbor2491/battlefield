@@ -2870,6 +2870,12 @@ html, body {
   padding: 4px 6px;
 }
 
+.sb-table-head span:nth-child(n+3),
+.sb-row span:nth-child(n+3) {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
 .sb-table-head {
   color: var(--text-muted);
   font-size: 10px;

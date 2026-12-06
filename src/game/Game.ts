@@ -49,7 +49,7 @@ export class BattlefieldGame {
 
   public settings: GameSettings = {
     quality: 'high',
-    sensitivity: 1.0,
+    sensitivity: 1.2,
     fov: 78,
     volume: 0.75,
     invertY: false,
@@ -90,6 +90,12 @@ export class BattlefieldGame {
     this.engine.enableOfflineSupport = false;
 
     this.scene = new Scene(this.engine);
+    // CRITICAL: Detach Babylon's built-in InputManager from renderCanvas so it NEVER calls evt.preventDefault()
+    // on pointerdown (which suppresses compatibility mousedown events on Safari/macOS Chrome trackpads!)
+    this.scene.preventDefaultOnPointerDown = false;
+    this.scene.preventDefaultOnPointerUp = false;
+    this.scene.detachControl();
+
     this.instrumentation = new SceneInstrumentation(this.scene);
     this.instrumentation.captureFrameTime = false;
     this.instrumentation.captureRenderTime = false;
@@ -466,6 +472,7 @@ export class BattlefieldGame {
     this.phase = phase;
     this.hud.setPhase(phase);
     if (phase !== 'PLAYING') {
+      this.scoreboardOpen = false;
       this.syncThermalPostFX(false);
       this.player?.clearInputs();
       this.player?.releasePointerLock();
@@ -561,6 +568,7 @@ export class BattlefieldGame {
     this.syncThermalPostFX(false);
     this.ballistics.reset();
     this.vfx.clearActiveDebris();
+    this.vfx.clearRubble();
     this.conquest.reset();
     this.destruction.reset();
     this.terrain.resetCraters();
@@ -992,6 +1000,62 @@ export class BattlefieldGame {
       },
       clearDebris: () => {
         this.vfx.clearActiveDebris();
+      },
+      getDestructionAudit: () => {
+        const samples: { L: number; wx: number; wy: number; wz: number; groundY: number; clearance: number }[] = [];
+        if (this.destruction.towerPivot && this.destruction.towerMastRoot) {
+          this.destruction.towerPivot.computeWorldMatrix(true);
+          this.destruction.towerMastRoot.computeWorldMatrix(true);
+          const wm = this.destruction.towerMastRoot.getWorldMatrix();
+          for (const L of [2, 12, 24, 35, 44]) {
+            const pt = Vector3.TransformCoordinates(new Vector3(0, L, 0), wm);
+            const gy = this.terrain.getGroundHeightOnly(pt.x, pt.z);
+            samples.push({
+              L,
+              wx: Number(pt.x.toFixed(1)),
+              wy: Number(pt.y.toFixed(2)),
+              wz: Number(pt.z.toFixed(1)),
+              groundY: Number(gy.toFixed(2)),
+              clearance: Number((pt.y - gy).toFixed(2)),
+            });
+          }
+        }
+        return {
+          towerState: this.destruction.towerState,
+          towerLegsRemaining: this.destruction.towerLegsRemaining,
+          towerSamples: samples,
+          totalDestructibles: this.destruction.items.length,
+          destroyedItems: this.destruction.getDestroyedItemCount(),
+          totalTrees: this.destruction.trees.length,
+          felledTrees: this.destruction.getFelledTreeCount(),
+          activeDebris: this.vfx.getActiveDebrisCount(),
+          activeRubble: this.vfx.getActiveRubbleCount(),
+          sensitivity: this.settings.sensitivity,
+          preventDefaultOnPointerDown: this.scene.preventDefaultOnPointerDown,
+          sampleWalls: this.destruction.items
+            .filter((it) => it.kind === 'wall' || it.kind === 'crate' || it.kind === 'barrel')
+            .slice(0, 12)
+            .map((it) => ({
+              id: it.id,
+              kind: it.kind,
+              hp: Math.round(it.hp),
+              maxHp: it.maxHp,
+              destroyed: it.destroyed,
+              pos: [Number(it.position.x.toFixed(1)), Number(it.position.y.toFixed(1)), Number(it.position.z.toFixed(1))],
+            })),
+          sampleTrees: this.destruction.trees.slice(0, 6).map((t) => ({
+            state: t.state,
+            pos: [Number(t.pos.x.toFixed(1)), Number(t.pos.y.toFixed(1)), Number(t.pos.z.toFixed(1))],
+          })),
+        };
+      },
+      resetMatch: () => this.resetMatch(),
+      setCamera: (x: number, y: number, z: number, tx: number, ty: number, tz: number) => {
+        this.camera.position.set(x, y, z);
+        this.camera.setTarget(new Vector3(tx, ty, tz));
+      },
+      spawnImpactDemo: (x: number, y: number, z: number, kind: 'dirt' | 'metal' | 'blood' | 'concrete' = 'metal') => {
+        this.vfx.spawnImpact(new Vector3(x, y, z), Vector3.Up(), kind);
       },
       setRenderLoopActive: (active: boolean) => {
         if (active) {

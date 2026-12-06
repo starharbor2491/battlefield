@@ -639,4 +639,71 @@ export class AssetManager {
     inst.root.dispose();
     return createdMasters;
   }
+
+  /**
+   * Same zero-draw-call thin-instanced scatter as `scatterThinInstances`, but returns dynamic per-mesh matrix buffers
+   * and original matrices so DestructionSystem can physically shatter individual barriers/crates and restore them on reset!
+   */
+  public scatterDestructibleThinInstances(
+    key: string,
+    transforms: { pos: Vector3; rotY: number; scale: number; pitch?: number; roll?: number }[],
+    targetHeight: number,
+    shadowCasters?: Mesh[]
+  ): { meshes: Mesh[]; buffers: Float32Array[]; origBuffers: Float32Array[] } {
+    const container = this.containers.get(key);
+    if (!container || transforms.length === 0) return { meshes: [], buffers: [], origBuffers: [] };
+
+    const inst = this.instantiate(key, `thin_dest_${key}`, true);
+    if (!inst) return { meshes: [], buffers: [], origBuffers: [] };
+
+    this.normalizeTransform(inst.root, { targetHeight, groundAtZero: true });
+    this.forceUpdateHierarchy(inst.root);
+
+    const meshes: Mesh[] = [];
+    const buffers: Float32Array[] = [];
+    const origBuffers: Float32Array[] = [];
+    const childMeshes = inst.root.getChildMeshes(false).filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
+
+    for (const mesh of childMeshes) {
+      mesh.computeWorldMatrix(true);
+      const localToRoot = mesh.getWorldMatrix().clone();
+      mesh.parent = null;
+      mesh.position.set(0, 0, 0);
+      mesh.rotationQuaternion = null;
+      mesh.rotation.set(0, 0, 0);
+      mesh.scaling.set(1, 1, 1);
+
+      const matBuffer = new Float32Array(transforms.length * 16);
+      const worldMat = new Matrix();
+      const combined = new Matrix();
+
+      for (let i = 0; i < transforms.length; i++) {
+        const t = transforms[i];
+        Matrix.ComposeToRef(
+          new Vector3(t.scale, t.scale, t.scale),
+          Quaternion.RotationYawPitchRoll(t.rotY, t.pitch ?? 0, t.roll ?? 0),
+          t.pos,
+          worldMat
+        );
+        localToRoot.multiplyToRef(worldMat, combined);
+        combined.copyToArray(matBuffer, i * 16);
+      }
+
+      if (mesh.material) {
+        mesh.material.backFaceCulling = false;
+      }
+      mesh.thinInstanceSetBuffer('matrix', matBuffer, 16, false);
+      mesh.thinInstanceRefreshBoundingInfo(true);
+      mesh.receiveShadows = true;
+      mesh.isPickable = false;
+      mesh.alwaysSelectAsActiveMesh = true;
+      if (shadowCasters) shadowCasters.push(mesh);
+      meshes.push(mesh);
+      buffers.push(matBuffer);
+      origBuffers.push(new Float32Array(matBuffer));
+    }
+
+    inst.root.dispose();
+    return { meshes, buffers, origBuffers };
+  }
 }

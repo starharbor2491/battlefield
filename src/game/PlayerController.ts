@@ -295,26 +295,43 @@ export class PlayerController {
       this.keys.delete(e.code);
     });
 
-    // Bind mousedown strictly to the rendering canvas so clicking HUD overlays NEVER fires weapons!
-    this.canvas.addEventListener('mousedown', (e) => {
+    const isInteractiveUi = (target: EventTarget | null): boolean => {
+      if (this.pointerLocked) return false;
+      if (!(target instanceof Element)) return false;
+      return Boolean(
+        target.closest(
+          'button, input, select, textarea, a, label, #main-menu, #deploy-screen, #pause-menu, #gameover-screen, #scoreboard, #loading-screen'
+        )
+      );
+    };
+
+    let lastFireDownTs = -1;
+    let lastFireDownBtn = -1;
+
+    const handleFireDown = (e: MouseEvent | PointerEvent) => {
       if (!this.alive || !this.canAcceptInput()) return;
+      if (isInteractiveUi(e.target)) return;
+
+      const btn = e.button;
+      const now = e.timeStamp || performance.now();
+      const isDuplicatePairedEvent = now - lastFireDownTs < 35 && btn === lastFireDownBtn;
+      lastFireDownTs = now;
+      lastFireDownBtn = btn;
+
       this.audio.unlock();
       this.lastMouseX = e.clientX;
       this.lastMouseY = e.clientY;
       this.hasLastMouse = true;
 
-      if (!this.pointerLocked) {
-        this.requestPointerLock();
-      }
-
-      // Immediately honor LMB/RMB even before pointer lock finishes (and latch tap-clicks so single-frame taps never drop!)
-      if (e.button === 0) {
+      // Latch trigger state BEFORE requesting pointer lock so first click fires instantaneously in BOTH infantry & vehicles!
+      if (btn === 0) {
         this.mouseLeft = true;
         this.mouseLeftQueued = true;
-      } else if (e.button === 2) {
+      } else if (btn === 2) {
         this.mouseRight = true;
         this.mouseRightQueued = true;
         if (
+          !isDuplicatePairedEvent &&
           !this.currentVehicle &&
           this.stats.classId === 'support' &&
           this.ballistics.c4Packs.length > 0 &&
@@ -323,33 +340,63 @@ export class PlayerController {
           this.detonateC4();
         }
       }
-    });
 
-    window.addEventListener('mouseup', (e) => {
-      if (e.button === 0) {
+      if (!this.pointerLocked && !isDuplicatePairedEvent) {
+        this.requestPointerLock();
+      }
+    };
+
+    const handleFireUp = (e: MouseEvent | PointerEvent) => {
+      if (e.button === 0 && (e.buttons & 1) === 0) {
         this.mouseLeft = false;
         this.semiAutoLock = false;
-      } else if (e.button === 2) {
+      } else if (e.button === 2 && (e.buttons & 2) === 0) {
         this.mouseRight = false;
       }
-    });
+    };
+
+    // Capture-phase window listeners for BOTH pointerdown and mousedown guarantee clicks ALWAYS fire
+    // across macOS Trackpad, Magic Mouse, Safari, Chrome, Arc, and Firefox (in guns & every vehicle)!
+    window.addEventListener('pointerdown', handleFireDown, true);
+    window.addEventListener('mousedown', handleFireDown, true);
+    window.addEventListener('pointerup', handleFireUp, true);
+    window.addEventListener('mouseup', handleFireUp, true);
+    window.addEventListener(
+      'pointercancel',
+      () => {
+        this.mouseLeft = false;
+        this.mouseRight = false;
+        this.semiAutoLock = false;
+      },
+      true
+    );
 
     window.addEventListener('contextmenu', (e) => e.preventDefault());
 
     window.addEventListener('mousemove', (e) => {
       if (!this.alive || !this.canAcceptInput()) return;
 
+      // Self-heal held fire triggers if OS/browser dropped a down event across focus/pointer-lock transition
+      if ((e.buttons & 1) !== 0 && !this.mouseLeft && !isInteractiveUi(e.target)) {
+        this.mouseLeft = true;
+        this.mouseLeftQueued = true;
+      }
+      if ((e.buttons & 2) !== 0 && !this.mouseRight && !isInteractiveUi(e.target)) {
+        this.mouseRight = true;
+        this.mouseRightQueued = true;
+      }
+
       let rawDx = 0;
       let rawDy = 0;
       if (this.pointerLocked) {
-        // Filter Chromium macOS pointer-lock spike artifacts
-        if (Math.abs(e.movementX) > 260 || Math.abs(e.movementY) > 260) return;
-        rawDx = e.movementX;
-        rawDy = e.movementY;
+        // Ignore only impossible macOS cursor-wrap glitches (> 700px); clamp legitimate rapid trackpad flicks cleanly!
+        if (Math.abs(e.movementX) > 700 || Math.abs(e.movementY) > 700) return;
+        rawDx = Math.max(-280, Math.min(280, e.movementX));
+        rawDy = Math.max(-280, Math.min(280, e.movementY));
         // Seamless fallback for synthetic/remote-desktop/trackpad pointer-lock moves that emit movementX=0 with real clientX deltas
         if (rawDx === 0 && rawDy === 0 && this.hasLastMouse && (e.clientX !== this.lastMouseX || e.clientY !== this.lastMouseY)) {
-          rawDx = Math.max(-260, Math.min(260, e.clientX - this.lastMouseX));
-          rawDy = Math.max(-260, Math.min(260, e.clientY - this.lastMouseY));
+          rawDx = Math.max(-280, Math.min(280, e.clientX - this.lastMouseX));
+          rawDy = Math.max(-280, Math.min(280, e.clientY - this.lastMouseY));
         }
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
@@ -362,8 +409,8 @@ export class PlayerController {
           this.hasLastMouse = true;
           return;
         }
-        rawDx = Math.max(-260, Math.min(260, e.clientX - this.lastMouseX));
-        rawDy = Math.max(-260, Math.min(260, e.clientY - this.lastMouseY));
+        rawDx = Math.max(-280, Math.min(280, e.clientX - this.lastMouseX));
+        rawDy = Math.max(-280, Math.min(280, e.clientY - this.lastMouseY));
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
       } else {
@@ -375,10 +422,11 @@ export class PlayerController {
 
       if (rawDx === 0 && rawDy === 0) return;
 
+      // Crisp responsive FPS & vehicle sensitivity calibrated for macOS Trackpads AND gaming mice!
       const sens =
-        0.0021 *
+        0.0052 *
         this.settings.sensitivity *
-        (this.isAds && this.getActiveWeapon().isScoped ? 0.35 : this.isAds ? 0.68 : 1.0);
+        (this.isAds && this.getActiveWeapon().isScoped ? 0.34 : this.isAds ? 0.65 : 1.0);
       const dx = rawDx * sens;
       const dy = rawDy * sens * (this.settings.invertY ? -1 : 1);
 
@@ -409,8 +457,9 @@ export class PlayerController {
         this.releasePointerLock();
         return;
       }
+      const wasLocked = this.pointerLocked;
       this.pointerLocked = locked;
-      if (!locked) {
+      if (!locked && wasLocked) {
         this.mouseLeft = false;
         this.mouseRight = false;
         this.mouseLeftQueued = false;
@@ -432,37 +481,21 @@ export class PlayerController {
     if (!this.alive || !this.canAcceptInput()) return;
     try {
       const canvasAny = this.canvas as HTMLCanvasElement & {
-        requestPointerLock?: (opts?: { unadjustedMovement?: boolean }) => Promise<void> | void;
+        requestPointerLock?: () => Promise<void> | void;
         webkitRequestPointerLock?: () => void;
       };
+      // IMPORTANT: Never pass `{ unadjustedMovement: true }` — on macOS Chrome/Arc it disables trackpad acceleration
+      // and drops look sensitivity by 4x–6x! Standard requestPointerLock preserves crisp native macOS movement.
       if (canvasAny.requestPointerLock) {
-        try {
-          const maybePromise = canvasAny.requestPointerLock({ unadjustedMovement: true });
-          if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
-            (maybePromise as Promise<void>)
-              .then(() => {
-                if (!this.alive || !this.canAcceptInput()) this.releasePointerLock();
-              })
-              .catch(() => {
-                if (!this.alive || !this.canAcceptInput()) return;
-                try {
-                  const fallback = canvasAny.requestPointerLock?.();
-                  if (fallback && typeof (fallback as Promise<void>).then === 'function') {
-                    (fallback as Promise<void>)
-                      .then(() => {
-                        if (!this.alive || !this.canAcceptInput()) this.releasePointerLock();
-                      })
-                      .catch(() => {
-                        // Headless or browser-blocked pointer lock safely ignored
-                      });
-                  }
-                } catch {
-                  // Headless or browser-blocked pointer lock safely ignored
-                }
-              });
-          }
-        } catch {
-          canvasAny.requestPointerLock();
+        const maybePromise = canvasAny.requestPointerLock();
+        if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
+          (maybePromise as Promise<void>)
+            .then(() => {
+              if (!this.alive || !this.canAcceptInput()) this.releasePointerLock();
+            })
+            .catch(() => {
+              // Headless or browser-blocked pointer lock safely ignored
+            });
         }
       } else {
         canvasAny.webkitRequestPointerLock?.();
