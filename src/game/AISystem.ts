@@ -717,7 +717,7 @@ export class AISystem {
     isOverview = false
   ): void {
     const cullOrigin = camPos ?? playerPos;
-    const botCullDist = isOverview ? 85 : isZoomed ? 235 : 112;
+    const botCullDist = isOverview ? 72 : isZoomed ? 235 : 98;
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {

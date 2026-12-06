@@ -1190,30 +1190,55 @@ export class VehicleSystem {
         allVehMeshes.push(mergedFins);
       }
 
-      // Dual-layered glowing afterburner plume anchored DEAD-CENTER inside the exact measured circular exhaust nozzle lip!
-      // (Verified from normalized jet_f15.glb exhaust ring shifted -0.78m: x=-0.018, y=2.48, z=-7.52, diameter=1.08m!)
+      // Tag minor non-structural cockpit/store submeshes for distance detail LOD when unmanned
+      for (const jm of allVehMeshes) {
+        const mn = (jm.material?.name ?? jm.name).toLowerCase();
+        if (mn.includes('cock.0') || mn.includes('extra1.0')) {
+          detailMeshes.push(jm);
+        }
+      }
+
+      // Dual-layered glowing afterburner plume(s):
+      // US F-16C uses authentic single centered F110 exhaust (x=-0.018); RU Su-35S uses twin AL-41F1S exhausts (x=±0.56)!
       const abPivot = new TransformNode(`${id}_afterburner_pivot`, this.scene);
-      abPivot.position.set(-0.018, 2.48, -7.52);
+      abPivot.position.set(homeTeam === 'RU' ? 0 : -0.018, 2.48, -7.52);
       abPivot.parent = root;
 
-      const outerPlume = MeshBuilder.CreateCylinder(
-        `${id}_ab_outer`,
-        { diameterTop: 0.78, diameterBottom: 0.02, height: 2.15, tessellation: 14 },
-        this.scene
-      );
-      outerPlume.rotation.x = Math.PI * 0.5;
-      outerPlume.position.set(0, 0, -1.07); // Base sits flush at nozzle lip (z=0 in pivot), tip extends strictly backward (-Z)!
+      const abOffsetsX = homeTeam === 'RU' ? [-0.56, 0.56] : [0];
+      const outerParts: Mesh[] = [];
+      const coreParts: Mesh[] = [];
+      for (let ai = 0; ai < abOffsetsX.length; ai++) {
+        const ox = abOffsetsX[ai];
+        const oDia = homeTeam === 'RU' ? 0.62 : 0.78;
+        const cDia = homeTeam === 'RU' ? 0.34 : 0.44;
+        const op = MeshBuilder.CreateCylinder(
+          `${id}_ab_outer_${ai}`,
+          { diameterTop: oDia, diameterBottom: 0.02, height: 2.15, tessellation: 14 },
+          this.scene
+        );
+        op.rotation.x = Math.PI * 0.5;
+        op.position.set(ox, 0, -1.07);
+        outerParts.push(op);
+
+        const ic = MeshBuilder.CreateCylinder(
+          `${id}_ab_core_${ai}`,
+          { diameterTop: cDia, diameterBottom: 0.02, height: 1.35, tessellation: 12 },
+          this.scene
+        );
+        ic.rotation.x = Math.PI * 0.5;
+        ic.position.set(ox, 0, -0.67);
+        coreParts.push(ic);
+      }
+      const outerPlume =
+        outerParts.length === 1 ? outerParts[0] : Mesh.MergeMeshes(outerParts, true, true, undefined, false, false)!;
+      outerPlume.name = `${id}_ab_outer`;
       outerPlume.material = this.afterburnerMat;
       outerPlume.isPickable = false;
       outerPlume.parent = abPivot;
 
-      const innerCore = MeshBuilder.CreateCylinder(
-        `${id}_ab_core`,
-        { diameterTop: 0.44, diameterBottom: 0.02, height: 1.35, tessellation: 12 },
-        this.scene
-      );
-      innerCore.rotation.x = Math.PI * 0.5;
-      innerCore.position.set(0, 0, -0.67);
+      const innerCore =
+        coreParts.length === 1 ? coreParts[0] : Mesh.MergeMeshes(coreParts, true, true, undefined, false, false)!;
+      innerCore.name = `${id}_ab_core`;
       innerCore.material = this.afterburnerCoreMat;
       innerCore.isPickable = false;
       innerCore.parent = abPivot;
@@ -2523,8 +2548,42 @@ export class VehicleSystem {
     const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, borderStart, borderLimit);
     v.borderSlowFactor = Math.min(zx.factor, zz.factor);
 
-    const nextX = zx.next;
-    const nextZ = zz.next;
+    // Deep-water submersion failsafe: if a ground vehicle ever drops into deep ocean (>2.5m), flood engine & destroy cleanly!
+    if (depth > 2.55) {
+      v.velocity.scaleInPlace(Math.pow(0.06, dt));
+      v.lastAttackerId = v.driverId === 'player' ? 'player' : null;
+      v.lastWeaponName = 'DEEP WATER SUBMERSION';
+      v.hp -= 210 * dt;
+      if (v.hp <= 0) {
+        this.destroyVehicle(v);
+        return;
+      }
+    }
+
+    let nextX = zx.next;
+    let nextZ = zz.next;
+
+    // Ground vehicles wade coastal shallows up to 1.85m, then smoothly deflect along the shoreline (NEVER cruise on the -21m seabed!)
+    const canGroundOccupy = (cx: number, cz: number): boolean => {
+      const w = this.terrain.getWalkableHeightAt(cx, v.position.y, cz);
+      if (w.onBridge) return true;
+      return this.terrain.waterLevel - w.y <= 1.85;
+    };
+    if (!canGroundOccupy(nextX, nextZ)) {
+      if (canGroundOccupy(nextX, prevZ)) {
+        nextZ = prevZ;
+        v.velocity.z *= 0.15;
+      } else if (canGroundOccupy(prevX, nextZ)) {
+        nextX = prevX;
+        v.velocity.x *= 0.15;
+      } else {
+        nextX = prevX;
+        nextZ = prevZ;
+        v.velocity.x *= -0.18;
+        v.velocity.z *= -0.18;
+      }
+    }
+
     const candY = this.terrain.getWalkableHeightAt(nextX, v.position.y, nextZ).y;
 
     // Exact 2D OBB-vs-OBB SAT + OBB-vs-Cylinder collisions matching exact hull width & length!
@@ -2624,7 +2683,7 @@ export class VehicleSystem {
       );
       o.position.x = Math.max(-borderLimit, Math.min(borderLimit, oCol.x));
       o.position.z = Math.max(-borderLimit, Math.min(borderLimit, oCol.z));
-      if (o.type !== 'helicopter' && o.type !== 'jet') {
+      if (o.type !== 'helicopter' && o.type !== 'jet' && !isNavalVehicle(o.type)) {
         o.position.y = this.terrain.getWalkableHeightAt(o.position.x, o.position.y, o.position.z).y;
       }
 
@@ -3194,7 +3253,7 @@ export class VehicleSystem {
     v.verticalSpeed = v.velocity.y;
   }
 
-  public update(dt: number, _soldiers: HitTargetSoldier[], camPos?: Vector3): void {
+  public update(dt: number, _soldiers: HitTargetSoldier[], camPos?: Vector3, isZoomed = false): void {
     this.waveClock += dt;
     for (const v of this.vehicles) {
       if (!v.alive) {
@@ -3375,17 +3434,26 @@ export class VehicleSystem {
           v.roll += (targetRoll - v.roll) * Math.min(1, dt * 4);
         } else {
           const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
-          const floorY = v.type === 'helicopter' || v.type === 'jet' ? Math.max(this.terrain.waterLevel + 0.4, walkY) : walkY;
+          const isAir = v.type === 'helicopter' || v.type === 'jet';
+          const overOpenWater = walkY < this.terrain.waterLevel - 0.5;
+          const floorY = isAir && overOpenWater ? this.terrain.waterLevel - 0.15 : walkY;
           if (v.position.y > floorY + 0.1) {
             v.velocity.y -= 14 * dt;
             v.position.y = Math.max(floorY, v.position.y + v.velocity.y * dt);
           } else {
+            if (isAir && overOpenWater) {
+              // Abandoned aircraft ditching into deep ocean crashes & queues clean base respawn (never hovers on water!)
+              v.position.y = this.terrain.waterLevel - 0.25;
+              v.lastWeaponName = 'OCEAN IMPACT';
+              this.destroyVehicle(v);
+              continue;
+            }
             v.position.y = floorY;
             v.velocity.y = 0;
             v.velocity.scaleInPlace(Math.pow(0.05, dt));
             v.hasLiftedOff = false;
           }
-          if (v.type === 'helicopter' || v.type === 'jet') {
+          if (isAir) {
             const levelDecay = Math.pow(0.04, dt);
             v.pitch *= levelDecay;
             v.roll *= levelDecay;
@@ -3397,21 +3465,23 @@ export class VehicleSystem {
         v.verticalSpeed = v.velocity.y;
       }
 
-      // Hide player's own vehicle shell in 1P Optic/Cockpit + distance LOD for far ground vehicles
+      // Hide player's own vehicle shell in 1P Optic/Cockpit + zoom-aware distance culling for far vehicles!
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
+      const airCull = v.hasLiftedOff ? 680 : isZoomed ? 620 : 380;
+      const navalCull = isZoomed ? 620 : 440;
+      const groundCull = isZoomed ? 360 : 210;
       const showRoot =
         !hideFor1P &&
         (v.driverId === 'player' ||
-          v.type === 'helicopter' ||
-          v.type === 'jet' ||
-          (isNavalVehicle(v.type) && distSq < 540 * 540) ||
-          distSq < 260 * 260);
+          ((v.type === 'helicopter' || v.type === 'jet') && distSq < airCull * airCull) ||
+          (isNavalVehicle(v.type) && distSq < navalCull * navalCull) ||
+          distSq < groundCull * groundCull);
       if (v.root.isEnabled() !== showRoot) {
         v.root.setEnabled(showRoot);
       }
-      const showDetails = showRoot && (isPlayer3P || distSq < 28 * 28);
+      const showDetails = showRoot && (isPlayer3P || distSq < 14 * 14);
       for (const dm of v.detailMeshes) {
         if (dm.isEnabled() !== showDetails) dm.setEnabled(showDetails);
       }

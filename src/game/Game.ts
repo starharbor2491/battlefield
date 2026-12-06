@@ -1,4 +1,5 @@
 import {
+  AbstractMesh,
   Color3,
   Color4,
   ColorCurves,
@@ -74,6 +75,8 @@ export class BattlefieldGame {
   private sunLight!: DirectionalLight;
   private hemiLight!: HemisphericLight;
   private csm: ShadowGenerator | null = null;
+  private globalShadowCasters: AbstractMesh[] = [];
+  private localShadowCasters: AbstractMesh[] = [];
   private pipeline: DefaultRenderingPipeline | null = null;
   private instrumentation!: SceneInstrumentation;
   private elapsedSec = 0;
@@ -253,10 +256,15 @@ export class BattlefieldGame {
       this.hud.pushScoreEvent(label, pts, isKill);
     };
     this.player.onBanner = (k, t, alert) => this.hud.showCenterBanner(k, t, alert);
-    this.player.onPlayerDied = (killer, weapon) => {
+    this.player.onPlayerDied = (killer, weapon, isSelfKill = false) => {
       this.conquest.deductTicket('US', 1);
-      this.hud.pushKillFeed(killer, 'RU', this.player.stats.name, 'US', weapon, false);
-      this.hud.showCenterBanner('KILLED IN ACTION', `ELIMINATED BY ${killer} [${weapon}]`, true);
+      if (isSelfKill) {
+        this.hud.pushKillFeed(this.player.stats.name, 'US', this.player.stats.name, 'US', weapon, false);
+        this.hud.showCenterBanner('KILLED IN ACTION', `SELF-ELIMINATED [${weapon}]`, true);
+      } else {
+        this.hud.pushKillFeed(killer, 'RU', this.player.stats.name, 'US', weapon, false);
+        this.hud.showCenterBanner('KILLED IN ACTION', `ELIMINATED BY ${killer} [${weapon}]`, true);
+      }
       this.scheduleMatchTimer(() => {
         if (this.phase === 'PLAYING' && !this.player.alive) {
           this.setPhase('DEPLOY');
@@ -353,7 +361,21 @@ export class BattlefieldGame {
     this.csm.normalBias = 0.018;
     this.csm.darkness = 0.28;
 
+    this.globalShadowCasters.length = 0;
+    this.localShadowCasters.length = 0;
     for (const m of this.world.shadowCasters) {
+      const mn = m.name.toLowerCase();
+      const isGlobal =
+        m.hasThinInstances ||
+        mn.includes('world_compounds') ||
+        mn.includes('archipelago_bridges') ||
+        mn.includes('naval_piers') ||
+        mn.includes('warzone_wrecks');
+      if (isGlobal) {
+        this.globalShadowCasters.push(m);
+      } else {
+        this.localShadowCasters.push(m);
+      }
       this.csm.addShadowCaster(m, false);
     }
 
@@ -749,20 +771,41 @@ export class BattlefieldGame {
       );
 
       const isOverview = this.phase === 'MENU' || this.phase === 'DEPLOY';
+      const isZoomed = this.camera.fov < 0.72;
       const focusX = isOverview ? 4 : this.player.position.x;
       const focusZ = isOverview ? -6 : this.player.position.z;
       const snapX = Math.round(focusX * 0.25) * 4;
       const snapZ = Math.round(focusZ * 0.25) * 4;
       this.sunLight.position.set(snapX + 96, 60, snapZ + 135);
 
-      this.vehicles.update(dt, allSoldiers, this.camera.position);
+      const smList = this.csm?.getShadowMap()?.renderList;
+      if (smList) {
+        smList.length = 0;
+        for (let i = 0; i < this.globalShadowCasters.length; i++) {
+          const gm = this.globalShadowCasters[i];
+          if (gm.isEnabled()) smList.push(gm);
+        }
+        const shadowRadSq = 138 * 138;
+        for (let i = 0; i < this.localShadowCasters.length; i++) {
+          const lm = this.localShadowCasters[i];
+          if (!lm.isEnabled()) continue;
+          const pos = lm.getAbsolutePosition();
+          const dx = pos.x - snapX;
+          const dz = pos.z - snapZ;
+          if (dx * dx + dz * dz <= shadowRadSq) {
+            smList.push(lm);
+          }
+        }
+      }
+
+      this.vehicles.update(dt, allSoldiers, this.camera.position, isZoomed);
       this.ai.update(
         dt,
         this.elapsedSec,
         this.player.position,
         this.player.alive && this.phase === 'PLAYING',
         'US',
-        this.camera.fov < 0.72,
+        isZoomed,
         this.camera.position,
         isOverview
       );

@@ -2,6 +2,7 @@ import {
   Color3,
   FreeCamera,
   InstancedMesh,
+  Mesh,
   MeshBuilder,
   Quaternion,
   Ray,
@@ -9,6 +10,7 @@ import {
   StandardMaterial,
   TransformNode,
   Vector3,
+  VertexData,
 } from '@babylonjs/core';
 import { AISystem } from './AISystem';
 import { AssetManager } from './AssetManager';
@@ -131,6 +133,8 @@ export class PlayerController {
   private lastMouseY = 0;
   private hasLastMouse = false;
   private pointerLockAcquiredAt = 0;
+  private dropInitialLockWarp = false;
+  private readonly gadgetMasterCache: Partial<Record<'medkit' | 'ammo' | 'beacon', Mesh[]>> = {};
 
   // UTG-style 360° vehicle camera, Alt free-look orbit & cyclic/roll deltas
   private vehCamYaw = 0;
@@ -161,7 +165,7 @@ export class PlayerController {
 
   public onScoreEvent?: (label: string, points: number, isKill?: boolean) => void;
   public onBanner?: (kicker: string, title: string, alert?: boolean) => void;
-  public onPlayerDied?: (killerName: string, weaponName: string) => void;
+  public onPlayerDied?: (killerName: string, weaponName: string, isSelfKill?: boolean) => void;
   public onCallAirstrike?: (targetPos: Vector3) => boolean;
   public onDetonateC4?: () => number;
 
@@ -207,8 +211,12 @@ export class PlayerController {
           this.clearInputs();
           this.viewModel.setVisible(false);
           this.releasePointerLock();
-          const bot = this.ai.bots.find((b) => b.id === attackerId);
-          this.onPlayerDied?.(bot ? bot.stats.name : 'ENEMY FORCES', weaponName);
+          if (attackerId === 'player') {
+            this.onPlayerDied?.(this.stats.name, weaponName, true);
+          } else {
+            const bot = this.ai.bots.find((b) => b.id === attackerId);
+            this.onPlayerDied?.(bot ? bot.stats.name : 'ENEMY FORCES', weaponName, false);
+          }
         }
       },
     };
@@ -514,7 +522,13 @@ export class PlayerController {
         const mx = e.movementX || 0;
         const my = e.movementY || 0;
         if (Math.abs(mx) > 700 || Math.abs(my) > 700) return;
-        // Drop single OS cursor-recenter warp spikes immediately after acquiring pointer lock
+        // Drop one-shot synthetic browser/OS cursor-recenter warp on the first mousemove after locking (regardless of frame hitch timing!)
+        if (this.dropInitialLockWarp) {
+          this.dropInitialLockWarp = false;
+          if (Math.abs(mx) > 95 || Math.abs(my) > 95) {
+            return;
+          }
+        }
         if (performance.now() - this.pointerLockAcquiredAt < 40 && (Math.abs(mx) > 220 || Math.abs(my) > 220)) {
           return;
         }
@@ -607,8 +621,10 @@ export class PlayerController {
       this.hasLastMouse = false;
       if (locked && !wasLocked) {
         this.pointerLockAcquiredAt = performance.now();
+        this.dropInitialLockWarp = true;
       }
       if (!locked && wasLocked) {
+        this.dropInitialLockWarp = false;
         this.mouseLeft = false;
         this.mouseRight = false;
         this.mouseLeftQueued = false;
@@ -868,36 +884,90 @@ export class PlayerController {
     return mat;
   }
 
+  private getGadgetMasters(kind: 'medkit' | 'ammo' | 'beacon'): Mesh[] | null {
+    const cached = this.gadgetMasterCache[kind];
+    if (cached) return cached;
+    const modelKey = kind === 'medkit' ? 'prop_medkit' : kind === 'ammo' ? 'prop_ammo_box' : 'prop_radio';
+    const inst = this.assets.instantiate(modelKey, `gadget_tpl_${kind}`, true);
+    if (!inst) return null;
+    this.assets.normalizeTransform(inst.root, {
+      targetHeight: kind === 'beacon' ? 0.56 : 0.36,
+      groundAtZero: true,
+    });
+    this.assets.forceUpdateHierarchy(inst.root);
+    const invRoot = inst.root.getWorldMatrix().clone().invert();
+    const byMat = new Map<any, Mesh[]>();
+    let pIdx = 0;
+    for (const m of inst.meshes) {
+      if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
+      m.computeWorldMatrix(true);
+      const srcVd = VertexData.ExtractFromMesh(m, true, true);
+      if (!srcVd.positions || srcVd.positions.length === 0) continue;
+      const pos = new Float32Array(srcVd.positions);
+      const vCount = pos.length / 3;
+      const idx = srcVd.indices && srcVd.indices.length > 0 ? Array.from(srcVd.indices) : Array.from({ length: vCount }, (_, i) => i);
+      const nrm =
+        srcVd.normals && srcVd.normals.length === pos.length
+          ? new Float32Array(srcVd.normals)
+          : (() => {
+              const cn: number[] = [];
+              VertexData.ComputeNormals(pos, idx, cn);
+              return new Float32Array(cn);
+            })();
+      const uvs = srcVd.uvs && srcVd.uvs.length === vCount * 2 ? new Float32Array(srcVd.uvs) : new Float32Array(vCount * 2);
+      const cleanVd = new VertexData();
+      cleanVd.positions = pos;
+      cleanVd.indices = idx;
+      cleanVd.normals = nrm;
+      cleanVd.uvs = uvs;
+      cleanVd.transform(m.getWorldMatrix().multiply(invRoot));
+      const baked = new Mesh(`gadget_baked_${kind}_${pIdx++}`, this.scene);
+      cleanVd.applyToMesh(baked, false);
+      const matKey = m.material ?? this.getSharedGadgetBoxMat(kind);
+      if (!byMat.has(matKey)) byMat.set(matKey, []);
+      byMat.get(matKey)!.push(baked);
+    }
+    inst.root.dispose();
+
+    const masters: Mesh[] = [];
+    let gIdx = 0;
+    for (const [mat, parts] of byMat.entries()) {
+      const mrg = parts.length === 1 ? parts[0] : Mesh.MergeMeshes(parts, true, true, undefined, false, false);
+      if (!mrg) continue;
+      mrg.name = `gadget_master_${kind}_${gIdx++}`;
+      mrg.material = mat;
+      mrg.receiveShadows = true;
+      mrg.isPickable = false;
+      mrg.setEnabled(false);
+      masters.push(mrg);
+    }
+    if (masters.length === 0) return null;
+    this.gadgetMasterCache[kind] = masters;
+    return masters;
+  }
+
   private spawnFieldGadget(kind: 'medkit' | 'ammo' | 'beacon'): void {
     const fwd = new Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     const p = this.position.add(fwd.scale(2.1));
     p.y = this.terrain.getWalkableHeightAt(p.x, this.position.y, p.z).y;
 
-    const modelKey = kind === 'medkit' ? 'prop_medkit' : kind === 'ammo' ? 'prop_ammo_box' : 'prop_radio';
     const uid = `${kind}_${Date.now()}`;
     let node: TransformNode;
-    const inst = this.assets.instantiate(modelKey, `gadget_${uid}`, false);
-    if (inst) {
-      this.assets.normalizeTransform(inst.root, {
-        targetHeight: kind === 'beacon' ? 0.56 : 0.36,
-        groundAtZero: true,
-      });
-      inst.root.position.copyFrom(p);
-      inst.root.rotation.y = this.yaw;
-      for (const m of inst.meshes) {
-        m.isPickable = false;
-        if (m instanceof InstancedMesh) {
-          m.sourceMesh.receiveShadows = true;
-        } else {
-          m.receiveShadows = true;
-        }
+    const masters = this.getGadgetMasters(kind);
+    if (masters && masters.length > 0) {
+      node = new TransformNode(`gadget_${uid}`, this.scene);
+      node.position.copyFrom(p);
+      node.rotation.y = this.yaw;
+      for (let i = 0; i < masters.length; i++) {
+        const ci = masters[i].createInstance(`gadget_${uid}_p${i}`);
+        ci.parent = node;
+        ci.isPickable = false;
       }
       const led = MeshBuilder.CreateSphere(`gadget_led_${uid}`, { diameter: 0.09, segments: 6 }, this.scene);
       led.material = this.getSharedGadgetLedMat(kind);
       led.position.set(0, kind === 'beacon' ? 0.58 : 0.38, 0);
-      led.parent = inst.root;
+      led.parent = node;
       led.isPickable = false;
-      node = inst.root;
     } else {
       const box = MeshBuilder.CreateBox(`gadget_${uid}`, { width: 0.55, height: 0.3, depth: 0.42 }, this.scene);
       box.position.set(p.x, p.y + 0.15, p.z);
@@ -1040,10 +1110,9 @@ export class PlayerController {
       }
 
       this.position.set(chosenX, v.position.y, chosenZ);
-      const isNaval = isNavalVehicle(v.type);
       const exitWaterDepth = this.terrain.getWaterDepthAt(chosenX, chosenFloorY, chosenZ);
-      if (isNaval && exitWaterDepth > 1.0) {
-        // Safely exit naval craft into surface swimming beside the hull (never plunge to -21.5m ocean floor!)
+      if (exitWaterDepth > 1.0 && (!isAir || v.position.y <= this.terrain.waterLevel + 3.5)) {
+        // Safely exit ANY naval craft, ground vehicle, or low/ditched aircraft over deep water into surface swimming!
         this.position.y = this.terrain.waterLevel - 1.05;
         this.isParachuting = false;
         this.grounded = false;
@@ -1411,8 +1480,12 @@ export class PlayerController {
         this.stats.deaths++;
         this.clearInputs();
         this.releasePointerLock();
-        const killerBot = v.lastAttackerId ? this.ai.bots.find((b) => b.id === v.lastAttackerId) : null;
-        this.onPlayerDied?.(killerBot?.stats.name ?? 'ENEMY FORCES', v.lastWeaponName || 'VEHICLE DESTROYED');
+        if (v.lastAttackerId === 'player' || v.lastWeaponName === 'DEEP WATER SUBMERSION') {
+          this.onPlayerDied?.(this.stats.name, v.lastWeaponName || 'VEHICLE DESTROYED', true);
+        } else {
+          const killerBot = v.lastAttackerId ? this.ai.bots.find((b) => b.id === v.lastAttackerId) : null;
+          this.onPlayerDied?.(killerBot?.stats.name ?? 'ENEMY FORCES', v.lastWeaponName || 'VEHICLE DESTROYED', false);
+        }
         return;
       }
 

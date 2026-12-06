@@ -1915,7 +1915,7 @@ html, body {
 #tank-3p-compass,
 #jeep-dash,
 #naval-dash {
-  width: 286px;
+  width: 326px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2114,6 +2114,10 @@ html, body {
   backdrop-filter: blur(8px);
 }
 
+#vehicle-vitals-panel {
+  width: 326px;
+}
+
 .weapon-readout {
   display: flex;
   align-items: flex-end;
@@ -2242,13 +2246,16 @@ html, body {
 .veh-header {
   display: flex;
   justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
   margin-bottom: 6px;
   font-family: var(--font-display);
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 800;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
 }
-#veh-hud-seat { font-size: 11px; color: var(--amber-bright); font-family: var(--font-mono); }
+#veh-hud-seat { font-size: 10.5px; color: var(--amber-bright); font-family: var(--font-mono); white-space: nowrap; }
 .vital-label { font-family: var(--font-mono); font-size: 10px; color: var(--text-muted); }
 #veh-armor-fill { height: 100%; background: var(--us-blue); transition: width 0.15s; }
 #veh-armor-fill.damaged { background: var(--amber); }
