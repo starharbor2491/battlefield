@@ -811,17 +811,31 @@ export class WeaponBallistics {
     playerPos: Vector3,
     onShake: (amt: number) => void,
     fxScaleOverride?: number,
-    damageAllTeams = false
+    damageAllTeams = false,
+    isWaterSurface = false
   ): void {
     const scale = fxScaleOverride ?? Math.max(1.25, radius / 6.0);
-    this.vfx.spawnExplosion(center, scale);
     const groundY = this.terrain.getGroundHeightOnly(center.x, center.z);
-    if (center.y - groundY < Math.max(14, radius * 0.9)) {
-      this.terrain.addBlastScorch(center.x, center.z, radius * 0.72);
+    const inOpenWater =
+      isWaterSurface ||
+      (center.y <= this.terrain.waterLevel + 1.1 && this.terrain.waterLevel - groundY > 0.8);
+
+    if (inOpenWater) {
+      // Open-water explosive impact: tall frothy white water geyser + clean mist flash (ZERO dirt clods or metal cubes!)
+      const geyserScale = Math.min(4.8, Math.max(1.35, radius / 4.2));
+      this.vfx.spawnWaterSplash(new Vector3(center.x, this.terrain.waterLevel, center.z), geyserScale);
+      if (scale >= 2.0 || radius >= 10.0) {
+        this.vfx.spawnExplosion(center, Math.min(3.8, scale * 0.78), true);
+      }
+    } else {
+      this.vfx.spawnExplosion(center, scale, false);
+      if (center.y - groundY < Math.max(14, radius * 0.9)) {
+        this.terrain.addBlastScorch(center.x, center.z, radius * 0.72);
+      }
     }
 
     const distToPlayer = Vector3.Distance(center, playerPos);
-    this.audio.playExplosion(distToPlayer, Math.min(2.8, scale));
+    this.audio.playExplosion(distToPlayer, inOpenWater && radius < 8 ? 0.55 : Math.min(2.8, scale));
     const shakeRange = Math.max(58, radius * 3.6);
     if (distToPlayer < shakeRange) {
       const prox = 1 - distToPlayer / shakeRange;
@@ -1315,8 +1329,9 @@ export class WeaponBallistics {
           this.vfx.spawnImpact(this.tmpImpactPt, this.tmpNegDir, 'concrete');
         } else if (bestCat === 'water') {
           p.pos.y = wl;
-          const splashScale = p.splashRadius > 0 ? Math.max(1.4, p.splashRadius / 5.5) : 0.72;
-          this.vfx.spawnWaterSplash(p.pos, splashScale);
+          if (p.splashRadius <= 0) {
+            this.vfx.spawnWaterSplash(p.pos, 0.72);
+          }
           this.audio.playWaterSplash(Vector3.Distance(p.pos, playerPos));
         } else if (bestCat === 'terrain') {
           p.pos.y = groundY;
@@ -1339,7 +1354,10 @@ export class WeaponBallistics {
             soldiers,
             vehicles,
             playerPos,
-            onShake
+            onShake,
+            undefined,
+            false,
+            bestCat === 'water'
           );
         }
         this.despawnAt(i);

@@ -908,23 +908,29 @@ export class VFXSystem {
    * For heavy ordnance & ALL vehicle death detonations (scale >= 2.0), unleashes towering multi-stage
    * Mega-Blast fireball, blazing core flash, 35m mushroom cloud & supersonic shockwave dust ring at exact 3D origin!
    */
-  public spawnExplosion(pos: Vector3, scale = 1.0): void {
+  public spawnExplosion(pos: Vector3, scale = 1.0, isWaterSurface = false): void {
     const s = Math.max(0.65, scale);
     const isMega = s >= 2.0;
 
     if (isMega) {
       const megaMul = Math.min(1.45, 0.72 + (s - 2.0) * 0.24);
-      this.emitBurstAt(this.megaShockDustPS, pos.x, pos.y + 0.55, pos.z, Math.round(18 * megaMul), 2.8, 1.4, 2.8);
-      this.emitBurstAt(this.megaSmokePS, pos.x, pos.y + 1.8, pos.z, Math.round(26 * megaMul), 3.8, 5.2, 3.8);
-      this.emitBurstAt(this.megaFirePS, pos.x, pos.y + 0.8, pos.z, Math.round(24 * megaMul), 3.2, 4.8, 3.2);
+      if (!isWaterSurface) {
+        this.emitBurstAt(this.megaShockDustPS, pos.x, pos.y + 0.55, pos.z, Math.round(18 * megaMul), 2.8, 1.4, 2.8);
+      }
+      this.emitBurstAt(this.megaSmokePS, pos.x, pos.y + 1.8, pos.z, Math.round((isWaterSurface ? 16 : 26) * megaMul), 3.8, 5.2, 3.8);
+      this.emitBurstAt(this.megaFirePS, pos.x, pos.y + 0.8, pos.z, Math.round((isWaterSurface ? 16 : 24) * megaMul), 3.2, 4.8, 3.2);
       this.emitBurstAt(this.megaCorePS, pos.x, pos.y + 0.8, pos.z, Math.round(9 * megaMul), 1.4, 2.2, 1.4);
     } else {
-      this.emitBurstAt(this.expSmokePS, pos.x, pos.y + 0.9 * s, pos.z, Math.round(22 * s), 2.2, 2.8, 2.2);
-      this.emitBurstAt(this.expFirePS, pos.x, pos.y + 0.2, pos.z, Math.round(16 * s), 1.0, 1.4, 1.0);
-      this.emitBurstAt(this.expDustPS, pos.x, pos.y + 0.35, pos.z, Math.round(12 * s), 1.2, 0.6, 1.2);
+      this.emitBurstAt(this.expSmokePS, pos.x, pos.y + 0.9 * s, pos.z, Math.round((isWaterSurface ? 10 : 22) * s), 2.2, 2.8, 2.2);
+      this.emitBurstAt(this.expFirePS, pos.x, pos.y + 0.2, pos.z, Math.round((isWaterSurface ? 10 : 16) * s), 1.0, 1.4, 1.0);
+      if (!isWaterSurface) {
+        this.emitBurstAt(this.expDustPS, pos.x, pos.y + 0.35, pos.z, Math.round(12 * s), 1.2, 0.6, 1.2);
+      }
     }
 
-    this.emitBurstAt(this.levoSparksPS, pos.x, pos.y + 0.65, pos.z, Math.min(48, Math.round(14 * s)), 1.5, 1.8, 1.5);
+    if (!isWaterSurface) {
+      this.emitBurstAt(this.levoSparksPS, pos.x, pos.y + 0.65, pos.z, Math.min(48, Math.round(14 * s)), 1.5, 1.8, 1.5);
+    }
 
     // Activate pooled PointLight (ZERO shader recompile!)
     const slot = this.lightPool[this.lightCursor % this.lightPool.length];
@@ -937,10 +943,12 @@ export class VFXSystem {
     slot.maxAge = isMega ? 0.64 : 0.36;
     slot.active = true;
 
-    const dirtCount = Math.min(24, Math.round((isMega ? 6 : 8) * s));
-    const metalCount = Math.min(22, Math.round((isMega ? 5 : 4) * s));
-    this.spawnDirectionalDebrisBurst(pos, null, dirtCount, 'dirt', Math.min(34, 13 * s), isMega ? 1.45 : 1.05);
-    this.spawnDirectionalDebrisBurst(pos, null, metalCount, 'metal', Math.min(38, 15 * s), isMega ? 1.35 : 0.95);
+    if (!isWaterSurface) {
+      const dirtCount = Math.min(24, Math.round((isMega ? 6 : 8) * s));
+      const metalCount = Math.min(22, Math.round((isMega ? 5 : 4) * s));
+      this.spawnDirectionalDebrisBurst(pos, null, dirtCount, 'dirt', Math.min(34, 13 * s), isMega ? 1.45 : 1.05);
+      this.spawnDirectionalDebrisBurst(pos, null, metalCount, 'metal', Math.min(38, 15 * s), isMega ? 1.35 : 0.95);
+    }
   }
 
   /** Continuous high-intensity pyroclastic flame, charcoal smoke & shearing spark pulse during Levolution collapse! */

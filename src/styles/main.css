@@ -2889,14 +2889,14 @@ html, body {
 
 .controls-columns {
   display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 6px 18px;
+  grid-template-columns: auto 1fr;
+  gap: 6px 16px;
   font-size: 11px;
   color: #cbd5e1;
 }
 
 .controls-columns > div {
-  white-space: normal;
+  white-space: nowrap;
   line-height: 1.45;
 }
 

@@ -657,6 +657,7 @@ export class BattlefieldGame {
     this.vehicles.reset();
     this.ai.reset();
     this.player.resetForNewMatch();
+    this.hud.selectedSpawnId = 'HQ_US';
   }
 
   private handleGlobalKeys(e: KeyboardEvent): void {

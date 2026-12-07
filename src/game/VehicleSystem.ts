@@ -2113,8 +2113,29 @@ export class VehicleSystem {
     const isNaval = isNavalVehicle(v.type);
     const isTank = v.type === 'tank';
 
-    const dmgThresh = isJet ? 14 : isHeli ? 11 : isTank ? 16 : isNaval ? 13 : 14.5;
-    const instaBoomThresh = isJet ? 24 : isHeli ? 18 : isTank ? 999 : isNaval ? 22 : 22;
+    const isAiDriver = Boolean(v.driverId && v.driverId !== 'player');
+    const dmgThresh = isAiDriver && !otherVehicle
+      ? 26
+      : isJet
+      ? 14
+      : isHeli
+      ? 11
+      : isTank
+      ? 16
+      : isNaval
+      ? 13
+      : 14.5;
+    const instaBoomThresh = isAiDriver && !otherVehicle
+      ? 999
+      : isJet
+      ? 24
+      : isHeli
+      ? 18
+      : isTank
+      ? 999
+      : isNaval
+      ? 22
+      : 22;
 
     // Allow heavy tanks ramming lighter vehicles above 9.5 m/s to deal crushing ram damage without damaging themselves
     const heavyRamOnly = isTank && Boolean(otherVehicle) && impactSpeed >= 9.5 && impactSpeed < dmgThresh;
@@ -4390,9 +4411,9 @@ export class VehicleSystem {
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
-      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 620 : 380;
-      const navalCull = isZoomed ? 620 : 440;
-      const groundCull = isZoomed ? 360 : 210;
+      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : 420;
+      const navalCull = isZoomed ? 760 : 520;
+      const groundCull = isZoomed ? 620 : 340;
       const showRoot =
         !hideFor1P &&
         (v.driverId === 'player' ||

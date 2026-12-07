@@ -1006,8 +1006,9 @@ export class TerrainSystem {
       void main(void) {
         vec3 p = position;
         vWaterDepth = uv.x;
-        // Rolling ocean swell damped gently to zero along sandy island beaches
-        float swellMask = smoothstep(0.0, 2.2, vWaterDepth);
+        // Rolling ocean swell damped gently to zero along sandy island beaches AND outer apron boundary (zero T-junction seam!)
+        float borderDamp = 1.0 - smoothstep(420.0, 446.0, max(abs(p.x), abs(p.z)));
+        float swellMask = smoothstep(0.0, 2.2, vWaterDepth) * borderDamp;
         float swell = (sin(p.x * 0.085 + p.z * 0.062 + time * 1.45) * 0.11
                      + cos(p.x * 0.14 - p.z * 0.11 + time * 1.95) * 0.055) * swellMask;
         p.y += swell;
@@ -1066,7 +1067,8 @@ export class TerrainSystem {
         float w3 = vnoise(p * 1.9 + vec2(time * 0.42, time * 0.72));
         float swellBand = waterFbm(p * vec2(0.08, 0.065) + vec2(time * 0.12, time * 0.16));
 
-        float edgeAlpha = smoothstep(0.04, 0.85, vWaterDepth) * 0.96;
+        // Translucent turquoise coastal shallows smoothly transitioning to opaque deep pelagic ocean (zero seabed edge!)
+        float edgeAlpha = smoothstep(0.04, 0.85, vWaterDepth) * (0.94 + 0.06 * smoothstep(2.5, 8.5, vWaterDepth));
 
         // Underwater upward view (Snell's window backlit wave surface when submerged in a Submarine!)
         if (cameraPos.y < -0.10) {
@@ -1127,16 +1129,17 @@ export class TerrainSystem {
         color = mix(color, vec3(0.78, 0.84, 0.86), clamp(shallowFoam + whitecap, 0.0, 0.52));
 
         // Match live scene exponential aerial perspective fog cleanly from sea level up to 1040m stratosphere!
-        float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 0.88);
+        float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 1.0);
         color = mix(color, vec3(0.68, 0.74, 0.79), fogFactor);
+        float horizonFade = 1.0 - smoothstep(3050.0, 3750.0, length(vWorldPos.xz));
 
-        gl_FragColor = vec4(color, edgeAlpha);
+        gl_FragColor = vec4(color, edgeAlpha * horizonFade);
       }
     `;
 
-    // Inner high-res archipelago ocean mesh (152 x 152 across ±452m) + outer infinite horizon apron to ±1650m!
+    // Inner high-res archipelago ocean mesh (152 x 152 across ±452m) + outer infinite horizon apron to ±3800m!
     const innerHalf = MAP_HALF + 12;
-    const outerHalf = 1650;
+    const outerHalf = 3800;
     const waterY = this.waterLevel;
     const N = 152;
 
