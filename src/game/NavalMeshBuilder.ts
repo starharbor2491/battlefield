@@ -821,8 +821,9 @@ export class NavalMeshBuilder {
       sternV.position.set(0, -0.15, -13.4);
       accentParts.push(sternV);
 
-      // Shrouded Pump-Jet Propulsor Ring & Tapered Cone Hub
+      // Shrouded Pump-Jet Propulsor Ring & Tapered Cone Hub (oriented vertically concentric around stern drive shaft!)
       const propShroud = MeshBuilder.CreateTorus(`${id}_pshroud`, { diameter: 1.48, thickness: 0.22, tessellation: 16 }, this.scene);
+      propShroud.rotation.x = Math.PI * 0.5;
       propShroud.position.set(0, -0.35, -15.4);
       accentParts.push(propShroud);
 

@@ -724,16 +724,20 @@ export class WeaponBallistics {
   }
 
   public throwC4(origin: Vector3, dir: Vector3, ownerId: string, team: Team, vehicles: HitTargetVehicle[]): void {
-    const targetPos = origin.add(dir.scale(4.5));
-    const groundY = this.terrain.getWalkableHeightAt(targetPos.x, origin.y, targetPos.z).y + 0.12;
-    if (targetPos.y < groundY) targetPos.y = groundY;
+    const reach = 4.5;
+    const reachPos = origin.add(dir.scale(reach));
+    let targetPos = reachPos.clone();
 
-    // Check if stuck onto a nearby vehicle (classic Battlefield Jihad-Jeep / C4 tank kill!)
+    // 1. Check if stuck onto a nearby vehicle (classic Battlefield Jihad-Jeep / C4 tank kill!)
     let attachedVehicleId: string | undefined;
     let attachedLocalOffset: Vector3 | undefined;
     for (const v of vehicles) {
       if (!v.alive) continue;
-      if (Vector3.Distance(targetPos, v.position) < v.radius + 2.5) {
+      const tVeh = this.segmentIntersectsVehicleOBB(origin, reachPos, v);
+      if (tVeh >= 0 || Vector3.Distance(reachPos, v.position) < v.radius + 2.2) {
+        if (tVeh >= 0) {
+          targetPos = Vector3.Lerp(origin, reachPos, Math.max(0.15, tVeh - 0.04));
+        }
         attachedVehicleId = v.id;
         // Convert world offset into vehicle-local coordinates so C4 rotates WITH the vehicle!
         const dx = targetPos.x - v.position.x;
@@ -743,6 +747,25 @@ export class WeaponBallistics {
         const sinY = Math.sin(v.yaw);
         attachedLocalOffset = new Vector3(dx * cosY - dz * sinY, dy, dx * sinY + dz * cosY);
         break;
+      }
+    }
+
+    // 2. If not stuck to a vehicle, stick onto any wall/crate/cover along the throw ray, else drop cleanly onto the ground!
+    if (!attachedVehicleId) {
+      const tWall = this.destruction.raycastColliders(origin, reachPos, true, false);
+      if (tWall >= 0 && tWall <= 1) {
+        const hitDist = Math.max(0.45, tWall * reach - 0.14);
+        targetPos.set(origin.x + dir.x * hitDist, origin.y + dir.y * hitDist, origin.z + dir.z * hitDist);
+        const groundY = this.terrain.getWalkableHeightAt(targetPos.x, origin.y, targetPos.z).y + 0.08;
+        if (targetPos.y < groundY) targetPos.y = groundY;
+      } else {
+        // Open air throw -> lands on walkable ground/bridge deck directly at throw landing point (NEVER floats frozen in mid-air!)
+        const horizLen = Math.hypot(dir.x, dir.z);
+        const throwDist = horizLen > 0.1 ? Math.min(reach, Math.max(1.8, reach * horizLen)) : 2.0;
+        const gx = origin.x + (horizLen > 0.05 ? (dir.x / horizLen) * throwDist : 0);
+        const gz = origin.z + (horizLen > 0.05 ? (dir.z / horizLen) * throwDist : 0);
+        const groundY = this.terrain.getWalkableHeightAt(gx, origin.y, gz).y + 0.08;
+        targetPos.set(gx, groundY, gz);
       }
     }
 

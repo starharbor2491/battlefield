@@ -2227,8 +2227,8 @@ export class VehicleSystem {
       : isTank
       ? 16
       : isNaval
-      ? 13
-      : 14.5;
+      ? 16
+      : 19;
     const instaBoomThresh = isAiDriver
       ? 999
       : isJet
@@ -2238,8 +2238,8 @@ export class VehicleSystem {
       : isTank
       ? 999
       : isNaval
-      ? 22
-      : 22;
+      ? 28
+      : 32;
 
     // Allow player-piloted heavy tanks ramming lighter ENEMY vehicles above 9.5 m/s to deal crushing ram damage without damaging themselves
     const heavyRamOnly = !isAiDriver && isTank && Boolean(otherVehicle) && impactSpeed >= 9.5 && impactSpeed < dmgThresh;
@@ -2280,10 +2280,12 @@ export class VehicleSystem {
     }
 
     // 2. Self hull damage or instant catastrophic fireball detonation at extreme crash speed!
-    const selfDmg =
+    const rawSelfDmg =
       impactSpeed >= instaBoomThresh
         ? v.hp + 500
-        : (impactSpeed - dmgThresh + 2.5) * (isJet ? 30 : isHeli ? 28 : isTank ? 18 : 26);
+        : (impactSpeed - dmgThresh + 2.5) * (isJet ? 30 : isHeli ? 28 : isTank ? 16 : 16);
+    const selfDmg =
+      !isJet && !isHeli && impactSpeed < instaBoomThresh ? Math.min(135, rawSelfDmg) : rawSelfDmg;
 
     v.hp -= selfDmg;
     v.lastAttackerId = pilotId;
@@ -3560,9 +3562,10 @@ export class VehicleSystem {
     v.throttleInput = cyclicPitchInput;
     v.collectiveInput = collectiveAdjust;
 
-    // Persistent collective throttle (0..1); hover equilibrium ~= 9.81 / 23 = 0.4265
+    // Persistent collective throttle (0..1); hover equilibrium ~= 9.81 / 23 = 0.4265 (snappier Ctrl descent!)
     if (Math.abs(collectiveAdjust) > 0.01) {
-      v.flightThrottle = Math.max(0, Math.min(1, v.flightThrottle + collectiveAdjust * dt * 0.90));
+      const collRate = collectiveAdjust < 0 ? 1.45 : 0.90;
+      v.flightThrottle = Math.max(0, Math.min(1, v.flightThrottle + collectiveAdjust * dt * collRate));
     } else if (v.hoverAssist && v.hasLiftedOff) {
       const hoverEq = 9.81 / 23.0;
       const trim = hoverEq - v.velocity.y * 0.045;

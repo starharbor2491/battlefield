@@ -211,11 +211,11 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           surfaceAlbedo.rgb = col;
         `,
         CUSTOM_FRAGMENT_UPDATE_METALLICROUGHNESS: `
-          // Per-layer PBR roughness: glossy wet surf sand (0.36), worn asphalt (0.82), matte meadow/rock (0.96)
+          // Per-layer PBR roughness: glossy wet coastal surf band only (0.36), worn asphalt (0.82), matte meadow/seabed/rock (0.96)
           vec2 bfMrUv = (vBfWorldPos.xz / bfMapSize) + 0.5;
           vec4 bfMrMask = texture2D(bfSplatMaskSampler, bfMrUv);
           float bfMrRoad = smoothstep(0.28, 0.82, bfMrMask.r);
-          float bfMrWet = 1.0 - smoothstep(-0.2, 0.95, vBfWorldPos.y);
+          float bfMrWet = (1.0 - smoothstep(-0.2, 0.95, vBfWorldPos.y)) * smoothstep(-3.0, -0.35, vBfWorldPos.y);
           metallicRoughness.g = mix(mix(0.96, 0.82, bfMrRoad), 0.36, bfMrWet);
         `,
       };

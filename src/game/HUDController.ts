@@ -699,6 +699,9 @@ export class HUDController {
   public setPhase(phase: GamePhase): void {
     this.deployTimer = 0;
     this.minimapTimer = 0;
+    if (phase === 'DEPLOY' && this.selectedSpawnId.startsWith('VEH_')) {
+      this.selectedSpawnId = 'HQ_US';
+    }
     this.loadingScreen.classList.toggle('hidden', phase !== 'LOADING');
     this.mainMenu.classList.toggle('hidden', phase !== 'MENU');
     this.deployScreen.classList.toggle('hidden', phase !== 'DEPLOY');

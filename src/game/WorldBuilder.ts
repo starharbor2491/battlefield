@@ -11,6 +11,7 @@ import {
   Texture,
   TransformNode,
   Vector3,
+  Vector4,
   VertexBuffer,
   VertexData,
 } from '@babylonjs/core';
@@ -1281,8 +1282,17 @@ export class WorldBuilder {
       const padX = hq.x - s * 18;
       const padZ = hq.z + s * 16;
       const padY = this.terrain.getGroundHeightOnly(padX, padZ);
-      const pad = MeshBuilder.CreateCylinder(`helipad_${hq.team}`, { diameter: 16, height: 0.45, tessellation: 24 }, this.scene);
-      pad.position.set(padX, padY + 0.08, padZ);
+      const pad = MeshBuilder.CreateCylinder(
+        `helipad_${hq.team}`,
+        {
+          diameter: 16,
+          height: 0.56,
+          tessellation: 24,
+          faceUV: [new Vector4(0, 0, 0.05, 0.05), new Vector4(0, 0, 0.05, 0.05), new Vector4(0, 0, 1, 1)],
+        },
+        this.scene
+      );
+      pad.position.set(padX, padY + 0.04, padZ);
       const padTex = new DynamicTexture(`helipad_tex_${hq.team}`, 256, this.scene, false);
       const ctx = padTex.getContext();
       ctx.fillStyle = '#343940';

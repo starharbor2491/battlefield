@@ -568,15 +568,13 @@ export class PlayerController {
         // Drop one-shot synthetic browser/OS cursor-recenter warp on the first mousemove after locking (regardless of frame hitch timing!)
         if (this.dropInitialLockWarp) {
           this.dropInitialLockWarp = false;
-          if (Math.abs(mx) > 95 || Math.abs(my) > 95) {
-            return;
-          }
-        }
-        if (performance.now() - this.pointerLockAcquiredAt < 120 && (Math.abs(mx) > 220 || Math.abs(my) > 220)) {
           return;
         }
-        rawDx = Math.max(-280, Math.min(280, mx));
-        rawDy = Math.max(-280, Math.min(280, my));
+        if (performance.now() - this.pointerLockAcquiredAt < 120 && (Math.abs(mx) > 160 || Math.abs(my) > 160)) {
+          return;
+        }
+        rawDx = Math.max(-120, Math.min(120, mx));
+        rawDy = Math.max(-120, Math.min(120, my));
         this.hasLastMouse = false;
       } else if ((e.buttons & 1) !== 0 || (e.buttons & 2) !== 0) {
         // Smooth drag-look fallback whenever pointer lock is unavailable/declined
@@ -586,8 +584,8 @@ export class PlayerController {
           this.hasLastMouse = true;
           return;
         }
-        rawDx = Math.max(-280, Math.min(280, e.clientX - this.lastMouseX));
-        rawDy = Math.max(-280, Math.min(280, e.clientY - this.lastMouseY));
+        rawDx = Math.max(-120, Math.min(120, e.clientX - this.lastMouseX));
+        rawDy = Math.max(-120, Math.min(120, e.clientY - this.lastMouseY));
         this.lastMouseX = e.clientX;
         this.lastMouseY = e.clientY;
       } else {
