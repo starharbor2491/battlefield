@@ -63,6 +63,7 @@ export class WorldBuilder {
   private milTruckMat!: PBRMaterial;
   private tireMat!: PBRMaterial;
   private redBarrelMat!: PBRMaterial;
+  private runwayMat: PBRMaterial | null = null;
 
   // Global static batching buckets across ALL war-torn compounds (4 draw calls total!)
   private compoundBrickParts: Mesh[] = [];
@@ -1151,6 +1152,7 @@ export class WorldBuilder {
     rwMat.bumpTexture.level = 0.4;
     rwMat.metallic = 0.05;
     rwMat.roughness = 0.84;
+    this.runwayMat = rwMat;
     runway.material = rwMat;
     runway.receiveShadows = true;
     runway.freezeWorldMatrix();
@@ -1300,6 +1302,15 @@ export class WorldBuilder {
       this.buildWarTornCompound(`hq_cmd_${hq.team}`, hq.x - s * 20, hq.z - s * 18, 10.5, 5.4, 7.6, hq.team === 'US' ? 0.6 : -2.4, false);
       this.addDestructibleWall(`hq_gate_${hq.team}`, hq.x + s * 22, hq.z - s * 10, 7.5, 1.55, 0.9, 0.78, this.sandbagMat, 120);
     }
+
+    // RU Naval Base Coastal Forward Fighter Airstrip (flush 96m paved tarmac strip for RU SU-35S Flanker!)
+    const ruStripY = this.terrain.getGroundHeightOnly(306, 340);
+    const ruRunway = MeshBuilder.CreateGround('ru_forward_runway', { width: 16, height: 96 }, this.scene);
+    ruRunway.position.set(306, ruStripY + 0.08, 340);
+    ruRunway.rotation.y = -1.52;
+    ruRunway.material = this.runwayMat ?? this.concreteMat;
+    ruRunway.receiveShadows = true;
+    ruRunway.freezeWorldMatrix();
   }
 
   /** Concrete Naval Base Harbor Piers with Mooring Bollards & Pilings for US & RU Naval Fleets (2 merged draw calls!) */
@@ -2138,7 +2149,15 @@ export class WorldBuilder {
       const rdz = z - (OBJECTIVES[3].z - 4);
       const rlx = rdx * c - rdz * s;
       const rlz = rdx * s + rdz * c;
-      return Math.abs(rlx) < 26 && rlz > -82 && rlz < 120;
+      if (Math.abs(rlx) < 26 && rlz > -82 && rlz < 120) return true;
+      // Clear RU Naval Base 96m coastal forward fighter airstrip + 125m WNW climb-out corridor over open water!
+      const ruC = Math.cos(-1.52);
+      const ruS = Math.sin(-1.52);
+      const rudx = x - 306;
+      const rudz = z - 340;
+      const rulx = rudx * ruC - rudz * ruS;
+      const rulz = rudx * ruS + rudz * ruC;
+      return Math.abs(rulx) < 22 && rulz > -58 && rulz < 125;
     };
 
     const isNearBridge = (x: number, z: number, pad = 14): boolean => {

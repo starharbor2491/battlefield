@@ -11,6 +11,7 @@ import {
   Quaternion,
   Scene,
   StandardMaterial,
+  Texture,
   TransformNode,
   Vector3,
   VertexBuffer,
@@ -431,7 +432,17 @@ export class VehicleSystem {
     this.createVehicle('ru_tank_2', 'T-90AM MBT', 'tank', 'RU', OBJECTIVES[4].x - 24, OBJECTIVES[4].z + 16, -Math.PI * 0.75);
     this.createVehicle('ru_jeep_1', 'GAZ-2975 TIGR', 'jeep', 'RU', HQ_SPAWNS.RU.x - 4, HQ_SPAWNS.RU.z - 18, -Math.PI * 0.75);
     this.createVehicle('ru_heli_1', 'MI-28N HAVOC', 'helicopter', 'RU', HQ_SPAWNS.RU.x + 18, HQ_SPAWNS.RU.z - 16, -Math.PI * 0.75);
-    this.createVehicle('ru_jet_1', 'SU-35S FLANKER', 'jet', 'RU', HQ_SPAWNS.RU.x - 28, HQ_SPAWNS.RU.z + 24, -Math.PI * 0.75);
+    // RU Naval Base Coastal Forward Fighter Airstrip centerline (center = (306, 340), rotY = -1.52 WNW -> 84m tarmac roll straight over open sea!)
+    const ruRwRot = -1.52;
+    this.createVehicle(
+      'ru_jet_1',
+      'SU-35S FLANKER',
+      'jet',
+      'RU',
+      306 + Math.sin(ruRwRot) * -36,
+      340 + Math.cos(ruRwRot) * -36,
+      ruRwRot
+    );
     // RU Naval Task Force staged off RU Naval Base Pier!
     this.createNavalVehicle('ru_boat_1', 'RAPTOR PATROL BOAT', 'patrol_boat', 'RU', NAVAL_BERTHS.RU.patrolBoat.x, NAVAL_BERTHS.RU.patrolBoat.z, NAVAL_BERTHS.RU.patrolBoat.yaw);
     this.createNavalVehicle('ru_ship_1', 'STEREGUSHCHIY DDG', 'warship', 'RU', NAVAL_BERTHS.RU.warship.x, NAVAL_BERTHS.RU.warship.z, NAVAL_BERTHS.RU.warship.yaw);
@@ -1119,6 +1130,66 @@ export class VehicleSystem {
         if (homeTeam === 'RU' && mn.includes('tail.0')) return false;
         return true;
       });
+
+      // Authentic Russian Air Force Flanker shark-blue/arctic-slate splinter camo applied BEFORE baking
+      // so body.1/body.2/body.3/cft/extra collapse into 1 single GPU draw call (zero USAF roundels!)
+      if (homeTeam === 'RU') {
+        const camoTex = new DynamicTexture(`veh_su35_camo_${id}`, 256, this.scene, true);
+        const cctx = camoTex.getContext() as unknown as CanvasRenderingContext2D;
+        cctx.fillStyle = '#5e768c';
+        cctx.fillRect(0, 0, 256, 256);
+        const patches: [string, [number, number][]][] = [
+          ['#3a4f66', [[0, 0], [118, 0], [92, 86], [0, 68]]],
+          ['#3a4f66', [[148, 92], [256, 62], [256, 174], [128, 198]]],
+          ['#8aa2b8', [[84, 52], [192, 18], [220, 102], [110, 130]]],
+          ['#8aa2b8', [[12, 148], [136, 134], [114, 242], [0, 224]]],
+          ['#2c3c4f', [[166, 186], [256, 168], [256, 256], [142, 256]]],
+        ];
+        for (const [col, pts] of patches) {
+          cctx.fillStyle = col;
+          cctx.beginPath();
+          cctx.moveTo(pts[0][0], pts[0][1]);
+          for (let pi = 1; pi < pts.length; pi++) cctx.lineTo(pts[pi][0], pts[pi][1]);
+          cctx.closePath();
+          cctx.fill();
+        }
+        cctx.strokeStyle = 'rgba(22, 30, 40, 0.34)';
+        cctx.lineWidth = 1.5;
+        for (let g = 32; g < 256; g += 32) {
+          cctx.beginPath();
+          cctx.moveTo(g, 0);
+          cctx.lineTo(g, 256);
+          cctx.stroke();
+          cctx.beginPath();
+          cctx.moveTo(0, g);
+          cctx.lineTo(256, g);
+          cctx.stroke();
+        }
+        camoTex.update();
+        camoTex.wrapU = Texture.WRAP_ADDRESSMODE;
+        camoTex.wrapV = Texture.WRAP_ADDRESSMODE;
+
+        const ruAirframeMat = new PBRMaterial(`veh_su35_body_${id}`, this.scene);
+        ruAirframeMat.albedoTexture = camoTex;
+        ruAirframeMat.bumpTexture = this.assets.textures.armorNor;
+        ruAirframeMat.bumpTexture.level = 0.34;
+        ruAirframeMat.albedoColor = new Color3(0.92, 0.95, 1.0);
+        ruAirframeMat.metallic = 0.24;
+        ruAirframeMat.roughness = 0.46;
+        ruAirframeMat.backFaceCulling = false;
+
+        for (const jm of cleanJetMeshes) {
+          const matName = (jm.material?.name ?? '').toLowerCase();
+          if (matName.includes('glass')) continue;
+          if (matName.includes('body.') || matName.includes('cft.') || matName.includes('extra')) {
+            jm.material = ruAirframeMat;
+          } else if (jm.material instanceof PBRMaterial) {
+            const c = jm.material.albedoColor;
+            jm.material.albedoColor = new Color3(c.r * 0.64, c.g * 0.78, c.b * 0.96);
+          }
+        }
+      }
+
       // Drop jet by 0.78m to authentic runway landing-gear stance (belly intake ~0.84m, exhaust nozzle 2.48m, zero floating gap!)
       modelWrap.position.y -= 0.78;
       this.assets.forceUpdateHierarchy(root);
@@ -1180,19 +1251,45 @@ export class VehicleSystem {
       savedMaterials.set(gearMerged, gearMat);
       allVehMeshes.push(gearMerged);
 
-      // Authentic Russian Air Force Flanker sky-blue/slate livery + twin canted vertical stabilizers + canards on RU Su-35S!
+      // Twin canted vertical stabilizers with crisp Russian Air Force red-star insignia + maneuvering canards on RU Su-35S!
       if (homeTeam === 'RU') {
-        for (const m of allVehMeshes) {
-          if (m !== gearMerged && m.material instanceof PBRMaterial && !(m.material.name ?? '').toLowerCase().includes('glass')) {
-            const c = m.material.albedoColor;
-            m.material.albedoColor = new Color3(c.r * 0.64, c.g * 0.78, c.b * 0.96);
+        // Tail fin texture with crisp Russian Air Force red-star insignia
+        const finTex = new DynamicTexture(`veh_su35_fin_${id}`, 256, this.scene, true);
+        const fctx = finTex.getContext() as unknown as CanvasRenderingContext2D;
+        fctx.fillStyle = '#4c637a';
+        fctx.fillRect(0, 0, 256, 256);
+        fctx.fillStyle = '#33465a';
+        fctx.beginPath();
+        fctx.moveTo(0, 0);
+        fctx.lineTo(148, 0);
+        fctx.lineTo(96, 130);
+        fctx.lineTo(0, 96);
+        fctx.closePath();
+        fctx.fill();
+        // Crisp 5-pointed Russian Air Force red star with thin white/red border
+        const drawStar = (cx: number, cy: number, outerR: number, innerR: number, fill: string) => {
+          fctx.fillStyle = fill;
+          fctx.beginPath();
+          for (let k = 0; k < 10; k++) {
+            const r = k % 2 === 0 ? outerR : innerR;
+            const a = -Math.PI * 0.5 + (k * Math.PI) / 5;
+            const px = cx + Math.cos(a) * r;
+            const py = cy + Math.sin(a) * r;
+            if (k === 0) fctx.moveTo(px, py);
+            else fctx.lineTo(px, py);
           }
-        }
+          fctx.closePath();
+          fctx.fill();
+        };
+        drawStar(128, 128, 38, 15, '#e8eef2');
+        drawStar(128, 128, 32, 12.5, '#c82424');
+        finTex.update();
+
         const flankerMat = new PBRMaterial(`veh_su35_fins_${id}`, this.scene);
-        flankerMat.albedoTexture = this.assets.textures.steelDiff;
+        flankerMat.albedoTexture = finTex;
         flankerMat.bumpTexture = this.assets.textures.armorNor;
         flankerMat.bumpTexture.level = 0.42;
-        flankerMat.albedoColor = new Color3(0.46, 0.58, 0.72);
+        flankerMat.albedoColor = new Color3(0.92, 0.95, 1.0);
         flankerMat.metallic = 0.28;
         flankerMat.roughness = 0.48;
         flankerMat.backFaceCulling = false;
@@ -2072,7 +2169,7 @@ export class VehicleSystem {
           this.lastCamPos,
           this.onPlayerShake ?? (() => {}),
           fxScale,
-          true
+          false
         );
       } finally {
         this.explosionDepth--;
@@ -2097,7 +2194,8 @@ export class VehicleSystem {
 
   /**
    * High-speed kinetic crash & ramming detonation handler (piloted OR ghost-riding unmanned vehicles!):
-   * - Applies kinetic damage to the crashing vehicle and any struck vehicle.
+   * - Applies kinetic damage to the crashing vehicle and any struck hostile vehicle.
+   * - Friendly same-team bumps use pure physical separation (zero friendly-fire ram damage or HQ chain-detonation!).
    * - Above class crash speed (or when HP drops <= 0), destroys the vehicle -> triggering full mega-explosion AoE!
    */
   private triggerVehicleCrashImpact(
@@ -2113,9 +2211,29 @@ export class VehicleSystem {
     const isNaval = isNavalVehicle(v.type);
     const isTank = v.type === 'tank';
 
+    const vTeam: Team = v.driverId
+      ? (v.team ?? v.homeTeam)
+      : (v.lastPilotTeam ?? v.team ?? v.homeTeam);
+    const oTeam: Team | null = otherVehicle
+      ? (otherVehicle.driverId
+          ? (otherVehicle.team ?? otherVehicle.homeTeam)
+          : (otherVehicle.lastPilotTeam ?? otherVehicle.team ?? otherVehicle.homeTeam))
+      : null;
+
+    // Friendly vehicle-vs-vehicle bumps use pure physical SAT bounce (never team-kill or chain-detonate HQ vehicles!)
+    if (otherVehicle && oTeam === vTeam) {
+      if (impactSpeed >= 12) {
+        this.vfx.spawnImpact(impactPos, Vector3.Up(), 'metal');
+      }
+      return false;
+    }
+
     const isAiDriver = Boolean(v.driverId && v.driverId !== 'player');
-    const dmgThresh = isAiDriver && !otherVehicle
-      ? 26
+    const isAiVsAi = isAiDriver && Boolean(otherVehicle && otherVehicle.driverId !== 'player');
+    const dmgThresh = isAiDriver
+      ? isAiVsAi
+        ? 30
+        : 34
       : isJet
       ? 14
       : isHeli
@@ -2125,7 +2243,7 @@ export class VehicleSystem {
       : isNaval
       ? 13
       : 14.5;
-    const instaBoomThresh = isAiDriver && !otherVehicle
+    const instaBoomThresh = isAiDriver
       ? 999
       : isJet
       ? 24
@@ -2137,8 +2255,8 @@ export class VehicleSystem {
       ? 22
       : 22;
 
-    // Allow heavy tanks ramming lighter vehicles above 9.5 m/s to deal crushing ram damage without damaging themselves
-    const heavyRamOnly = isTank && Boolean(otherVehicle) && impactSpeed >= 9.5 && impactSpeed < dmgThresh;
+    // Allow player-piloted heavy tanks ramming lighter ENEMY vehicles above 9.5 m/s to deal crushing ram damage without damaging themselves
+    const heavyRamOnly = !isAiDriver && isTank && Boolean(otherVehicle) && impactSpeed >= 9.5 && impactSpeed < dmgThresh;
     if (impactSpeed < dmgThresh && !heavyRamOnly) return false;
 
     const pilotId = v.driverId ?? v.lastPilotId ?? 'environment';
@@ -4458,6 +4576,49 @@ export class VehicleSystem {
         }
       }
       if (showRoot) {
+        v.root.computeWorldMatrix(true);
+        if (v.turretNode) v.turretNode.computeWorldMatrix(true);
+        if (v.barrelNode) v.barrelNode.computeWorldMatrix(true);
+        if (v.mainRotorNode) v.mainRotorNode.computeWorldMatrix(true);
+        if (v.tailRotorNode) v.tailRotorNode.computeWorldMatrix(true);
+        if (v.radarNode) v.radarNode.computeWorldMatrix(true);
+        if (v.periscopeNode) v.periscopeNode.computeWorldMatrix(true);
+      }
+    }
+  }
+
+  /** Synchronously refreshes zoom-aware vehicle visibility & transforms against the final frame camera position (zero 1-tick teleport pop!). */
+  public refreshVisibility(camPos: Vector3, isZoomed = false): void {
+    this.lastCamPos.copyFrom(camPos);
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      if (!v.alive) continue;
+      const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
+      const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
+      const distSq = Vector3.DistanceSquared(v.position, camPos);
+      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : 420;
+      const navalCull = isZoomed ? 760 : 520;
+      const groundCull = isZoomed ? 620 : 340;
+      const showRoot =
+        !hideFor1P &&
+        (v.driverId === 'player' ||
+          ((v.type === 'helicopter' || v.type === 'jet') && distSq < airCull * airCull) ||
+          (isNavalVehicle(v.type) && distSq < navalCull * navalCull) ||
+          distSq < groundCull * groundCull);
+      const wasEnabled = v.root.isEnabled();
+      if (wasEnabled !== showRoot) {
+        v.root.setEnabled(showRoot);
+      }
+      const showDetails = showRoot && (isPlayer3P || distSq < 14 * 14);
+      for (const dm of v.detailMeshes) {
+        if (dm.isEnabled() !== showDetails) dm.setEnabled(showDetails);
+      }
+      for (const m of v.meshes) {
+        if (m.alwaysSelectAsActiveMesh !== isPlayer3P) {
+          m.alwaysSelectAsActiveMesh = isPlayer3P;
+        }
+      }
+      if (showRoot && !wasEnabled) {
         v.root.computeWorldMatrix(true);
         if (v.turretNode) v.turretNode.computeWorldMatrix(true);
         if (v.barrelNode) v.barrelNode.computeWorldMatrix(true);

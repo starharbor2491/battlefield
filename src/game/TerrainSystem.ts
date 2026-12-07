@@ -463,6 +463,20 @@ export class TerrainSystem {
       }
     }
 
+    // RU Naval Base Coastal Forward Fighter Airstrip (+6.8m flat 96m tarmac terrace for SU-35S Flanker!)
+    const dxRuStrip = x - 306;
+    const dzRuStrip = z - 340;
+    const cosRuStrip = Math.cos(-1.52);
+    const sinRuStrip = Math.sin(-1.52);
+    const ruLx = dxRuStrip * cosRuStrip - dzRuStrip * sinRuStrip;
+    const ruLz = dxRuStrip * sinRuStrip + dzRuStrip * cosRuStrip;
+    const dRuStrip = Math.hypot(Math.max(0, Math.abs(ruLx) - 10), Math.max(0, Math.abs(ruLz) - 48));
+    if (dRuStrip < 18) {
+      const t = 1 - dRuStrip / 18;
+      const p = t * t * (3 - 2 * t);
+      h = h * (1 - p) + 6.8 * p;
+    }
+
     // Carve deep-water harbor basins directly off US & RU Naval Piers so Patrol Boats, Warships & Subs spawn with >= 12m keel clearance!
     for (const harbor of [
       { x: -178, z: -286, r: 62 },
@@ -728,6 +742,12 @@ export class TerrainSystem {
             const dH = Math.hypot(vx - hq.x, vz - hq.z);
             if (dH < 36) conc = Math.max(conc, (1 - Math.max(0, (dH - 22) / 14)) * 0.82);
           }
+          const dxR = vx - 306;
+          const dzR = vz - 340;
+          const rlx = dxR * Math.cos(-1.52) - dzR * Math.sin(-1.52);
+          const rlz = dxR * Math.sin(-1.52) + dzR * Math.cos(-1.52);
+          const dRuApron = Math.hypot(Math.max(0, Math.abs(rlx) - 10), Math.max(0, Math.abs(rlz) - 48));
+          if (dRuApron < 10) conc = Math.max(conc, (1 - dRuApron / 10) * 0.86);
         }
 
         const idx = (py * 512 + px) * 4;
@@ -960,12 +980,12 @@ export class TerrainSystem {
         }
 
         vec3 fogMatch = vec3(0.68, 0.74, 0.79);
-        sky = mix(fogMatch, sky, smoothstep(-0.02, 0.10, dir.y));
+        sky = mix(fogMatch, sky, smoothstep(-0.04, 0.12, dir.y));
         gl_FragColor = vec4(sky, 1.0);
       }
     `;
 
-    const sky = MeshBuilder.CreateSphere('bf_sky_dome', { diameter: 3400, segments: 24 }, this.scene);
+    const sky = MeshBuilder.CreateSphere('bf_sky_dome', { diameter: 9600, segments: 24 }, this.scene);
     const mat = new ShaderMaterial(
       'bf_sky_mat',
       this.scene,
@@ -973,6 +993,7 @@ export class TerrainSystem {
       { attributes: ['position'], uniforms: ['worldViewProjection', 'sunDir', 'time', 'uThermal', 'uUnderwater'] }
     );
     mat.backFaceCulling = false;
+    mat.disableDepthWrite = true;
     mat.setVector3('sunDir', this.sunDirection);
     mat.setFloat('time', 0);
     mat.setFloat('uThermal', 0);
@@ -1130,6 +1151,8 @@ export class TerrainSystem {
 
         // Match live scene exponential aerial perspective fog cleanly from sea level up to 1040m stratosphere!
         float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 1.0);
+        float distFog = smoothstep(2100.0, 3150.0, dist);
+        fogFactor = max(fogFactor, distFog);
         color = mix(color, vec3(0.68, 0.74, 0.79), fogFactor);
         float horizonFade = 1.0 - smoothstep(3050.0, 3750.0, length(vWorldPos.xz));
 

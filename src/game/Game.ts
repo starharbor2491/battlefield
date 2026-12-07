@@ -117,7 +117,7 @@ export class BattlefieldGame {
 
     this.camera = new FreeCamera('main_cam', new Vector3(-160, 78, -200), this.scene);
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 4200;
+    this.camera.maxZ = 5600;
     this.camera.fov = (this.settings.fov * Math.PI) / 180;
     this.camera.setTarget(new Vector3(4, 6, -6));
 
@@ -158,7 +158,6 @@ export class BattlefieldGame {
       },
       onPlayAgain: () => {
         this.resetMatch();
-        this.setPhase('DEPLOY');
       },
       onSettingsChanged: () => {
         this.audio.setVolume(this.settings.volume);
@@ -658,6 +657,7 @@ export class BattlefieldGame {
     this.ai.reset();
     this.player.resetForNewMatch();
     this.hud.selectedSpawnId = 'HQ_US';
+    this.setPhase('DEPLOY');
   }
 
   private handleGlobalKeys(e: KeyboardEvent): void {
@@ -706,13 +706,15 @@ export class BattlefieldGame {
   };
   private readonly onVehicleDamagedCb = (veh: any, _dmg: number, attackerId: string, weaponName: string, isRear: boolean) => {
     if (attackerId === 'player') {
+      const isFriendlyVeh = veh.team === 'US' || (!veh.team && veh.homeTeam === 'US');
+      if (isFriendlyVeh) return;
       const killed = veh.hp <= 0;
       this.hud.showHitmarker(isRear, killed);
       this.audio.playHitmarker(isRear, killed);
       if (killed) {
         this.player.addScore(350);
         this.hud.pushScoreEvent(`VEHICLE DESTROYED (${veh.name})`, 350, true);
-        this.hud.pushKillFeed(this.player.stats.name, 'US', veh.name, veh.homeTeam, weaponName, false);
+        this.hud.pushKillFeed(this.player.stats.name, 'US', veh.name, veh.team ?? veh.homeTeam, weaponName, false);
       } else if (isRear) {
         this.hud.pushScoreEvent('REAR ARMOR CRITICAL HIT', 50);
       }
@@ -912,6 +914,9 @@ export class BattlefieldGame {
           this.camera
         );
       }
+
+      // Sync vehicle distance culling against the final frame camera position (zero 1-tick teleport/deploy pop!)
+      this.vehicles.refreshVisibility(this.camera.position, this.camera.fov < 0.72);
     }
   }
 
@@ -1332,6 +1337,7 @@ export class BattlefieldGame {
         this.camera.upVector.set(0, 1, 0);
         this.camera.position.set(x, y, z);
         this.camera.setTarget(new Vector3(tx, ty, tz));
+        this.vehicles.refreshVisibility(this.camera.position, this.camera.fov < 0.72);
       },
       spawnImpactDemo: (x: number, y: number, z: number, kind: 'dirt' | 'metal' | 'blood' | 'concrete' = 'metal') => {
         this.vfx.spawnImpact(new Vector3(x, y, z), Vector3.Up(), kind);
