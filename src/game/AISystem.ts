@@ -1000,27 +1000,53 @@ export class AISystem {
           let steer = Math.max(-1, Math.min(1, diffW * 1.45));
           let throttle = Math.abs(diffW) > 1.25 ? 0.35 : 0.78;
 
-          // Deep-water forward feeler probes so AI vessels steer cleanly around island shores & bridge piers!
-          const probeLen = v.type === 'warship' ? 32 : v.type === 'submarine' ? 28 : 20;
+          // Deep-water + bridge/harbor-pier OBB feeler probes so AI vessels steer cleanly through central bridge channels!
+          const probeLen = v.type === 'warship' ? 36 : v.type === 'submarine' ? 32 : 22;
           const minDraft = v.type === 'patrol_boat' ? 2.0 : 4.2;
-          const frontClear = this.terrain.isNavigableWater(
-            v.position.x + Math.sin(v.yaw) * probeLen,
-            v.position.z + Math.cos(v.yaw) * probeLen,
-            minDraft
-          );
+          const waterlineY = this.terrain.waterLevel - v.subDepth;
+          const isWaterPathClear = (yawProbe: number): boolean => {
+            const px = v.position.x + Math.sin(yawProbe) * probeLen;
+            const pz = v.position.z + Math.cos(yawProbe) * probeLen;
+            if (!this.terrain.isNavigableWater(px, pz, minDraft)) return false;
+            const midX = v.position.x + Math.sin(yawProbe) * (probeLen * 0.55);
+            const midZ = v.position.z + Math.cos(yawProbe) * (probeLen * 0.55);
+            if (!this.destruction.isOBBClear(midX, waterlineY, midZ, v.height, v.halfWidth + 2.4, v.halfLength * 0.68, yawProbe, true)) {
+              return false;
+            }
+            return this.destruction.isOBBClear(px, waterlineY, pz, v.height, v.halfWidth + 2.4, v.halfLength * 0.68, yawProbe, true);
+          };
+          const frontClear = isWaterPathClear(v.yaw);
           if (!frontClear) {
-            const leftClear = this.terrain.isNavigableWater(
-              v.position.x + Math.sin(v.yaw - 0.65) * probeLen,
-              v.position.z + Math.cos(v.yaw - 0.65) * probeLen,
-              minDraft
-            );
-            const rightClear = this.terrain.isNavigableWater(
-              v.position.x + Math.sin(v.yaw + 0.65) * probeLen,
-              v.position.z + Math.cos(v.yaw + 0.65) * probeLen,
-              minDraft
-            );
+            const leftClear = isWaterPathClear(v.yaw - 0.68);
+            const rightClear = isWaterPathClear(v.yaw + 0.68);
             steer = rightClear && !leftClear ? 1.0 : leftClear && !rightClear ? -1.0 : bot.vehRecoverSteer;
-            throttle = !leftClear && !rightClear ? -0.55 : 0.4;
+            throttle = !leftClear && !rightClear ? -0.55 : 0.35;
+          }
+
+          // Smooth ship-to-ship collision avoidance so friendly/enemy AI Warships, Patrol Boats & Submarines never overlap!
+          const allVehsNav = this.vehicles.vehicles;
+          const sinH = Math.sin(v.yaw);
+          const cosH = Math.cos(v.yaw);
+          for (let oi = 0; oi < allVehsNav.length; oi++) {
+            const ov = allVehsNav[oi];
+            if (ov === v || !ov.alive || !isNavalVehicle(ov.type)) continue;
+            const sepDx = ov.position.x - v.position.x;
+            const sepDz = ov.position.z - v.position.z;
+            const sepDist = Math.hypot(sepDx, sepDz);
+            const safeDist = v.halfLength + ov.halfLength + 16;
+            if (sepDist > 0.1 && sepDist < safeDist) {
+              const fwdDot = (sepDx * sinH + sepDz * cosH) / sepDist;
+              const rightDot = (sepDx * cosH - sepDz * sinH) / sepDist;
+              if (fwdDot > -0.2) {
+                const urgency = 1 - sepDist / safeDist;
+                steer = Math.max(-1, Math.min(1, steer + (rightDot >= 0 ? -1 : 1) * (0.65 + urgency * 0.9)));
+                if (fwdDot > 0.55 && sepDist < v.halfLength + ov.halfLength + 6) {
+                  throttle = Math.min(throttle, -0.25);
+                } else {
+                  throttle = Math.min(throttle, 0.35);
+                }
+              }
+            }
           }
 
           let ascendSub = false;

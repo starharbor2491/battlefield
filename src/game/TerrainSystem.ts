@@ -820,15 +820,19 @@ export class TerrainSystem {
             0.05 * Math.sin(ang * 5 + k * 0.9);
           const localX = Math.cos(ang) * isl.rx * ringT * coastWobble;
           const localZ = Math.sin(ang) * isl.rz * ringT * coastWobble;
-          // Smooth broad-shouldered cosine massif + dual asymmetric mountain ridges & central saddleback (zero sharp cones!)
-          const dome = Math.pow(Math.cos(ringT * Math.PI * 0.5), 1.35);
+          // Organic multi-ridge coastal volcanic massif with asymmetric alpine crests & saddles (ZERO flat-chopped mesas!)
+          const falloff = Math.pow(Math.max(0, 1 - ringT * ringT), 1.45);
           const nx = localX / isl.rx;
           const nz = localZ / isl.rz;
-          const peakA = Math.exp(-((nx + 0.32) * (nx + 0.32) * 3.8 + (nz - 0.08) * (nz - 0.08) * 6.5));
-          const peakB = 0.78 * Math.exp(-((nx - 0.34) * (nx - 0.34) * 4.4 + (nz + 0.12) * (nz + 0.12) * 6.0));
-          const shoulder = 0.42 * dome;
-          const micro = (0.5 + 0.5 * Math.sin(nx * 9 + k * 2.3) * Math.cos(nz * 8 - k)) * 0.12 * dome;
-          const ly = -7.5 + isl.h * Math.min(1.05, shoulder + (peakA + peakB) * 0.68 + micro) * (1 - Math.pow(ringT, 4.0));
+          const ridgeA = Math.exp(-((nx + 0.28) * (nx + 0.28) * 5.6 + (nz - 0.10) * (nz - 0.10) * 9.5));
+          const ridgeB = 0.72 * Math.exp(-((nx - 0.30) * (nx - 0.30) * 6.8 + (nz + 0.14) * (nz + 0.14) * 8.2));
+          const ridgeC = 0.54 * Math.exp(-((nx - 0.02) * (nx - 0.02) * 9.5 + (nz + 0.26) * (nz + 0.26) * 10.5));
+          const cragNoise =
+            0.16 * Math.abs(Math.sin(nx * 6.4 + nz * 4.2 + k * 1.9)) +
+            0.09 * Math.sin(nx * 13.0 - nz * 11.0 + k * 3.1) +
+            0.05 * Math.cos(nx * 21.0 + nz * 17.0 - k * 1.3);
+          const profile = (0.20 * falloff + (ridgeA + ridgeB + ridgeC) * 0.66 + cragNoise * falloff) * (1 - Math.pow(ringT, 3.2));
+          const ly = -8.5 + isl.h * 1.28 * Math.max(0, profile);
           const wx = isl.x + localX * cosR - localZ * sinR;
           const wz = isl.z + localX * sinR + localZ * cosR;
           pos.push(wx, ly, wz);
@@ -863,12 +867,12 @@ export class TerrainSystem {
     const skirtMat = new PBRMaterial('caspian_horizon_pbr', this.scene);
     skirtMat.albedoTexture = this.assets.textures.cliffDiff;
     skirtMat.bumpTexture = this.assets.textures.cliffNor;
-    skirtMat.bumpTexture.level = 0.65;
-    skirtMat.albedoColor = new Color3(0.42, 0.48, 0.44);
+    skirtMat.bumpTexture.level = 0.72;
+    skirtMat.albedoColor = new Color3(0.46, 0.52, 0.54);
     skirtMat.metallic = 0.0;
-    skirtMat.roughness = 0.96;
-    skirtMat.specularIntensity = 0.08;
-    skirtMat.environmentIntensity = 0.48;
+    skirtMat.roughness = 0.97;
+    skirtMat.specularIntensity = 0.06;
+    skirtMat.environmentIntensity = 0.42;
     skirt.material = skirtMat;
     skirt.receiveShadows = false;
     skirt.isPickable = false;

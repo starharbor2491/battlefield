@@ -601,7 +601,16 @@ export class WorldBuilder {
     } else {
       for (const m of inst.meshes) {
         const mn = (m.material?.name ?? m.name).toLowerCase();
-        if (key === 'jet_f15' && (mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34'))) {
+        if (
+          key === 'jet_f15' &&
+          (mn.includes('cock_2.1') ||
+            mn.includes('cock_2.2') ||
+            mn.includes('cock_2.3') ||
+            mn.includes('cock_2.4') ||
+            mn.includes('ins.') ||
+            mn.includes('poly_34') ||
+            mn.includes('wheel.0'))
+        ) {
           m.setEnabled(false);
           continue;
         }
@@ -1501,7 +1510,7 @@ export class WorldBuilder {
       ctx.rotate(rnd() * Math.PI * 2);
       const rx = 6.2 + rnd() * 8.5;
       const ry = 3.8 + rnd() * 5.0;
-      ctx.fillStyle = `rgb(${Math.min(235, Math.round(col[0] * v))},${Math.min(210, Math.round(col[1] * v))},${Math.min(120, Math.round(col[2] * v))})`;
+      ctx.fillStyle = `rgb(${Math.min(186, Math.round(col[0] * v))},${Math.min(156, Math.round(col[1] * v))},${Math.min(82, Math.round(col[2] * v))})`;
       ctx.beginPath();
       ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
@@ -1511,10 +1520,11 @@ export class WorldBuilder {
     const img = ctx.getImageData(0, 0, 512, 512);
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 20) {
-        d[i] = 152;
-        d[i + 1] = 116;
-        d[i + 2] = 44;
+      if (d[i + 3] < 140) {
+        d[i] = 112;
+        d[i + 1] = 80;
+        d[i + 2] = 32;
+        if (d[i + 3] < 96) d[i + 3] = 0;
       }
     }
     ctx.putImageData(img, 0, 0);
@@ -1892,7 +1902,7 @@ export class WorldBuilder {
     leafMat.albedoTexture = leafTex;
     leafMat.useAlphaFromAlbedoTexture = true;
     leafMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
-    leafMat.alphaCutOff = 0.36;
+    leafMat.alphaCutOff = 0.50;
     leafMat.backFaceCulling = false;
     leafMat.metallic = 0.0;
     leafMat.roughness = 0.90;
@@ -2545,7 +2555,15 @@ export class WorldBuilder {
     if (!inst) return;
     for (const m of inst.meshes) {
       const mn = (m.material?.name ?? m.name).toLowerCase();
-      if (mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34')) {
+      if (
+        mn.includes('cock_2.1') ||
+        mn.includes('cock_2.2') ||
+        mn.includes('cock_2.3') ||
+        mn.includes('cock_2.4') ||
+        mn.includes('ins.') ||
+        mn.includes('poly_34') ||
+        mn.includes('wheel.0')
+      ) {
         m.setEnabled(false);
       }
     }

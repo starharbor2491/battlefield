@@ -1122,17 +1122,28 @@ export class VehicleSystem {
       rotorDisc.parent = root;
       allVehMeshes.push(rotorDisc);
     } else if (modelKey === 'jet_f15') {
-      // Filter interior cockpit clutter, stray -0.99m wheel.0 outlier (which artificially lifted the fuselage!),
-      // and USAF single tail.0 on RU Su-35S so twin Flanker tails stand out!
+      // Keep ALL exterior airframe, forward nose/radome (cock.0), chin intake & real sculpted landing gear (Object_7 & Object_9 on cock_2.0)!
+      // Strip ONLY interior cockpit dials/seat clutter (Object_8, cock_2.1..4, ins.*, poly_34), stray -0.99m wheel.0 outlier,
+      // and USAF single tail.0 on RU Su-35S so twin canted Flanker tails stand out!
       const cleanJetMeshes = inst.meshes.filter((m) => {
         const mn = (m.material?.name ?? m.name).toLowerCase();
-        if (mn.includes('cock_2') || mn.includes('ins.') || mn.includes('poly_34') || mn.includes('wheel.0')) return false;
+        if (
+          mn.includes('cock_2.1') ||
+          mn.includes('cock_2.2') ||
+          mn.includes('cock_2.3') ||
+          mn.includes('cock_2.4') ||
+          mn.includes('ins.') ||
+          mn.includes('poly_34') ||
+          mn.includes('wheel.0')
+        ) {
+          return false;
+        }
         if (homeTeam === 'RU' && mn.includes('tail.0')) return false;
         return true;
       });
 
       // Authentic Russian Air Force Flanker shark-blue/arctic-slate splinter camo applied BEFORE baking
-      // so body.1/body.2/body.3/cft/extra collapse into 1 single GPU draw call (zero USAF roundels!)
+      // so body.1/body.2/body.3/cft/cock.0/extra collapse into 1 single GPU draw call (zero USAF roundels!)
       if (homeTeam === 'RU') {
         const camoTex = new DynamicTexture(`veh_su35_camo_${id}`, 256, this.scene, true);
         const cctx = camoTex.getContext() as unknown as CanvasRenderingContext2D;
@@ -1181,7 +1192,12 @@ export class VehicleSystem {
         for (const jm of cleanJetMeshes) {
           const matName = (jm.material?.name ?? '').toLowerCase();
           if (matName.includes('glass')) continue;
-          if (matName.includes('body.') || matName.includes('cft.') || matName.includes('extra')) {
+          if (
+            matName.includes('body.') ||
+            matName.includes('cft.') ||
+            matName.includes('cock.0') ||
+            matName.includes('extra')
+          ) {
             jm.material = ruAirframeMat;
           } else if (jm.material instanceof PBRMaterial) {
             const c = jm.material.albedoColor;
@@ -1190,16 +1206,37 @@ export class VehicleSystem {
         }
       }
 
-      // Drop jet by 0.78m to authentic runway landing-gear stance (belly intake ~0.84m, exhaust nozzle 2.48m, zero floating gap!)
-      modelWrap.position.y -= 0.78;
+      // Compute exact post-filter minY across cleanJetMeshes (removing wheel.0's -0.99m outlier lift!)
+      // so the jet's REAL sculpted tricycle landing gear tires sit 100% flush at y = 0.00m on the runway!
       this.assets.forceUpdateHierarchy(root);
+      let actualMinY = Infinity;
+      for (const jm of cleanJetMeshes) {
+        if (jm.getTotalVertices() === 0) continue;
+        jm.refreshBoundingInfo(true, false);
+        const yMin = jm.getBoundingInfo().boundingBox.minimumWorld.y;
+        if (yMin < actualMinY) actualMinY = yMin;
+      }
+      if (Number.isFinite(actualMinY)) {
+        modelWrap.position.y -= actualMinY;
+        this.assets.forceUpdateHierarchy(root);
+      }
 
+      landingGearNode = new TransformNode(`${id}_landing_gear`, this.scene);
+      landingGearNode.parent = root;
+
+      // Partition ONLY the lower tricycle landing gear struts & tires on cock_2.0 (cy < 1.38m) into retractable landingGearNode;
+      // ALL upper chin intake, nose radome, cockpit coaming, wings & underwing ordnance stay solidly attached to 'hull'!
       this.bakeAndPartitionMeshes(
         root,
         cleanJetMeshes,
-        () => 'hull',
+        (m, _cx, cy) => {
+          const mn = (m.material?.name ?? '').toLowerCase();
+          if (mn.includes('cock_2.0') && cy < 1.38) return 'gear';
+          return 'hull';
+        },
         {
           hull: { parent: root, namePrefix: `${id}_hull`, castShadow: true, skipAutoDetail: true },
+          gear: { parent: landingGearNode, namePrefix: `${id}_gear`, castShadow: false, skipAutoDetail: true },
         },
         savedMaterials,
         thermalMatSet,
@@ -1207,49 +1244,6 @@ export class VehicleSystem {
         detailMeshes
       );
       modelWrap.dispose(false, false);
-
-      // Sleek 1-draw-call Retractable Tricycle Landing Gear (tires seated flush at y=0.0m on tarmac; retracts cleanly in flight!)
-      const gearMat = new PBRMaterial(`veh_jet_gear_${id}`, this.scene);
-      gearMat.albedoColor = new Color3(0.16, 0.17, 0.19);
-      gearMat.metallic = 0.42;
-      gearMat.roughness = 0.62;
-      gearMat.backFaceCulling = false;
-      thermalMatSet.add(gearMat);
-
-      landingGearNode = new TransformNode(`${id}_landing_gear`, this.scene);
-      landingGearNode.parent = root;
-      const gearParts: Mesh[] = [];
-      // Nose landing gear strut + angled drag link + rubber nose tire touching y=0.0
-      const noseStrut = MeshBuilder.CreateCylinder(`${id}_ng_strut`, { diameter: 0.13, height: 1.02, tessellation: 8 }, this.scene);
-      noseStrut.position.set(0, 0.74, 4.25);
-      gearParts.push(noseStrut);
-      const noseTire = MeshBuilder.CreateCylinder(`${id}_ng_tire`, { diameter: 0.48, height: 0.22, tessellation: 12 }, this.scene);
-      noseTire.rotation.z = Math.PI * 0.5;
-      noseTire.position.set(0, 0.24, 4.25);
-      gearParts.push(noseTire);
-      // Twin main landing gear struts + angled sway braces + heavy main runway tires touching y=0.0
-      for (const sx of [-1, 1]) {
-        const mStrut = MeshBuilder.CreateCylinder(`${id}_mg_strut_${sx}`, { diameter: 0.16, height: 1.12, tessellation: 8 }, this.scene);
-        mStrut.position.set(sx * 1.32, 0.80, -1.25);
-        mStrut.rotation.z = sx * 0.14;
-        gearParts.push(mStrut);
-        const mBrace = MeshBuilder.CreateCylinder(`${id}_mg_brace_${sx}`, { diameter: 0.09, height: 1.15, tessellation: 6 }, this.scene);
-        mBrace.position.set(sx * 0.92, 0.92, -1.25);
-        mBrace.rotation.z = -sx * 0.62;
-        gearParts.push(mBrace);
-        const mTire = MeshBuilder.CreateCylinder(`${id}_mg_tire_${sx}`, { diameter: 0.68, height: 0.28, tessellation: 12 }, this.scene);
-        mTire.rotation.z = Math.PI * 0.5;
-        mTire.position.set(sx * 1.48, 0.34, -1.25);
-        gearParts.push(mTire);
-      }
-      const gearMerged = Mesh.MergeMeshes(gearParts, true, true, undefined, false, false)!;
-      gearMerged.name = `${id}_landing_gear_merged`;
-      gearMerged.material = gearMat;
-      gearMerged.parent = landingGearNode;
-      gearMerged.receiveShadows = true;
-      gearMerged.isPickable = false;
-      savedMaterials.set(gearMerged, gearMat);
-      allVehMeshes.push(gearMerged);
 
       // Twin canted vertical stabilizers with crisp Russian Air Force red-star insignia + maneuvering canards on RU Su-35S!
       if (homeTeam === 'RU') {
@@ -1299,12 +1293,12 @@ export class VehicleSystem {
         for (const side of [-1, 1]) {
           // Twin swept canted Su-35S vertical tail stabilizers
           const vFin = MeshBuilder.CreateBox(`${id}_ru_vfin_${side}`, { width: 0.14, height: 2.65, depth: 2.15 }, this.scene);
-          vFin.position.set(side * 1.18, 3.57, -5.65);
+          vFin.position.set(side * 1.18, 3.22, -5.65);
           vFin.rotation.set(-0.34, 0, -side * 0.18);
           finParts.push(vFin);
           // Forward close-coupled Flanker maneuvering canards
           const canard = MeshBuilder.CreateBox(`${id}_ru_canard_${side}`, { width: 1.55, height: 0.10, depth: 0.95 }, this.scene);
-          canard.position.set(side * 1.38, 2.47, 2.35);
+          canard.position.set(side * 1.38, 2.12, 2.35);
           canard.rotation.set(0.06, side * 0.36, 0);
           finParts.push(canard);
         }
@@ -1317,18 +1311,10 @@ export class VehicleSystem {
         allVehMeshes.push(mergedFins);
       }
 
-      // Tag minor non-structural cockpit/store submeshes for distance detail LOD when unmanned
-      for (const jm of allVehMeshes) {
-        const mn = (jm.material?.name ?? jm.name).toLowerCase();
-        if (mn.includes('cock.0') || mn.includes('extra1.0')) {
-          detailMeshes.push(jm);
-        }
-      }
-
       // Dual-layered glowing afterburner plume(s):
       // US F-16C uses authentic single centered F110 exhaust (x=-0.018); RU Su-35S uses twin AL-41F1S exhausts (x=±0.56)!
       const abPivot = new TransformNode(`${id}_afterburner_pivot`, this.scene);
-      abPivot.position.set(homeTeam === 'RU' ? 0 : -0.018, 2.48, -7.52);
+      abPivot.position.set(homeTeam === 'RU' ? 0 : -0.018, 2.17, -7.52);
       abPivot.parent = root;
 
       const abOffsetsX = homeTeam === 'RU' ? [-0.56, 0.56] : [0];

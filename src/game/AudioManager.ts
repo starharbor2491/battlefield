@@ -273,21 +273,24 @@ export class AudioManager {
   }
 
   public playExplosion(distance = 0, scale = 1.0, pan = 0): void {
-    const isNear = distance <= 16;
+    const safeDist = Number.isFinite(distance) ? Math.max(0, distance) : 0;
+    const safeScale = Number.isFinite(scale) ? Math.max(0.2, Math.min(4.0, scale)) : 1.0;
+    const safePan = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
+    const isNear = safeDist <= 16;
     if (!this.canEmitVoice(isNear ? 'p_boom' : 'ai_boom', isNear ? 55 : 110, isNear)) return;
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
-    const durScale = Math.min(2.35, Math.max(0.55, scale * 0.65 + 0.35));
-    const loudScale = Math.min(2.2, Math.max(0.6, scale * 0.65 + 0.35));
-    const atten = Math.min(1, (distance <= 12 ? 1.0 : 1 / (1 + distance * 0.011)) * loudScale);
+    const durScale = Math.min(2.35, Math.max(0.55, safeScale * 0.65 + 0.35));
+    const loudScale = Math.min(2.2, Math.max(0.6, safeScale * 0.65 + 0.35));
+    const atten = Math.min(1, (safeDist <= 12 ? 1.0 : 1 / (1 + safeDist * 0.011)) * loudScale);
     if (atten < 0.035) return;
     // Realistic speed-of-sound delay for distant explosions
-    const delay = Math.min(0.55, distance / 340);
+    const delay = Math.min(0.55, safeDist / 340);
     const now = this.ctx.currentTime + delay;
 
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(scale >= 2.5 ? 112 : 92, now);
+    osc.frequency.setValueAtTime(safeScale >= 2.5 ? 112 : 92, now);
     osc.frequency.exponentialRampToValueAtTime(16, now + 0.95 * durScale);
     og.gain.setValueAtTime(Math.min(1.0, atten * 0.98), now);
     og.gain.exponentialRampToValueAtTime(0.001, now + 1.05 * durScale);
@@ -300,19 +303,19 @@ export class AudioManager {
     n.buffer = this.noiseBuffer;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(scale >= 2.5 ? 2400 : 1800, now);
+    lp.frequency.setValueAtTime(safeScale >= 2.5 ? 2400 : 1800, now);
     lp.frequency.exponentialRampToValueAtTime(95, now + 1.45 * durScale);
     const ng = this.ctx.createGain();
     ng.gain.setValueAtTime(Math.min(0.98, atten * 0.92), now);
     ng.gain.exponentialRampToValueAtTime(0.001, now + 1.55 * durScale);
     const p = this.ctx.createStereoPanner();
-    p.pan.value = Math.max(-1, Math.min(1, pan));
+    p.pan.value = safePan;
     n.connect(lp);
     lp.connect(ng);
     ng.connect(p);
     p.connect(this.masterGain);
     n.start(now);
-    n.stop(now + 1.5 * scale);
+    n.stop(now + 1.6 * durScale);
   }
 
   /** Iconic crisp Battlefield hitmarker tick + metallic headshot ping + addictive kill chime */

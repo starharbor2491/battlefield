@@ -323,6 +323,11 @@ export class AssetManager {
             mat.roughness = 0.18;
             mat.environmentIntensity = 0.92;
           } else {
+            // Fix GLB exporters (e.g. RU GAZ-2975 Tigr) that mark solid armored hulls as alphaMode: BLEND without depth writes!
+            if (mat.transparencyMode === PBRMaterial.PBRMATERIAL_ALPHABLEND) {
+              mat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
+              mat.alpha = 1.0;
+            }
             mat.metallic = Math.min(mat.metallic ?? 0.28, 0.48);
             mat.roughness = Math.max(mat.roughness ?? 0.64, 0.46);
             mat.environmentIntensity = key === 'heli_ru' ? 1.15 : 0.86;

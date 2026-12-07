@@ -816,6 +816,24 @@ export class HUDController {
     this.bannerPriorityActive = priority;
   }
 
+  /** Clears all live Match 1 HUD banners, kill feed, score rows, and resets default deploy spawn to US HQ! */
+  public resetForNewMatch(): void {
+    this.selectedSpawnId = 'HQ_US';
+    this.bannerTimer = 0;
+    this.bannerPriorityActive = false;
+    this.hitmarkerTimer = 0;
+    this.el.centerBanner.classList.add('hidden');
+    this.el.centerBanner.classList.remove('alert');
+    this.el.killFeed.innerHTML = '';
+    this.el.scoreFeed.innerHTML = '';
+    this.hitmarkerEl.classList.remove('show', 'kill', 'headshot');
+    this.el.lockDiamond.classList.add('hidden');
+    this.el.missileLockHud.classList.add('hidden');
+    this.el.capBanner.classList.add('hidden');
+    this.el.interactPrompt.classList.add('hidden');
+    this.el.airborneChuteBadge.classList.add('hidden');
+  }
+
   public showGameOver(winner: Team, conquest: ConquestMode, player: PlayerController): void {
     const titleEl = document.getElementById('go-title')!;
     const isWin = winner === 'US';
@@ -1845,7 +1863,8 @@ export class HUDController {
       const lowAltWarn = alt > 1.2 && alt < (isJet ? 18 : 12) && vsi < (isJet ? -4.5 : -2.5);
       this.setToggle(e.heliLowAltWarn, 'hidden', !lowAltWarn);
 
-      const horizonTf = `rotate(${((-v.roll * 180) / Math.PI).toFixed(1)}deg) translateY(${(v.pitch * 110).toFixed(1)}px)`;
+      const pitchShiftPx = Math.max(-34, Math.min(34, v.pitch * 68));
+      const horizonTf = `rotate(${((-v.roll * 180) / Math.PI).toFixed(1)}deg) translateY(${pitchShiftPx.toFixed(1)}px)`;
       if (horizonTf !== this.lastHeliHorizonTf) {
         this.lastHeliHorizonTf = horizonTf;
         e.heliHorizon.style.transform = horizonTf;
