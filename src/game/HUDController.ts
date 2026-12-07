@@ -979,11 +979,11 @@ export class HUDController {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('RU', ruX, ruY + 0.5);
-    ctx.fillStyle = 'rgba(8, 13, 20, 0.88)';
-    ctx.fillRect(ruX - 42, ruY + 18, 84, 14);
+    ctx.fillStyle = 'rgba(8, 13, 20, 0.90)';
+    ctx.fillRect(ruX - 44, ruY - 31, 88, 14);
     ctx.fillStyle = '#fca5a5';
     ctx.font = 'bold 9px JetBrains Mono, monospace';
-    ctx.fillText('RU NAVAL BASE', ruX, ruY + 25.5);
+    ctx.fillText('RU NAVAL BASE', ruX, ruY - 23.5);
 
     // Sync clickable spawn buttons
     const nodesEl = this.el.deploySpawnNodes;
@@ -1342,9 +1342,9 @@ export class HUDController {
         this.setText(
           e.javLockStatus,
           lState === 'locked'
-            ? `TOP-ATTACK LOCKED: ${player.lockTargetName} (${player.lockTargetDist}M) — FIRE [LMB]`
+            ? `TOP-ATK LOCKED: ${player.lockTargetName} (${player.lockTargetDist}M)`
             : lState === 'locking'
-            ? `ACQUIRING ${player.lockTargetName} (${pct}%) — HOLD ON TARGET`
+            ? `ACQUIRING ${player.lockTargetName} (${pct}%)`
             : 'SCANNING ARMOR & NAVAL • DIRECT FIRE READY'
         );
         this.setClass(e.javLockStatus, lState === 'locked' ? 'locked' : lState === 'locking' ? 'locking' : '');
@@ -2034,7 +2034,7 @@ export class HUDController {
     }
 
     // Vehicle Interaction Prompt (HIJACK / CAPTURE / ENTER — including naval craft!)
-    if (!v && !anyScoped) {
+    if (!v && !anyScoped && !(showAirborneBadge && player.vehicleToggleCooldown > 0.05)) {
       const nearV = vehicles.getNearestEnterable(player.position);
       if (nearV) {
         this.setToggle(e.interactPrompt, 'hidden', false);

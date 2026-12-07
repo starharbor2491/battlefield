@@ -119,6 +119,7 @@ export interface VehicleInstance {
   lastPilotId: string | null;
   lastPilotTeam: Team | null;
   pilotLingerTimer: number;
+  abandonedTimer: number;
   savedMaterials: Map<AbstractMesh, Material | null>;
   thermalMaterials: PBRMaterial[];
 }
@@ -1347,6 +1348,7 @@ export class VehicleSystem {
       lastPilotId: null,
       lastPilotTeam: null,
       pilotLingerTimer: 0,
+      abandonedTimer: 0,
       savedMaterials,
       thermalMaterials: Array.from(thermalMatSet),
     });
@@ -1502,6 +1504,7 @@ export class VehicleSystem {
       lastPilotId: null,
       lastPilotTeam: null,
       pilotLingerTimer: 0,
+      abandonedTimer: 0,
       savedMaterials,
       thermalMaterials: Array.from(thermalMatSet),
     });
@@ -1554,6 +1557,7 @@ export class VehicleSystem {
       v.lastPilotId = null;
       v.lastPilotTeam = null;
       v.pilotLingerTimer = 0;
+      v.abandonedTimer = 0;
       v.position.copyFrom(v.spawnPos);
       v.velocity.set(0, 0, 0);
       v.yaw = v.spawnYaw;
@@ -1685,8 +1689,9 @@ export class VehicleSystem {
     v.flightThrottle = 0;
     v.velocity.set(0, 0, 0);
     v.isBoosting = false;
-    v.wreckTimer = 18;
-    v.respawnTimer = 34;
+    v.abandonedTimer = 0;
+    v.wreckTimer = 4.6;
+    v.respawnTimer = 5.0;
 
     v.root.setEnabled(true);
     if (v.rotorDisc) v.rotorDisc.setEnabled(false);
@@ -3557,6 +3562,71 @@ export class VehicleSystem {
     v.verticalSpeed = (v.position.y - prevY) / safeDt;
   }
 
+  /** Cleanly respawns a vehicle at its base pad/berth with full HP, full ammo, and pristine visuals. */
+  private respawnVehicleNow(v: VehicleInstance): void {
+    if (v.wreckSmoke) {
+      v.wreckSmoke.dispose();
+      v.wreckSmoke = null;
+    }
+    v.alive = true;
+    v.hp = v.maxHp;
+    v.team = v.homeTeam;
+    v.driverId = null;
+    v.wreckTimer = 0;
+    v.respawnTimer = 0;
+    v.abandonedTimer = 0;
+    v.lastAttackerId = null;
+    v.lastWeaponName = '';
+    v.lastPilotId = null;
+    v.lastPilotTeam = null;
+    v.pilotLingerTimer = 0;
+    v.position.copyFrom(v.spawnPos);
+    v.velocity.set(0, 0, 0);
+    v.yaw = v.spawnYaw;
+    v.turretYaw = v.spawnYaw;
+    v.turretPitch = 0;
+    v.pitch = 0;
+    v.roll = 0;
+    v.rocketsAmmo = v.maxRockets;
+    v.rocketRegenTimer = 0;
+    v.flightThrottle = 0;
+    v.hasLiftedOff = false;
+    v.highAlphaActive = false;
+    v.borderSlowFactor = 1;
+    v.ceilingSlowFactor = 1;
+    v.speedKmh = 0;
+    v.throttleInput = 0;
+    v.boostEnergy = 1;
+    v.isBoosting = false;
+    v.secondaryHeat = 0;
+    v.secondaryOverheated = false;
+    v.collectiveInput = 0;
+    v.verticalSpeed = 0;
+    v.inDeepWater = false;
+    v.subDepth = 0;
+    v.targetSubDepth = 0;
+    v.sonarPingTimer = 0;
+    for (const [m, origMat] of v.savedMaterials) {
+      m.material = origMat;
+    }
+    if (this.thermalActive) {
+      for (let i = 0; i < v.thermalMaterials.length; i++) {
+        const mat = v.thermalMaterials[i];
+        const mName = (mat.name ?? '').toLowerCase();
+        const g = mName.includes('glass') || mName.includes('mirror') ? 0.55 : i % 2 === 0 ? 1.55 : 1.85;
+        mat.emissiveColor.set(g, g * 1.03, g);
+      }
+    }
+    if (v.rotorDisc) v.rotorDisc.setEnabled(true);
+    if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(true);
+    if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
+    if (v.wakeMesh) v.wakeMesh.setEnabled(false);
+    v.root.rotationQuaternion = null;
+    v.root.position.copyFrom(v.position);
+    v.root.rotation.set(0, v.yaw, 0);
+    v.root.setEnabled(true);
+  }
+
   public update(dt: number, soldiers: HitTargetSoldier[], camPos?: Vector3, isZoomed = false): void {
     this.waveClock += dt;
     this.lastSoldiers = soldiers;
@@ -3576,58 +3646,7 @@ export class VehicleSystem {
         }
         v.respawnTimer -= dt;
         if (v.respawnTimer <= 0) {
-          v.alive = true;
-          v.hp = v.maxHp;
-          v.team = v.homeTeam;
-          v.driverId = null;
-          v.lastAttackerId = null;
-          v.lastWeaponName = '';
-          v.lastPilotId = null;
-          v.lastPilotTeam = null;
-          v.pilotLingerTimer = 0;
-          v.position.copyFrom(v.spawnPos);
-          v.velocity.set(0, 0, 0);
-          v.yaw = v.spawnYaw;
-          v.turretYaw = v.spawnYaw;
-          v.turretPitch = 0;
-          v.pitch = 0;
-          v.roll = 0;
-          v.rocketsAmmo = v.maxRockets;
-          v.rocketRegenTimer = 0;
-          v.flightThrottle = 0;
-          v.hasLiftedOff = false;
-          v.highAlphaActive = false;
-          v.borderSlowFactor = 1;
-          v.ceilingSlowFactor = 1;
-          v.speedKmh = 0;
-          v.throttleInput = 0;
-          v.boostEnergy = 1;
-          v.isBoosting = false;
-          v.secondaryHeat = 0;
-          v.secondaryOverheated = false;
-          v.collectiveInput = 0;
-          v.verticalSpeed = 0;
-          v.inDeepWater = false;
-          v.subDepth = 0;
-          v.targetSubDepth = 0;
-          v.sonarPingTimer = 0;
-          for (const [m, origMat] of v.savedMaterials) {
-            m.material = origMat;
-          }
-          if (this.thermalActive) {
-            for (let i = 0; i < v.thermalMaterials.length; i++) {
-              const mat = v.thermalMaterials[i];
-              const mName = (mat.name ?? '').toLowerCase();
-              const g = mName.includes('glass') || mName.includes('mirror') ? 0.55 : i % 2 === 0 ? 1.55 : 1.85;
-              mat.emissiveColor.set(g, g * 1.03, g);
-            }
-          }
-          if (v.rotorDisc) v.rotorDisc.setEnabled(true);
-          if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(true);
-          if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
-          if (v.wakeMesh) v.wakeMesh.setEnabled(false);
-          v.root.rotationQuaternion = null;
-          v.root.setEnabled(true);
+          this.respawnVehicleNow(v);
         }
         continue;
       }
@@ -3636,11 +3655,25 @@ export class VehicleSystem {
         v.lastPilotId = v.driverId;
         v.lastPilotTeam = v.team ?? v.homeTeam;
         v.pilotLingerTimer = 22.0;
-      } else if (v.pilotLingerTimer > 0) {
-        v.pilotLingerTimer = Math.max(0, v.pilotLingerTimer - dt);
-        if (v.pilotLingerTimer <= 0) {
-          v.lastPilotId = null;
-          v.lastPilotTeam = null;
+        v.abandonedTimer = 0;
+      } else {
+        if (v.pilotLingerTimer > 0) {
+          v.pilotLingerTimer = Math.max(0, v.pilotLingerTimer - dt);
+          if (v.pilotLingerTimer <= 0) {
+            v.lastPilotId = null;
+            v.lastPilotTeam = null;
+          }
+        }
+        // Guaranteed 5-second respawn for ANY unmanned vehicle moved away from its spawn pad, left airborne, or submerged!
+        const distSqFromSpawn = Vector3.DistanceSquared(v.position, v.spawnPos);
+        if (distSqFromSpawn > 10 * 10 || v.hasLiftedOff || v.subDepth > 0.5) {
+          v.abandonedTimer += dt;
+          if (v.abandonedTimer >= 5.0) {
+            this.respawnVehicleNow(v);
+            continue;
+          }
+        } else {
+          v.abandonedTimer = 0;
         }
       }
 

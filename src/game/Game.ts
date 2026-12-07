@@ -443,10 +443,10 @@ export class BattlefieldGame {
     if (this.lastThermalState) return;
     const ip = this.pipeline.imageProcessing;
     if (active) {
-      this.sunLight.intensity = 1.75;
-      this.hemiLight.diffuse.set(0.16, 0.58, 0.74);
-      this.hemiLight.intensity = 0.72;
-      this.scene.environmentIntensity = 0.42;
+      this.sunLight.intensity = 0.55;
+      this.hemiLight.diffuse.set(0.18, 0.62, 0.78);
+      this.hemiLight.intensity = 0.88;
+      this.scene.environmentIntensity = 0.36;
       this.scene.clearColor.set(0.03, 0.16, 0.25, 1);
       this.scene.fogColor.set(0.04, 0.22, 0.34);
       this.scene.fogDensity = 0.0135;
@@ -1055,6 +1055,8 @@ export class BattlefieldGame {
           secondaryHeat: Number(v.secondaryHeat.toFixed(2)),
           rocketsAmmo: v.rocketsAmmo,
           driverId: v.driverId,
+          respawnTimer: Number(v.respawnTimer.toFixed(2)),
+          abandonedTimer: Number(v.abandonedTimer.toFixed(2)),
           isClearAtSpawn: this.destruction.isOBBClear(
             v.position.x,
             v.position.y,

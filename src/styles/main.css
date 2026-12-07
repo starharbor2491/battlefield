@@ -448,6 +448,11 @@ html, body {
   color: #bbf7d0;
 }
 
+#jav-lock-status {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 #jav-lock-status.locking { color: #fde047; font-weight: 700; }
 #jav-lock-status.locked { color: #ff6b52; font-weight: 700; text-shadow: 0 0 8px rgba(255, 90, 54, 0.75); }
 
@@ -1976,7 +1981,7 @@ html, body {
 /* Interaction Prompt */
 #interact-prompt {
   position: absolute;
-  bottom: 24%;
+  bottom: 23.5%;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -2051,7 +2056,7 @@ html, body {
 /* Compact Launcher IR Seeker HUD Strip */
 #missile-lock-hud {
   position: absolute;
-  bottom: 29%;
+  bottom: 32%;
   left: 50%;
   transform: translateX(-50%);
   width: 276px;
@@ -2103,7 +2108,7 @@ html, body {
 /* Optional Parachute & Momentum-Preserving Freefall Telemetry Pill */
 #airborne-chute-badge {
   position: absolute;
-  bottom: 24%;
+  bottom: 15.5%;
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
