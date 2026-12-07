@@ -19,12 +19,19 @@ import {
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  AI_HELI_CEILING_LIMIT,
+  AI_HELI_CEILING_START,
+  HELI_CEILING_LIMIT,
+  HELI_CEILING_START,
   HQ_SPAWNS,
   isNavalVehicle,
+  JET_CEILING_LIMIT,
+  JET_CEILING_START,
   MAP_HALF,
   NAVAL_BERTHS,
   OBJECTIVES,
   stepZenoBorderCoord,
+  stepZenoCeiling,
   Team,
   VehicleType,
   wrapAnglePi,
@@ -82,6 +89,7 @@ export interface VehicleInstance {
   primaryReloadTime: number;
   secondaryCooldown: number;
   cmCooldown: number; // IR Smoke, Flares, Chaff or Acoustic Decoy
+  cmActiveTimer: number; // Active countermeasure spoofing window for incoming Stinger/Javelin missiles
   rocketsAmmo: number;
   maxRockets: number;
   rocketRegenTimer: number;
@@ -93,6 +101,7 @@ export interface VehicleInstance {
   targetSubDepth: number;
   sonarPingTimer: number;
   borderSlowFactor: number;
+  ceilingSlowFactor: number;
   spottedUntil: number;
   isFirstPersonCam: boolean;
   isThermalOptic: boolean;
@@ -107,6 +116,9 @@ export interface VehicleInstance {
   inDeepWater: boolean;
   lastAttackerId: string | null;
   lastWeaponName: string;
+  lastPilotId: string | null;
+  lastPilotTeam: Team | null;
+  pilotLingerTimer: number;
   savedMaterials: Map<AbstractMesh, Material | null>;
   thermalMaterials: PBRMaterial[];
 }
@@ -137,6 +149,9 @@ interface TriangleBucket {
  */
 export class VehicleSystem {
   public vehicles: VehicleInstance[] = [];
+  public onPlayerShake?: (amt: number) => void;
+  private lastSoldiers: HitTargetSoldier[] = [];
+  private lastCamPos = new Vector3();
   private rotorDiscMat: StandardMaterial;
   private afterburnerMat: StandardMaterial;
   private afterburnerCoreMat: StandardMaterial;
@@ -1302,6 +1317,7 @@ export class VehicleSystem {
       primaryReloadTime: type === 'tank' ? 3.2 : type === 'jet' ? 0.055 : type === 'jeep' ? 0.095 : 0.11,
       secondaryCooldown: 0,
       cmCooldown: 0,
+      cmActiveTimer: 0,
       rocketsAmmo: type === 'jet' ? 8 : 12,
       maxRockets: type === 'jet' ? 8 : 12,
       rocketRegenTimer: 0,
@@ -1313,6 +1329,7 @@ export class VehicleSystem {
       targetSubDepth: 0,
       sonarPingTimer: 0,
       borderSlowFactor: 1,
+      ceilingSlowFactor: 1,
       spottedUntil: 0,
       isFirstPersonCam: false,
       isThermalOptic: false,
@@ -1327,6 +1344,9 @@ export class VehicleSystem {
       inDeepWater: false,
       lastAttackerId: null,
       lastWeaponName: '',
+      lastPilotId: null,
+      lastPilotTeam: null,
+      pilotLingerTimer: 0,
       savedMaterials,
       thermalMaterials: Array.from(thermalMatSet),
     });
@@ -1452,6 +1472,7 @@ export class VehicleSystem {
       primaryReloadTime: primaryReload,
       secondaryCooldown: 0,
       cmCooldown: 0,
+      cmActiveTimer: 0,
       rocketsAmmo: maxOrd,
       maxRockets: maxOrd,
       rocketRegenTimer: 0,
@@ -1463,6 +1484,7 @@ export class VehicleSystem {
       targetSubDepth: 0,
       sonarPingTimer: 0,
       borderSlowFactor: 1,
+      ceilingSlowFactor: 1,
       spottedUntil: 0,
       isFirstPersonCam: false,
       isThermalOptic: false,
@@ -1477,6 +1499,9 @@ export class VehicleSystem {
       inDeepWater: false,
       lastAttackerId: null,
       lastWeaponName: '',
+      lastPilotId: null,
+      lastPilotTeam: null,
+      pilotLingerTimer: 0,
       savedMaterials,
       thermalMaterials: Array.from(thermalMatSet),
     });
@@ -1500,6 +1525,7 @@ export class VehicleSystem {
       v.primaryCooldown = 0;
       v.secondaryCooldown = 0;
       v.cmCooldown = 0;
+      v.cmActiveTimer = 0;
       v.rocketsAmmo = v.maxRockets;
       v.rocketRegenTimer = 0;
       v.hoverAssist = false;
@@ -1510,6 +1536,7 @@ export class VehicleSystem {
       v.targetSubDepth = 0;
       v.sonarPingTimer = 0;
       v.borderSlowFactor = 1;
+      v.ceilingSlowFactor = 1;
       v.spottedUntil = 0;
       v.isFirstPersonCam = false;
       v.isThermalOptic = false;
@@ -1524,6 +1551,9 @@ export class VehicleSystem {
       v.inDeepWater = false;
       v.lastAttackerId = null;
       v.lastWeaponName = '';
+      v.lastPilotId = null;
+      v.lastPilotTeam = null;
+      v.pilotLingerTimer = 0;
       v.position.copyFrom(v.spawnPos);
       v.velocity.set(0, 0, 0);
       v.yaw = v.spawnYaw;
@@ -1616,6 +1646,8 @@ export class VehicleSystem {
         halfLength: v.halfLength,
         height: v.height,
         alive: v.alive,
+        cmActive: v.cmActiveTimer > 0,
+        velocity: v.velocity,
         onHit: (damage, attackerId, weaponName, _hitPos, isRearHit) => {
           if (!v.alive) return;
           v.hp -= damage;
@@ -1636,6 +1668,7 @@ export class VehicleSystem {
         t.yaw = v.yaw;
         t.halfWidth = v.halfWidth;
         t.halfLength = v.halfLength;
+        t.cmActive = v.cmActiveTimer > 0;
         t.forward.set(Math.sin(v.yaw), 0, Math.cos(v.yaw));
       }
     }
@@ -1649,6 +1682,8 @@ export class VehicleSystem {
     v.isFirstPersonCam = false;
     v.isThermalOptic = false;
     v.speedKmh = 0;
+    v.flightThrottle = 0;
+    v.velocity.set(0, 0, 0);
     v.isBoosting = false;
     v.wreckTimer = 18;
     v.respawnTimer = 34;
@@ -1685,6 +1720,148 @@ export class VehicleSystem {
     const camPos = this.scene.activeCamera?.globalPosition;
     const dist = camPos ? Vector3.Distance(v.position, camPos) : 0;
     this.audio.playExplosion(dist, 1.45);
+  }
+
+  /**
+   * High-speed kinetic crash & ramming detonation handler (piloted OR ghost-riding unmanned vehicles!):
+   * - Applies kinetic damage to the crashing vehicle and any struck vehicle.
+   * - Above class crash speed (or when HP drops <= 0), detonates in a full AoE fireball via ballistics.applyExplosion(),
+   *   dealing blast damage to nearby soldiers, vehicles, destructible walls/trees & Levolution tower legs,
+   *   while crediting the active or recently-bailed pilot (`lastPilotId`)!
+   */
+  private triggerVehicleCrashImpact(
+    v: VehicleInstance,
+    impactSpeed: number,
+    impactPos: Vector3,
+    otherVehicle: VehicleInstance | null = null,
+    isGroundOrWater = false
+  ): boolean {
+    if (!v.alive) return true;
+    const isJet = v.type === 'jet';
+    const isHeli = v.type === 'helicopter';
+    const isNaval = isNavalVehicle(v.type);
+    const isTank = v.type === 'tank';
+
+    const dmgThresh = isJet ? 14 : isHeli ? 11 : isTank ? 16 : isNaval ? 13 : 14.5;
+    const instaBoomThresh = isJet ? 24 : isHeli ? 18 : isTank ? 999 : isNaval ? 22 : 22;
+
+    // Allow heavy tanks ramming lighter vehicles above 9.5 m/s to deal crushing ram damage without damaging themselves
+    const heavyRamOnly = isTank && Boolean(otherVehicle) && impactSpeed >= 9.5 && impactSpeed < dmgThresh;
+    if (impactSpeed < dmgThresh && !heavyRamOnly) return false;
+
+    const pilotId = v.driverId ?? v.lastPilotId ?? 'environment';
+    const pilotTeam: Team = (v.driverId ? v.team : v.lastPilotTeam) ?? v.homeTeam;
+    const weaponTag = isJet
+      ? 'JET CRASH IMPACT'
+      : isHeli
+      ? 'CHOPPER CRASH IMPACT'
+      : isNaval
+      ? 'NAVAL RAM IMPACT'
+      : 'HIGH-SPEED RAM';
+
+    const fxPos = impactPos.clone();
+
+    // 1. Direct kinetic ramming damage to struck vehicle (scaled by relative mass!)
+    if (otherVehicle && otherVehicle.alive) {
+      const mV = this.getVehicleMass(v.type);
+      const mO = this.getVehicleMass(otherVehicle.type);
+      const massRatio = Math.max(0.35, Math.min(3.5, mV / Math.max(1, mO)));
+      const ramDmg = Math.max(25, (impactSpeed - 7.5) * (isJet ? 24 : isHeli ? 20 : 18) * massRatio);
+      const otherTarget = this.cachedHitTargets.find((t) => t.id === otherVehicle.id);
+      if (otherTarget && otherTarget.alive) {
+        otherTarget.onHit(ramDmg, pilotId, weaponTag, fxPos, false);
+      } else {
+        otherVehicle.hp -= ramDmg;
+        if (otherVehicle.hp <= 0 && otherVehicle.alive) {
+          otherVehicle.lastAttackerId = pilotId;
+          otherVehicle.lastWeaponName = weaponTag;
+          this.destroyVehicle(otherVehicle);
+        }
+      }
+      if (heavyRamOnly) {
+        this.vfx.spawnImpact(fxPos, Vector3.Up(), 'metal');
+        return false;
+      }
+    }
+
+    // 2. Self hull damage or instant catastrophic fireball detonation at extreme crash speed!
+    const selfDmg =
+      impactSpeed >= instaBoomThresh
+        ? v.hp + 500
+        : (impactSpeed - dmgThresh + 2.5) * (isJet ? 30 : isHeli ? 28 : isTank ? 18 : 26);
+
+    v.hp -= selfDmg;
+    v.lastAttackerId = pilotId;
+    v.lastWeaponName = weaponTag;
+
+    if (v.hp <= 0) {
+      const blastRadius = isJet ? 19 : isHeli ? 16 : isNaval ? 15 : 13;
+      const blastDmg = isJet ? 320 : isHeli ? 260 : isNaval ? 250 : 210;
+      const vehMult = isJet ? 2.2 : isHeli ? 2.0 : isNaval ? 1.8 : 1.65;
+
+      // Mark `v` destroyed BEFORE applyExplosion so `v` isn't double-destroyed while AoE hits everything nearby!
+      this.destroyVehicle(v);
+
+      this.ballistics.applyExplosion(
+        fxPos,
+        blastRadius,
+        blastDmg,
+        vehMult,
+        pilotId,
+        pilotTeam,
+        weaponTag,
+        this.lastSoldiers,
+        this.cachedHitTargets,
+        this.lastCamPos,
+        this.onPlayerShake ?? (() => {})
+      );
+      if (
+        isGroundOrWater &&
+        fxPos.y <= this.terrain.waterLevel + 2.0 &&
+        this.terrain.getWaterDepthAt(fxPos.x, fxPos.y, fxPos.z) > 0.6
+      ) {
+        this.vfx.spawnWaterSplash(new Vector3(fxPos.x, this.terrain.waterLevel, fxPos.z), 2.4);
+      }
+      return true;
+    }
+
+    // Non-lethal hard high-speed impact: sparks + shock bang!
+    this.vfx.spawnImpact(fxPos, Vector3.Up(), 'metal');
+    if (impactSpeed >= dmgThresh + 3) {
+      this.vfx.spawnExplosion(fxPos, 0.72);
+      const dist = Vector3.Distance(fxPos, this.lastCamPos);
+      this.audio.playExplosion(dist, 0.62);
+    }
+    return false;
+  }
+
+  /** Fast 3D air-to-vehicle & air-to-air ramming check for piloted AND lingering unmanned aircraft! */
+  private checkAirVehicleRamming(v: VehicleInstance): boolean {
+    if (!v.alive) return true;
+    const speed = v.velocity.length();
+    if (speed < 10) return false;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const o = this.vehicles[i];
+      if (o === v || !o.alive) continue;
+      const dx = v.position.x - o.position.x;
+      const dz = v.position.z - o.position.z;
+      const sumR = v.radius * 0.78 + o.radius * 0.85;
+      if (dx * dx + dz * dz > sumR * sumR) continue;
+      if (v.position.y > o.position.y + o.height + 1.2 || v.position.y + v.height < o.position.y - 0.8) continue;
+      const relVx = v.velocity.x - o.velocity.x;
+      const relVy = v.velocity.y - o.velocity.y;
+      const relVz = v.velocity.z - o.velocity.z;
+      const relSpeed = Math.hypot(relVx, relVy, relVz);
+      if (relSpeed >= 11) {
+        this.tmpFxPos.set(
+          (v.position.x + o.position.x) * 0.5,
+          (v.position.y + o.position.y) * 0.5 + 1.2,
+          (v.position.z + o.position.z) * 0.5
+        );
+        return this.triggerVehicleCrashImpact(v, relSpeed, this.tmpFxPos, o, false);
+      }
+    }
+    return false;
   }
 
   /** Converges muzzle fire direction directly onto the 3D crosshair target point (clamped so shots never fire backward!). */
@@ -2186,7 +2363,7 @@ export class VehicleSystem {
         team,
         ownerId: attackerId,
         weaponName: v.homeTeam === 'RU' ? 'KALIBR VLS MISSILE' : 'TOMAHAWK VLS MISSILE',
-        kind: 'rocket',
+        kind: 'missile',
         splashRadius: 13.0,
         splashDamage: 185,
         vehicleDamageMult: 1.95,
@@ -2242,7 +2419,7 @@ export class VehicleSystem {
           : v.homeTeam === 'RU'
           ? 'S-8 ROCKETS'
           : 'HYDRA ROCKETS',
-        kind: 'rocket',
+        kind: isJet ? 'missile' : 'rocket',
         splashRadius: isJet ? 11.5 : 9.0,
         splashDamage: isJet ? 150 : 120,
         vehicleDamageMult: isJet ? 1.85 : 1.65,
@@ -2258,6 +2435,7 @@ export class VehicleSystem {
   public triggerCountermeasure(v: VehicleInstance): boolean {
     if (!v.alive || v.cmCooldown > 0) return false;
     v.cmCooldown = 12;
+    v.cmActiveTimer = 3.2;
     if (v.type === 'helicopter' || v.type === 'jet') {
       this.tmpFxPos.set(v.position.x, v.position.y + 0.5, v.position.z);
       this.vfx.spawnFlares(this.tmpFxPos);
@@ -2277,7 +2455,7 @@ export class VehicleSystem {
    * - Patrol Boat: fast planing hull + [SHIFT] waterjet boost (68 km/h!) + bow lift on plane
    * - Warship: commanding destroyer momentum (40 km/h) + steady deck gun firing platform
    * - Submarine: true 3D ballast dive/ascend ([SHIFT] Ascend / [CTRL] Dive down to -20m, seabed-safe!)
-   * - Smooth coastline shoal deflection + OBB pier/ship collisions + Zeno's Paradox open-ocean border!
+   * - Continuous seabed-gradient coastline contour sliding + automatic seaward refloat (IMPOSSIBLE to get beached/stuck!)
    */
   public driveNavalVessel(
     v: VehicleInstance,
@@ -2321,6 +2499,10 @@ export class VehicleSystem {
       }
       const prevDepth = v.subDepth;
       v.subDepth += (v.targetSubDepth - v.subDepth) * Math.min(1, dt * 3.4);
+      if (v.subDepth > maxSafeDepth + 0.25) {
+        // Auto-surface smoothly over underwater shelves so submerged subs NEVER snag underwater ridges!
+        v.subDepth += (maxSafeDepth - v.subDepth) * Math.min(1, dt * 8.0);
+      }
       v.verticalSpeed = (prevDepth - v.subDepth) / Math.max(0.001, dt);
 
       // Subtle periodic active sonar ping when player drives submerged submarine
@@ -2338,17 +2520,17 @@ export class VehicleSystem {
     }
 
     const maxFwd = isBoat ? (v.isBoosting ? 24.5 : 18.5) : isSub ? (v.subDepth > 2.0 ? 11.5 : 13.0) : 12.2;
-    const maxRev = isBoat ? 8.5 : 5.5;
-    const accel = isBoat ? (v.isBoosting ? 18.0 : 12.5) : isSub ? 5.8 : 4.8;
-    const turnRate = isBoat ? 1.55 : isSub ? 0.68 : 0.56;
+    const maxRev = isBoat ? 12.5 : 6.4;
+    const accel = isBoat ? (v.isBoosting ? 18.0 : 12.5) : isSub ? 5.8 : 5.2;
+    const turnRate = isBoat ? 1.55 : isSub ? 0.72 : 0.62;
 
     const preSinY = Math.sin(v.yaw);
     const preCosY = Math.cos(v.yaw);
     const curFwd = v.velocity.x * preSinY + v.velocity.z * preCosY;
 
-    // Rudder helm turning (boats turn sharply; warships & subs turn smoothly even at slow steerageway!)
+    // Rudder helm turning (responsive even from rest near shore so players can ALWAYS turn off a beach!)
     if (Math.abs(steer) > 0.01) {
-      const steerAuth = isBoat ? Math.min(1, Math.abs(curFwd) / 3.5 + 0.38) : Math.min(1, Math.abs(curFwd) / 3.0 + 0.45);
+      const steerAuth = isBoat ? Math.min(1, Math.abs(curFwd) / 3.5 + 0.45) : Math.min(1, Math.abs(curFwd) / 3.0 + 0.55);
       const revSign = curFwd < -0.8 ? -1 : 1;
       v.yaw = wrapAnglePi(v.yaw + steer * turnRate * steerAuth * revSign * dt);
     }
@@ -2378,36 +2560,64 @@ export class VehicleSystem {
     const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, navStart, navLimit);
     const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, navStart, navLimit);
     v.borderSlowFactor = Math.min(zx.factor, zz.factor);
+    v.ceilingSlowFactor = 1;
 
     let candX = Math.max(-navLimit, Math.min(navLimit, zx.next));
     let candZ = Math.max(-navLimit, Math.min(navLimit, zz.next));
 
-    // Coastline & shallow shoal grounding guard (check bow, center & stern against min keel draft!)
-    const minDraft = isBoat ? 1.2 : isSub ? Math.max(2.6, v.subDepth + 1.8) : 2.8;
-    const checkDraftAt = (tx: number, tz: number): boolean => {
-      const bowX = tx + sinY * (v.halfLength * 0.78);
-      const bowZ = tz + cosY * (v.halfLength * 0.78);
-      const stnX = tx - sinY * (v.halfLength * 0.78);
-      const stnZ = tz - cosY * (v.halfLength * 0.78);
+    // Continuous Coastline Clearance & Seaward Gradient Refloat (ships NEVER get stuck or beached on shore!)
+    const minDraft = isBoat ? 1.05 : isSub ? Math.max(2.1, v.subDepth + 1.4) : 2.3;
+    const evalClearance = (tx: number, tz: number, yawA: number): number => {
+      const sy = Math.sin(yawA);
+      const cy = Math.cos(yawA);
+      const hL = v.halfLength * 0.74;
       const dC = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx, tz);
-      const dB = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(bowX, bowZ);
-      const dS = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(stnX, stnZ);
-      return dC >= minDraft && dB >= minDraft * 0.85 && dS >= minDraft * 0.85;
+      const dB = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx + sy * hL, tz + cy * hL);
+      const dS = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx - sy * hL, tz - cy * hL);
+      return Math.min(dC, dB + 0.35, dS + 0.35);
+    };
+    const seawardGradient = (tx: number, tz: number): { nx: number; nz: number } => {
+      const eps = 4.5;
+      const dR = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx + eps, tz);
+      const dL = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx - eps, tz);
+      const dU = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx, tz + eps);
+      const dD = this.terrain.waterLevel - this.terrain.getGroundHeightOnly(tx, tz - eps);
+      const gx = dR - dL;
+      const gz = dU - dD;
+      const gl = Math.hypot(gx, gz);
+      return gl > 1e-4 ? { nx: gx / gl, nz: gz / gl } : { nx: -tx / Math.max(1, Math.hypot(tx, tz)), nz: -tz / Math.max(1, Math.hypot(tx, tz)) };
     };
 
-    if (!checkDraftAt(candX, candZ)) {
-      // Allow smooth sliding along the coastline contour instead of hard sticking!
-      if (checkDraftAt(candX, prevZ)) {
-        candZ = prevZ;
-        v.velocity.z *= 0.25;
-      } else if (checkDraftAt(prevX, candZ)) {
-        candX = prevX;
-        v.velocity.x *= 0.25;
+    const prevClear = evalClearance(prevX, prevZ, v.yaw);
+    const candClear = evalClearance(candX, candZ, v.yaw);
+
+    if (candClear < minDraft) {
+      if (candClear > prevClear + 0.005) {
+        // Moving toward deeper open water (backing off or turning away from shore): ALWAYS PERMITTED!
       } else {
-        candX = prevX;
-        candZ = prevZ;
-        v.velocity.x *= -0.22;
-        v.velocity.z *= -0.22;
+        // Project motion smoothly along curved coastline contour (strip ONLY shoreward velocity component!)
+        const grad = seawardGradient(candX, candZ);
+        const stepX = candX - prevX;
+        const stepZ = candZ - prevZ;
+        const intoShore = stepX * grad.nx + stepZ * grad.nz;
+        if (intoShore < 0) {
+          candX = prevX + (stepX - grad.nx * intoShore);
+          candZ = prevZ + (stepZ - grad.nz * intoShore);
+        }
+        const velIntoShore = v.velocity.x * grad.nx + v.velocity.z * grad.nz;
+        if (velIntoShore < 0) {
+          v.velocity.x -= grad.nx * velIntoShore;
+          v.velocity.z -= grad.nz * velIntoShore;
+          v.velocity.x *= 0.90;
+          v.velocity.z *= 0.90;
+        }
+        // If still shallower than minDraft after tangent slide, gently float outward along seaward gradient!
+        const postSlideClear = evalClearance(candX, candZ, v.yaw);
+        if (postSlideClear < minDraft) {
+          const push = Math.min(2.2, (minDraft - postSlideClear) * 0.48 + 0.14) * Math.min(1, dt * 10);
+          candX += grad.nx * push;
+          candZ += grad.nz * push;
+        }
       }
     }
 
@@ -2422,20 +2632,25 @@ export class VehicleSystem {
       v.halfLength,
       v.yaw,
       this.tmpColRes,
-      false,
-      true
+      0,
+      true,
+      0.18
     );
     candX = colRes.x;
     candZ = colRes.z;
     if (colRes.hit) {
       const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
       if (vn < 0) {
-        v.velocity.x -= 1.2 * vn * colRes.normalX;
-        v.velocity.z -= 1.2 * vn * colRes.normalZ;
+        if (-vn >= 13) {
+          this.tmpFxPos.set(candX, waterlineY + 1.2, candZ);
+          if (this.triggerVehicleCrashImpact(v, -vn, this.tmpFxPos, null, false)) return;
+        }
+        v.velocity.x -= 1.08 * vn * colRes.normalX;
+        v.velocity.z -= 1.08 * vn * colRes.normalZ;
       }
     }
 
-    // Ship-vs-Ship OBB SAT separation
+    // Ship-vs-Ship OBB SAT separation & high-speed naval ramming!
     for (let oi = 0; oi < this.vehicles.length; oi++) {
       const other = this.vehicles[oi];
       if (other === v || !other.alive || !isNavalVehicle(other.type)) continue;
@@ -2458,12 +2673,33 @@ export class VehicleSystem {
       if (hit) {
         candX += this.tmpSat.normalX * (this.tmpSat.pen + 0.04);
         candZ += this.tmpSat.normalZ * (this.tmpSat.pen + 0.04);
+        const relClosing = -(
+          (v.velocity.x - other.velocity.x) * this.tmpSat.normalX +
+          (v.velocity.z - other.velocity.z) * this.tmpSat.normalZ
+        );
         const vn = v.velocity.x * this.tmpSat.normalX + v.velocity.z * this.tmpSat.normalZ;
         if (vn < 0) {
           v.velocity.x -= 1.15 * vn * this.tmpSat.normalX;
           v.velocity.z -= 1.15 * vn * this.tmpSat.normalZ;
         }
+        if (relClosing >= 13) {
+          this.tmpFxPos.set(
+            (candX + other.position.x) * 0.5,
+            waterlineY + 1.4,
+            (candZ + other.position.z) * 0.5
+          );
+          if (this.triggerVehicleCrashImpact(v, relClosing, this.tmpFxPos, other, false)) return;
+        }
       }
+    }
+
+    // Final seaward refloat failsafe (guarantees post-OBB/ship-SAT pushout NEVER beaches a vessel onto a sandbar!)
+    const finalClear = evalClearance(candX, candZ, v.yaw);
+    if (finalClear < minDraft) {
+      const grad = seawardGradient(candX, candZ);
+      const refloat = Math.min(2.6, (minDraft - finalClear) * 0.55 + 0.25) * Math.min(1, dt * 12);
+      candX = Math.max(-navLimit, Math.min(navLimit, candX + grad.nx * refloat));
+      candZ = Math.max(-navLimit, Math.min(navLimit, candZ + grad.nz * refloat));
     }
 
     v.position.x = candX;
@@ -2549,6 +2785,7 @@ export class VehicleSystem {
     const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, borderStart, borderLimit);
     const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, borderStart, borderLimit);
     v.borderSlowFactor = Math.min(zx.factor, zz.factor);
+    v.ceilingSlowFactor = 1;
 
     // Deep-water submersion failsafe: if a ground vehicle ever drops into deep ocean (>2.5m), flood engine & destroy cleanly!
     if (depth > 2.55) {
@@ -2565,32 +2802,65 @@ export class VehicleSystem {
     let nextX = zx.next;
     let nextZ = zz.next;
 
-    // Ground vehicles wade coastal shallows up to 1.85m, then smoothly deflect along the shoreline (NEVER cruise on the -21m seabed!)
-    const canGroundOccupy = (cx: number, cz: number, refY = v.position.y): boolean => {
+    // Ground vehicles wade coastal shallows up to 1.85m, ALWAYS allow reversing/steering back toward dry land,
+    // and smoothly slide along curved island shorelines instead of dead-stopping!
+    const evalGroundWaterDepth = (cx: number, cz: number, refY = v.position.y): number => {
       const w = this.terrain.getWalkableHeightAt(cx, refY, cz);
-      if (w.onBridge) return true;
-      return this.terrain.waterLevel - w.y <= 1.85;
+      if (w.onBridge) return 0;
+      return Math.max(0, this.terrain.waterLevel - w.y);
     };
-    const wasSafeStart = canGroundOccupy(prevX, prevZ);
-    if (!canGroundOccupy(nextX, nextZ)) {
-      if (canGroundOccupy(nextX, prevZ)) {
-        nextZ = prevZ;
-        v.velocity.z *= 0.15;
-      } else if (canGroundOccupy(prevX, nextZ)) {
-        nextX = prevX;
-        v.velocity.x *= 0.15;
+    const canGroundOccupy = (cx: number, cz: number, refY = v.position.y): boolean => evalGroundWaterDepth(cx, cz, refY) <= 1.85;
+    const prevDepth = evalGroundWaterDepth(prevX, prevZ);
+    const candDepth = evalGroundWaterDepth(nextX, nextZ);
+    const wasSafeStart = prevDepth <= 1.85;
+    if (candDepth > 1.85 && candDepth >= prevDepth - 0.005) {
+      // Project along curved shoreline contour using terrain landward gradient!
+      const eps = 3.0;
+      const gx = this.terrain.getGroundHeightOnly(nextX + eps, nextZ) - this.terrain.getGroundHeightOnly(nextX - eps, nextZ);
+      const gz = this.terrain.getGroundHeightOnly(nextX, nextZ + eps) - this.terrain.getGroundHeightOnly(nextX, nextZ - eps);
+      const gl = Math.hypot(gx, gz);
+      if (gl > 1e-4) {
+        const lnx = gx / gl;
+        const lnz = gz / gl;
+        const stepX = nextX - prevX;
+        const stepZ = nextZ - prevZ;
+        const intoSea = stepX * lnx + stepZ * lnz;
+        if (intoSea < 0) {
+          const slideX = prevX + (stepX - lnx * intoSea);
+          const slideZ = prevZ + (stepZ - lnz * intoSea);
+          if (evalGroundWaterDepth(slideX, slideZ) <= Math.max(1.85, prevDepth)) {
+            nextX = slideX;
+            nextZ = slideZ;
+          } else {
+            nextX = prevX;
+            nextZ = prevZ;
+          }
+        }
+        const velIntoSea = v.velocity.x * lnx + v.velocity.z * lnz;
+        if (velIntoSea < 0) {
+          v.velocity.x -= lnx * velIntoSea;
+          v.velocity.z -= lnz * velIntoSea;
+          v.velocity.x *= 0.85;
+          v.velocity.z *= 0.85;
+        }
       } else {
         nextX = prevX;
         nextZ = prevZ;
-        v.velocity.x *= -0.18;
-        v.velocity.z *= -0.18;
+        v.velocity.x *= -0.15;
+        v.velocity.z *= -0.15;
       }
     }
 
     const candY = this.terrain.getWalkableHeightAt(nextX, v.position.y, nextZ).y;
 
-    // Exact 2D OBB-vs-OBB SAT + OBB-vs-Cylinder collisions matching exact hull width & length!
-    const crushWalls = v.type === 'tank' && Math.abs(nextSpeed) >= 2.2;
+    // Exact 2D OBB-vs-OBB SAT + OBB-vs-Cylinder with realistic 0.42m chassis clearance & tiered destructible crushing!
+    // Tanks crush walls, barriers, crates, barrels & trees at ANY moving/throttling speed; Humvees smash through crates & barrels!
+    const crushLevel: 0 | 1 | 2 =
+      v.type === 'tank' && (Math.abs(nextSpeed) >= 0.35 || Math.abs(throttle) > 0.2)
+        ? 2
+        : v.type === 'jeep' && (Math.abs(nextSpeed) >= 1.6 || Math.abs(throttle) > 0.35)
+        ? 1
+        : 0;
     const colRes = this.destruction.resolveOBBCollisions(
       nextX,
       candY,
@@ -2600,8 +2870,9 @@ export class VehicleSystem {
       v.halfLength,
       v.yaw,
       this.tmpColRes,
-      crushWalls,
-      true
+      crushLevel,
+      true,
+      0.42
     );
 
     v.position.x = Math.max(-borderLimit, Math.min(borderLimit, colRes.x));
@@ -2609,13 +2880,17 @@ export class VehicleSystem {
     v.position.y = this.terrain.getWalkableHeightAt(v.position.x, candY, v.position.z).y;
 
     if (colRes.hit) {
-      // Smooth wall-tangent sliding (NEVER reverse-bounce into a trap!)
+      // Smooth wall-tangent sliding (NEVER reverse-bounce into a trap!) + high-speed crash damage/explosion!
       const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
       if (vn < 0) {
+        if (-vn >= 14.5) {
+          this.tmpFxPos.set(v.position.x, v.position.y + 1.2, v.position.z);
+          if (this.triggerVehicleCrashImpact(v, -vn, this.tmpFxPos, null, false)) return;
+        }
         v.velocity.x -= vn * colRes.normalX;
         v.velocity.z -= vn * colRes.normalZ;
-        v.velocity.x *= 0.88;
-        v.velocity.z *= 0.88;
+        v.velocity.x *= 0.90;
+        v.velocity.z *= 0.90;
       }
     }
 
@@ -2685,8 +2960,9 @@ export class VehicleSystem {
         o.halfLength,
         o.yaw,
         this.tmpColRes,
-        false,
-        true
+        0,
+        true,
+        0.42
       );
       o.position.x = Math.max(-borderLimit, Math.min(borderLimit, oCol.x));
       o.position.z = Math.max(-borderLimit, Math.min(borderLimit, oCol.z));
@@ -2708,8 +2984,13 @@ export class VehicleSystem {
         o.velocity.x -= nx * impulse * wO;
         o.velocity.z -= nz * impulse * wO;
 
-        if (closing > 8.5 && massV > massO * 2 && o.team !== v.team) {
-          o.hp = Math.max(1, o.hp - (closing - 7.5) * 3.5);
+        if (closing >= 9.5) {
+          this.tmpFxPos.set(
+            (v.position.x + o.position.x) * 0.5,
+            Math.max(v.position.y, o.position.y) + 1.2,
+            (v.position.z + o.position.z) * 0.5
+          );
+          if (this.triggerVehicleCrashImpact(v, closing, this.tmpFxPos, o, false)) return;
         }
       }
     }
@@ -2718,24 +2999,21 @@ export class VehicleSystem {
     const walk = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z);
     v.position.y = walk.y;
 
-    // Slope check & smooth Caspian Valley pitch/roll alignment (NEVER shove ground vehicles downhill into deep water!)
+    // Sheer cliff-only slope guard (norm.y < 0.36 = >69° sheer cliff; tanks & 4x4 Humvees climb all normal island hills smoothly!)
     let norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
-    if (norm.y < 0.58) {
-      const push = (0.58 - norm.y) * 14 * dt;
+    if (!walk.onBridge && norm.y < 0.36) {
+      const push = (0.36 - norm.y) * 10 * dt;
       const slopeX = Math.max(-borderLimit, Math.min(borderLimit, v.position.x + norm.x * push));
       const slopeZ = Math.max(-borderLimit, Math.min(borderLimit, v.position.z + norm.z * push));
       if (canGroundOccupy(slopeX, slopeZ)) {
         v.position.x = slopeX;
         v.position.z = slopeZ;
         needsPostPushColliderResolve = true;
-      } else {
-        v.velocity.x *= 0.4;
-        v.velocity.z *= 0.4;
       }
       const uphill = v.velocity.x * -norm.x + v.velocity.z * -norm.z;
       if (uphill > 0) {
-        v.velocity.x += norm.x * uphill;
-        v.velocity.z += norm.z * uphill;
+        v.velocity.x += norm.x * uphill * 0.65;
+        v.velocity.z += norm.z * uphill * 0.65;
       }
     }
 
@@ -2749,8 +3027,9 @@ export class VehicleSystem {
         v.halfLength,
         v.yaw,
         this.tmpColRes,
-        false,
-        true
+        crushLevel,
+        true,
+        0.42
       );
       v.position.x = Math.max(-borderLimit, Math.min(borderLimit, postCol.x));
       v.position.z = Math.max(-borderLimit, Math.min(borderLimit, postCol.z));
@@ -2758,13 +3037,14 @@ export class VehicleSystem {
       norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
     }
 
-    // Final post-pushout shoreline invariant: no OBB/SAT/slope nudge may push a dry ground vehicle into deep ocean!
-    if (wasSafeStart && !canGroundOccupy(v.position.x, v.position.z)) {
+    // Final post-pushout shoreline invariant: never shove a dry ground vehicle into deep ocean (while ALWAYS allowing moving drier!)
+    const postDepth = evalGroundWaterDepth(v.position.x, v.position.z);
+    if (wasSafeStart && postDepth > 1.85 && postDepth >= prevDepth) {
       v.position.x = prevX;
       v.position.z = prevZ;
       v.position.y = this.terrain.getWalkableHeightAt(prevX, v.position.y, prevZ).y;
-      v.velocity.x *= -0.12;
-      v.velocity.z *= -0.12;
+      v.velocity.x *= -0.10;
+      v.velocity.z *= -0.10;
       norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
     }
 
@@ -2879,34 +3159,30 @@ export class VehicleSystem {
       v.velocity.z *= skidFriction;
     }
 
-    // Zeno's Paradox outer-valley airspace border (frame-rate independent progressive slowdown!)
+    // Zeno's Paradox outer-valley airspace border & quadrupled 720m altitude ceiling!
     const airStart = MAP_HALF - 30;
     const airLimit = MAP_HALF + 55;
     const prevX = v.position.x;
+    const prevY = v.position.y;
     const prevZ = v.position.z;
     const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, airStart, airLimit);
     const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, airStart, airLimit);
-    v.borderSlowFactor = Math.min(zx.factor, zz.factor);
+    const zy = stepZenoCeiling(prevY, v.velocity.y, dt, HELI_CEILING_START, HELI_CEILING_LIMIT);
+    v.ceilingSlowFactor = zy.factor;
+    v.borderSlowFactor = Math.min(zx.factor, zz.factor, zy.factor);
 
     const nextX = zx.next;
     const nextZ = zz.next;
-    let nextY = v.position.y + v.velocity.y * dt;
-
-    if (nextY > 180) {
-      nextY = 180;
-      v.velocity.y = Math.min(0, v.velocity.y);
-    }
+    let nextY = zy.next;
 
     const nextWalkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
     const minY = Math.max(this.terrain.waterLevel + 0.35, nextWalkY);
     if (nextY <= minY + 0.04) {
-      const hardSlam = v.velocity.y < -10.5;
-      if (hardSlam) {
-        v.hp -= Math.abs(v.velocity.y + 8) * 12;
-        if (v.hp <= 0) {
-          this.destroyVehicle(v);
-          return;
-        }
+      const flipped = v.hasLiftedOff && (Math.abs(v.roll) > 0.88 || Math.abs(v.pitch) > 0.88);
+      const crashSpd = Math.max(-v.velocity.y, flipped ? v.velocity.length() : 0);
+      if (crashSpd >= 11) {
+        this.tmpFxPos.set(nextX, minY + 1.0, nextZ);
+        if (this.triggerVehicleCrashImpact(v, crashSpd, this.tmpFxPos, null, true)) return;
       }
       nextY = minY;
       v.velocity.y = Math.max(0, v.velocity.y);
@@ -2944,12 +3220,9 @@ export class VehicleSystem {
     if (colRes.hit) {
       const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
       if (vn < 0) {
-        if (-vn > 14) {
-          v.hp -= (-vn - 12) * 7;
-          if (v.hp <= 0) {
-            this.destroyVehicle(v);
-            return;
-          }
+        if (-vn >= 11) {
+          this.tmpFxPos.set(v.position.x, v.position.y + 1.2, v.position.z);
+          if (this.triggerVehicleCrashImpact(v, -vn, this.tmpFxPos, null, false)) return;
         }
         v.velocity.x -= 1.15 * vn * colRes.normalX;
         v.velocity.z -= 1.15 * vn * colRes.normalZ;
@@ -2958,9 +3231,11 @@ export class VehicleSystem {
       }
     }
 
+    if (this.checkAirVehicleRamming(v)) return;
+
     const safeDt = Math.max(0.001, dt);
     v.speedKmh = (Math.hypot(v.position.x - prevX, v.position.z - prevZ) / safeDt) * 3.6;
-    v.verticalSpeed = v.velocity.y;
+    v.verticalSpeed = (v.position.y - prevY) / safeDt;
   }
 
   /** Clean AI patrol helicopter flight wrapper (used by AISystem CAS orbits). */
@@ -2997,18 +3272,17 @@ export class VehicleSystem {
     }
     v.velocity.y = Math.max(-18, Math.min(20, v.velocity.y));
 
+    const prevY = v.position.y;
     const nextX = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.x + v.velocity.x * dt));
     const nextZ = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.z + v.velocity.z * dt));
-    let nextY = v.position.y + v.velocity.y * dt;
+    const zy = stepZenoCeiling(prevY, v.velocity.y, dt, AI_HELI_CEILING_START, AI_HELI_CEILING_LIMIT);
+    v.ceilingSlowFactor = zy.factor;
+    let nextY = zy.next;
     const walkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
     const minY = Math.max(this.terrain.waterLevel + 0.35, walkY);
     if (nextY < minY) {
       nextY = minY;
       v.velocity.y = 0;
-    }
-    if (nextY > 105) {
-      nextY = 105;
-      v.velocity.y = Math.min(0, v.velocity.y);
     }
     const colRes = this.destruction.resolveOBBCollisions(
       nextX, nextY, nextZ, v.height, v.halfWidth, v.halfLength, v.yaw, this.tmpColRes, false, true
@@ -3019,7 +3293,7 @@ export class VehicleSystem {
     v.pitch += (forwardInput * 0.24 - v.pitch) * Math.min(1, dt * 6);
     v.roll += (-strafeInput * 0.26 - yawInput * 0.16 - v.roll) * Math.min(1, dt * 6);
     v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
-    v.verticalSpeed = v.velocity.y;
+    v.verticalSpeed = (v.position.y - prevY) / Math.max(0.001, dt);
   }
 
   /**
@@ -3213,7 +3487,7 @@ export class VehicleSystem {
       if (finalSpd > maxJetSpd * 1.12) v.velocity.scaleInPlace((maxJetSpd * 1.12) / finalSpd);
     }
 
-    // Zeno's Paradox spacious outer-valley airspace slowdown (preserves aerodynamic lift so jet never fake-stalls!)
+    // Zeno's Paradox spacious outer-valley airspace border & quadrupled 1040m altitude ceiling!
     const jetStart = MAP_HALF - 20;
     const jetLimit = MAP_HALF + 85;
     const prevX = v.position.x;
@@ -3221,25 +3495,23 @@ export class VehicleSystem {
     const prevZ = v.position.z;
     const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, jetStart, jetLimit);
     const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, jetStart, jetLimit);
-    v.borderSlowFactor = Math.min(zx.factor, zz.factor);
+    const zy = stepZenoCeiling(prevY, v.velocity.y, dt, JET_CEILING_START, JET_CEILING_LIMIT);
+    v.ceilingSlowFactor = zy.factor;
+    v.borderSlowFactor = Math.min(zx.factor, zz.factor, zy.factor);
 
     const nextX = zx.next;
     const nextZ = zz.next;
-    let nextY = prevY + v.velocity.y * dt;
-    if (nextY > 260) {
-      nextY = 260;
-      v.velocity.y = Math.min(0, v.velocity.y);
-    }
+    let nextY = zy.next;
 
     const nextWalkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
     const minY = Math.max(this.terrain.waterLevel + 0.45, nextWalkY);
     if (nextY <= minY + 0.08) {
-      if (v.hasLiftedOff && (v.velocity.y < -14 || Math.abs(v.roll) > 0.72)) {
-        v.hp -= Math.max(80, Math.abs(v.velocity.y) * 14);
-        if (v.hp <= 0) {
-          this.destroyVehicle(v);
-          return;
-        }
+      const hardImpact =
+        v.hasLiftedOff && (v.velocity.y < -11.5 || Math.abs(v.roll) > 0.72 || Math.abs(v.pitch) > 0.52);
+      if (hardImpact) {
+        const crashSpd = Math.max(Math.abs(v.velocity.y), v.velocity.length() * 0.78);
+        this.tmpFxPos.set(nextX, minY + 1.0, nextZ);
+        if (this.triggerVehicleCrashImpact(v, crashSpd, this.tmpFxPos, null, true)) return;
       }
       nextY = minY;
       v.velocity.y = Math.max(0, v.velocity.y);
@@ -3268,25 +3540,28 @@ export class VehicleSystem {
     if (colRes.hit) {
       const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
       if (vn < 0) {
-        if (-vn > 22) {
-          v.hp -= (-vn - 18) * 9;
-          if (v.hp <= 0) {
-            this.destroyVehicle(v);
-            return;
-          }
+        const impactSpd = Math.max(-vn, v.velocity.length() * 0.65);
+        if (impactSpd >= 14) {
+          this.tmpFxPos.set(v.position.x, v.position.y + 1.2, v.position.z);
+          if (this.triggerVehicleCrashImpact(v, impactSpd, this.tmpFxPos, null, false)) return;
         }
         v.velocity.x -= 1.1 * vn * colRes.normalX;
         v.velocity.z -= 1.1 * vn * colRes.normalZ;
       }
     }
 
+    if (this.checkAirVehicleRamming(v)) return;
+
     const safeDt = Math.max(0.001, dt);
     v.speedKmh = (Math.hypot(v.position.x - prevX, v.position.y - prevY, v.position.z - prevZ) / safeDt) * 3.6;
-    v.verticalSpeed = v.velocity.y;
+    v.verticalSpeed = (v.position.y - prevY) / safeDt;
   }
 
-  public update(dt: number, _soldiers: HitTargetSoldier[], camPos?: Vector3, isZoomed = false): void {
+  public update(dt: number, soldiers: HitTargetSoldier[], camPos?: Vector3, isZoomed = false): void {
     this.waveClock += dt;
+    this.lastSoldiers = soldiers;
+    if (camPos) this.lastCamPos.copyFrom(camPos);
+
     for (const v of this.vehicles) {
       if (!v.alive) {
         if (v.wreckTimer > 0) {
@@ -3307,6 +3582,9 @@ export class VehicleSystem {
           v.driverId = null;
           v.lastAttackerId = null;
           v.lastWeaponName = '';
+          v.lastPilotId = null;
+          v.lastPilotTeam = null;
+          v.pilotLingerTimer = 0;
           v.position.copyFrom(v.spawnPos);
           v.velocity.set(0, 0, 0);
           v.yaw = v.spawnYaw;
@@ -3320,6 +3598,7 @@ export class VehicleSystem {
           v.hasLiftedOff = false;
           v.highAlphaActive = false;
           v.borderSlowFactor = 1;
+          v.ceilingSlowFactor = 1;
           v.speedKmh = 0;
           v.throttleInput = 0;
           v.boostEnergy = 1;
@@ -3353,9 +3632,22 @@ export class VehicleSystem {
         continue;
       }
 
+      if (v.driverId) {
+        v.lastPilotId = v.driverId;
+        v.lastPilotTeam = v.team ?? v.homeTeam;
+        v.pilotLingerTimer = 22.0;
+      } else if (v.pilotLingerTimer > 0) {
+        v.pilotLingerTimer = Math.max(0, v.pilotLingerTimer - dt);
+        if (v.pilotLingerTimer <= 0) {
+          v.lastPilotId = null;
+          v.lastPilotTeam = null;
+        }
+      }
+
       if (v.primaryCooldown > 0) v.primaryCooldown = Math.max(0, v.primaryCooldown - dt);
       if (v.secondaryCooldown > 0) v.secondaryCooldown = Math.max(0, v.secondaryCooldown - dt);
       if (v.cmCooldown > 0) v.cmCooldown = Math.max(0, v.cmCooldown - dt);
+      if (v.cmActiveTimer > 0) v.cmActiveTimer = Math.max(0, v.cmActiveTimer - dt);
 
       // Smooth barrel heat cooling when NOT actively firing (Tank Coax, Jeep .50 cal, Heli 30mm, Jet 20mm, Warship CIWS, Boat Autocannon)
       const isFiringHeatWpn =
@@ -3389,8 +3681,8 @@ export class VehicleSystem {
         v.rocketRegenTimer = 0;
       }
 
-      // Spin REAL Sketchfab Apache/Havoc main & tail rotors scaled dynamically by collective!
-      const rotorRate = v.driverId ? 14 + v.flightThrottle * 18 : 10;
+      // Spin REAL Sketchfab Apache/Havoc main & tail rotors scaled dynamically by live or lingering collective!
+      const rotorRate = v.driverId || v.flightThrottle > 0.08 ? 14 + v.flightThrottle * 18 : 10;
       if (v.mainRotorNode) {
         v.mainRotorNode.rotation.y += dt * rotorRate;
       }
@@ -3404,9 +3696,9 @@ export class VehicleSystem {
         v.tailRotorDisc.rotation.z += dt * 46;
       }
 
-      // Dynamic glowing afterburner flame cone aligned straight along -Z from exact nozzle lip!
+      // Dynamic glowing afterburner flame cone stays lit while jet throttle lingers after pilot ejects!
       if (v.afterburnerMesh) {
-        const abOn = Boolean(v.driverId && v.flightThrottle > 0.12 && !(v.driverId === 'player' && v.isFirstPersonCam));
+        const abOn = Boolean(v.flightThrottle > 0.12 && !(v.driverId === 'player' && v.isFirstPersonCam));
         if (v.afterburnerMesh.isEnabled() !== abOn) v.afterburnerMesh.setEnabled(abOn);
         if (abOn) {
           const thr = v.flightThrottle;
@@ -3437,16 +3729,16 @@ export class VehicleSystem {
         }
       }
 
-      // Gently settle unmanned vehicles on context-aware terrain/waterline & recharge boost
+      // Unmanned vehicles: lingering aircraft throttle & ghost-flight, coasting ground vehicles, buoyant naval hulls!
       if (!v.driverId) {
         v.isBoosting = false;
         v.highAlphaActive = false;
         v.throttleInput = 0;
         v.collectiveInput = 0;
-        v.flightThrottle *= Math.pow(0.15, dt);
         v.boostEnergy = Math.min(1, v.boostEnergy + 0.22 * dt);
 
         if (isNavalVehicle(v.type)) {
+          v.flightThrottle = 0;
           // Buoy unmanned naval hulls on ocean swells (submarines gently blow ballast back toward surface)
           v.targetSubDepth = Math.max(0, v.targetSubDepth - 1.5 * dt);
           v.subDepth += (v.targetSubDepth - v.subDepth) * Math.min(1, dt * 1.8);
@@ -3464,44 +3756,225 @@ export class VehicleSystem {
             Math.sin(v.position.z * 0.09 + this.waveClock * 1.2) * (v.type === 'patrol_boat' ? 0.028 : 0.012) * surfFactor;
           v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 4);
           v.roll += (targetRoll - v.roll) * Math.min(1, dt * 4);
-        } else {
-          const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
-          const isAir = v.type === 'helicopter' || v.type === 'jet';
-          const overOpenWater = walkY < this.terrain.waterLevel - 0.5;
-          const floorY = isAir && overOpenWater ? this.terrain.waterLevel - 0.15 : walkY;
-          if (v.position.y > floorY + 0.1) {
-            v.velocity.y -= 14 * dt;
-            v.position.y = Math.max(floorY, v.position.y + v.velocity.y * dt);
-          } else {
-            if (isAir && overOpenWater) {
-              // Abandoned aircraft ditching into deep ocean crashes & queues clean base respawn (never hovers on water!)
-              v.position.y = this.terrain.waterLevel - 0.25;
-              v.lastWeaponName = 'OCEAN IMPACT';
-              this.destroyVehicle(v);
-              continue;
+          v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
+          v.verticalSpeed = v.velocity.y;
+        } else if (v.type === 'jet' || v.type === 'helicopter') {
+          const isJet = v.type === 'jet';
+          // Throttle LINGERS smoothly after pilot exits so jets & choppers keep flying onward!
+          const spoolDecay = isJet ? 0.90 : 0.87;
+          v.flightThrottle *= Math.pow(spoolDecay, dt);
+          if (v.flightThrottle < 0.015) v.flightThrottle = 0;
+
+          const activeGhostFlight = v.hasLiftedOff || v.flightThrottle > 0.08 || v.velocity.lengthSquared() > 9.0;
+          const prevX = v.position.x;
+          const prevY = v.position.y;
+          const prevZ = v.position.z;
+
+          if (activeGhostFlight) {
+            if (isJet) {
+              // Unmanned Fighter Jet ghost-flight under lingering afterburner thrust & real aerodynamics!
+              Quaternion.RotationYawPitchRollToRef(v.yaw, v.pitch, v.roll, this.tmpQuat);
+              this.tmpFwd.set(0, 0, 1);
+              this.tmpFwd.rotateByQuaternionToRef(this.tmpQuat, this.tmpFwd);
+              Vector3.UpReadOnly.rotateByQuaternionToRef(this.tmpQuat, this.tmpVecB);
+              const noseX = this.tmpFwd.x;
+              const noseY = this.tmpFwd.y;
+              const noseZ = this.tmpFwd.z;
+              const upX = this.tmpVecB.x;
+              const upY = this.tmpVecB.y;
+              const upZ = this.tmpVecB.z;
+
+              const thrustAcc = v.flightThrottle * 48.0;
+              v.velocity.x += noseX * thrustAcc * dt;
+              v.velocity.y += (noseY * thrustAcc - 9.81) * dt;
+              v.velocity.z += noseZ * thrustAcc * dt;
+
+              const vFwd = Math.max(0, v.velocity.x * noseX + v.velocity.y * noseY + v.velocity.z * noseZ);
+              const liftAcc = Math.min(22, 9.81 * Math.pow(vFwd / 32, 1.55));
+              v.velocity.x += upX * liftAcc * dt;
+              v.velocity.y += upY * liftAcc * dt;
+              v.velocity.z += upZ * liftAcc * dt;
+
+              const spd = v.velocity.length();
+              if (spd > 0.1) {
+                const drag = 0.00145 * spd * spd;
+                const nextSpd = Math.max(0, spd - drag * dt);
+                v.velocity.scaleInPlace(nextSpd / spd);
+                if (vFwd > 8) {
+                  const alignT = 1 - Math.exp(-2.8 * dt);
+                  v.velocity.x += (noseX * nextSpd - v.velocity.x) * alignT;
+                  v.velocity.y += (noseY * nextSpd - v.velocity.y) * alignT;
+                  v.velocity.z += (noseZ * nextSpd - v.velocity.z) * alignT;
+                }
+              }
+              // Gentle natural pitch droop as lingering throttle spools down
+              v.pitch = Math.min(0.75, v.pitch + 0.032 * dt);
+            } else {
+              // Unmanned Helicopter ghost-flight under lingering rotor collective!
+              Quaternion.RotationYawPitchRollToRef(0, v.pitch, v.roll, this.tmpQuat);
+              Vector3.UpReadOnly.rotateByQuaternionToRef(this.tmpQuat, this.tmpVecA);
+              const rotorX = this.tmpVecA.x;
+              const rotorY = this.tmpVecA.y;
+              const rotorZ = this.tmpVecA.z;
+              const sinY = Math.sin(v.yaw);
+              const cosY = Math.cos(v.yaw);
+              const fwdSpeed = v.velocity.x * sinY + v.velocity.z * cosY;
+              const sideSpeed = v.velocity.x * cosY - v.velocity.z * sinY;
+              const collective = v.flightThrottle * 23.0;
+              const accF = rotorZ * collective - fwdSpeed * (0.08 + Math.abs(fwdSpeed) * 0.0018);
+              const accS = rotorX * collective - sideSpeed * (0.14 + Math.abs(sideSpeed) * 0.004);
+              v.velocity.x += (accF * sinY + accS * cosY) * dt;
+              v.velocity.z += (accF * cosY - accS * sinY) * dt;
+              v.velocity.y += (rotorY * collective - 9.81 - v.velocity.y * 0.16) * dt;
+              // Preserve tilted flight attitude gradually as collective winds down
+              const attDecay = Math.pow(0.90, dt);
+              v.pitch *= attDecay;
+              v.roll *= attDecay;
             }
-            v.position.y = floorY;
-            v.velocity.y = 0;
-            v.velocity.scaleInPlace(Math.pow(0.05, dt));
-            v.hasLiftedOff = false;
-          }
-          if (isAir) {
+
+            const aStart = MAP_HALF - (isJet ? 20 : 30);
+            const aLimit = MAP_HALF + (isJet ? 85 : 55);
+            const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, aStart, aLimit);
+            const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, aStart, aLimit);
+            const zy = stepZenoCeiling(
+              prevY,
+              v.velocity.y,
+              dt,
+              isJet ? JET_CEILING_START : HELI_CEILING_START,
+              isJet ? JET_CEILING_LIMIT : HELI_CEILING_LIMIT
+            );
+            v.ceilingSlowFactor = zy.factor;
+            v.borderSlowFactor = Math.min(zx.factor, zz.factor, zy.factor);
+
+            let nextX = zx.next;
+            let nextZ = zz.next;
+            let nextY = zy.next;
+
+            const walkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
+            const overOpenWater = walkY < this.terrain.waterLevel - 0.5;
+            const floorY = overOpenWater ? this.terrain.waterLevel - 0.15 : walkY;
+
+            // Check OBB buildings/towers/bridges along unmanned flight path!
+            const colRes = this.destruction.resolveOBBCollisions(
+              nextX,
+              nextY,
+              nextZ,
+              v.height,
+              v.halfWidth,
+              v.halfLength,
+              v.yaw,
+              this.tmpColRes,
+              false,
+              true
+            );
+            nextX = Math.max(-aLimit, Math.min(aLimit, colRes.x));
+            nextZ = Math.max(-aLimit, Math.min(aLimit, colRes.z));
+            v.position.set(nextX, Math.max(floorY, nextY), nextZ);
+
+            if (colRes.hit) {
+              const hitSpd = v.velocity.length();
+              if (hitSpd >= (isJet ? 14 : 11)) {
+                this.tmpFxPos.set(nextX, v.position.y + 1.2, nextZ);
+                if (this.triggerVehicleCrashImpact(v, hitSpd, this.tmpFxPos, null, false)) continue;
+              }
+              v.velocity.scaleInPlace(0.45);
+            }
+
+            if (this.checkAirVehicleRamming(v)) continue;
+
+            if (nextY <= floorY + 0.18) {
+              const impactSpd = Math.max(Math.abs(v.velocity.y), v.velocity.length() * (overOpenWater ? 0.85 : 0.72));
+              if (impactSpd >= (isJet ? 14 : 11)) {
+                this.tmpFxPos.set(nextX, floorY + 1.0, nextZ);
+                if (this.triggerVehicleCrashImpact(v, impactSpd, this.tmpFxPos, null, true)) continue;
+              }
+              if (overOpenWater) {
+                v.position.y = this.terrain.waterLevel - 0.25;
+                v.lastWeaponName = 'OCEAN IMPACT';
+                this.destroyVehicle(v);
+                continue;
+              }
+              v.position.y = floorY;
+              v.velocity.y = 0;
+              v.velocity.scaleInPlace(Math.pow(0.18, dt));
+              if (v.velocity.lengthSquared() < 4 && v.flightThrottle < 0.25) {
+                v.hasLiftedOff = false;
+              }
+            }
+            const safeDt = Math.max(0.001, dt);
+            v.speedKmh = (Math.hypot(v.position.x - prevX, v.position.y - prevY, v.position.z - prevZ) / safeDt) * 3.6;
+            v.verticalSpeed = (v.position.y - prevY) / safeDt;
+          } else {
+            // Parked idle aircraft on base pad/runway
+            const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+            v.position.y = Math.max(this.terrain.waterLevel + 0.35, walkY);
+            v.velocity.set(0, 0, 0);
             const levelDecay = Math.pow(0.04, dt);
             v.pitch *= levelDecay;
             v.roll *= levelDecay;
             if (Math.abs(v.pitch) < 0.002) v.pitch = 0;
             if (Math.abs(v.roll) < 0.002) v.roll = 0;
+            v.speedKmh = 0;
+            v.verticalSpeed = 0;
           }
+        } else {
+          // Unmanned ground vehicles: coast smoothly if exited at speed (supports high-speed ghost-ramming!)
+          v.flightThrottle = 0;
+          const prevX = v.position.x;
+          const prevZ = v.position.z;
+          const hSpdSq = v.velocity.x * v.velocity.x + v.velocity.z * v.velocity.z;
+          if (hSpdSq > 0.25) {
+            v.velocity.x *= Math.pow(0.55, dt);
+            v.velocity.z *= Math.pow(0.55, dt);
+            const borderLimit = MAP_HALF - 8;
+            const candX = Math.max(-borderLimit, Math.min(borderLimit, prevX + v.velocity.x * dt));
+            const candZ = Math.max(-borderLimit, Math.min(borderLimit, prevZ + v.velocity.z * dt));
+            const candY = this.terrain.getWalkableHeightAt(candX, v.position.y, candZ).y;
+            const crushLevel: 0 | 1 | 2 = v.type === 'tank' ? 2 : hSpdSq > 16 ? 1 : 0;
+            const colRes = this.destruction.resolveOBBCollisions(
+              candX,
+              candY,
+              candZ,
+              v.height,
+              v.halfWidth,
+              v.halfLength,
+              v.yaw,
+              this.tmpColRes,
+              crushLevel,
+              true,
+              0.42
+            );
+            v.position.x = Math.max(-borderLimit, Math.min(borderLimit, colRes.x));
+            v.position.z = Math.max(-borderLimit, Math.min(borderLimit, colRes.z));
+            v.position.y = this.terrain.getWalkableHeightAt(v.position.x, candY, v.position.z).y;
+            if (colRes.hit) {
+              const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
+              if (vn < 0) {
+                if (-vn >= 14.5) {
+                  this.tmpFxPos.set(v.position.x, v.position.y + 1.2, v.position.z);
+                  if (this.triggerVehicleCrashImpact(v, -vn, this.tmpFxPos, null, false)) continue;
+                }
+                v.velocity.x -= vn * colRes.normalX;
+                v.velocity.z -= vn * colRes.normalZ;
+                v.velocity.scaleInPlace(0.6);
+              }
+            }
+            if (this.checkAirVehicleRamming(v)) continue;
+          } else {
+            const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+            v.position.y = walkY;
+            v.velocity.set(0, 0, 0);
+          }
+          v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
+          v.verticalSpeed = 0;
         }
-        v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
-        v.verticalSpeed = v.velocity.y;
       }
 
       // Hide player's own vehicle shell in 1P Optic/Cockpit + zoom-aware distance culling for far vehicles!
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
-      const airCull = v.hasLiftedOff ? 680 : isZoomed ? 620 : 380;
+      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 620 : 380;
       const navalCull = isZoomed ? 620 : 440;
       const groundCull = isZoomed ? 360 : 210;
       const showRoot =

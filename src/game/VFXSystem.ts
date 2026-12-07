@@ -110,6 +110,8 @@ export class VFXSystem {
   private levoSparksPS: ParticleSystem;
   private smokeScreenPS: ParticleSystem;
   private flaresPS: ParticleSystem;
+  private rocketTrailPS: ParticleSystem;
+  private waterSplashPS: ParticleSystem;
 
   // Scratch vectors to avoid per-impact allocations
   private tmpDir1 = new Vector3();
@@ -228,6 +230,8 @@ export class VFXSystem {
     this.levoSparksPS = this.createPooledLevoSparksPS();
     this.smokeScreenPS = this.createPooledSmokeScreenPS();
     this.flaresPS = this.createPooledFlaresPS();
+    this.rocketTrailPS = this.createPooledRocketTrailPS();
+    this.waterSplashPS = this.createPooledWaterSplashPS();
   }
 
   /** Generates a gritty fractured concrete/brick/stone rubble albedo grain texture (ZERO untextured flat polygons!) */
@@ -810,6 +814,84 @@ export class VFXSystem {
   public spawnFlares(pos: Vector3): void {
     (this.flaresPS.emitter as Vector3).copyFrom(pos);
     this.emitCapped(this.flaresPS, 34);
+  }
+
+  private createPooledRocketTrailPS(): ParticleSystem {
+    const ps = new ParticleSystem('vfx_rocket_trail', 320, this.scene);
+    ps.particleTexture = this.cloudTex;
+    ps.emitter = new Vector3(0, -100, 0);
+    ps.minEmitBox = new Vector3(-0.08, -0.08, -0.08);
+    ps.maxEmitBox = new Vector3(0.08, 0.08, 0.08);
+    ps.addColorGradient(0.0, new Color4(0.95, 0.92, 0.86, 0.62));
+    ps.addColorGradient(0.28, new Color4(0.76, 0.78, 0.80, 0.42));
+    ps.addColorGradient(0.72, new Color4(0.62, 0.65, 0.69, 0.16));
+    ps.addColorGradient(1.0, new Color4(0.55, 0.58, 0.62, 0.0));
+    ps.addSizeGradient(0.0, 0.24, 0.38);
+    ps.addSizeGradient(0.45, 0.88, 1.35);
+    ps.addSizeGradient(1.0, 1.55, 2.25);
+    ps.minLifeTime = 0.55;
+    ps.maxLifeTime = 1.25;
+    ps.emitRate = 0;
+    ps.minEmitPower = 0.6;
+    ps.maxEmitPower = 2.0;
+    ps.minAngularSpeed = -1.6;
+    ps.maxAngularSpeed = 1.6;
+    ps.direction1 = new Vector3(-0.6, -0.2, -0.6);
+    ps.direction2 = new Vector3(0.6, 0.8, 0.6);
+    ps.gravity = new Vector3(0.35, 0.55, 0.15);
+    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    ps.start();
+    return ps;
+  }
+
+  private createPooledWaterSplashPS(): ParticleSystem {
+    const ps = new ParticleSystem('vfx_water_splash', 160, this.scene);
+    ps.particleTexture = this.cloudTex;
+    ps.emitter = new Vector3(0, -100, 0);
+    ps.minEmitBox = new Vector3(-0.22, 0, -0.22);
+    ps.maxEmitBox = new Vector3(0.22, 0.15, 0.22);
+    ps.addColorGradient(0.0, new Color4(0.94, 0.98, 1.0, 0.82));
+    ps.addColorGradient(0.50, new Color4(0.78, 0.90, 0.96, 0.48));
+    ps.addColorGradient(1.0, new Color4(0.65, 0.82, 0.92, 0.0));
+    ps.minSize = 0.55;
+    ps.maxSize = 1.45;
+    ps.minLifeTime = 0.38;
+    ps.maxLifeTime = 0.85;
+    ps.emitRate = 0;
+    ps.minEmitPower = 4.2;
+    ps.maxEmitPower = 11.5;
+    ps.direction1 = new Vector3(-1.4, 2.8, -1.4);
+    ps.direction2 = new Vector3(1.4, 5.2, 1.4);
+    ps.gravity = new Vector3(0, -16.5, 0);
+    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    ps.start();
+    return ps;
+  }
+
+  /** Zero-GC curling exhaust smoke / torpedo bubble contrail along flying rockets, missiles, shells & torpedoes! */
+  public spawnProjectileTrail(pos: Vector3, backDir: Vector3, count = 2, scale = 1.0): void {
+    (this.rocketTrailPS.emitter as Vector3).copyFrom(pos);
+    const spread = 0.45 * scale;
+    this.rocketTrailPS.direction1.set(
+      backDir.x * 2.2 - spread,
+      backDir.y * 2.2 - spread * 0.5,
+      backDir.z * 2.2 - spread
+    );
+    this.rocketTrailPS.direction2.set(
+      backDir.x * 3.8 + spread,
+      backDir.y * 3.8 + spread + 0.35,
+      backDir.z * 3.8 + spread
+    );
+    this.emitCapped(this.rocketTrailPS, count);
+  }
+
+  /** Towering sea-spray water geyser for ocean bullet/shell/missile/torpedo impacts & high-speed splashdowns! */
+  public spawnWaterSplash(pos: Vector3, scale = 1.0): void {
+    (this.waterSplashPS.emitter as Vector3).set(pos.x, pos.y + 0.15, pos.z);
+    const s = Math.max(0.5, Math.min(2.6, scale));
+    this.waterSplashPS.minEmitPower = 3.6 * s;
+    this.waterSplashPS.maxEmitPower = 9.5 * s;
+    this.emitCapped(this.waterSplashPS, Math.round(8 * s));
   }
 
   /** Wind-sheared continuous billowing warzone oil-fire smoke plume grounded directly over charred wrecks (zero leak handle!) */

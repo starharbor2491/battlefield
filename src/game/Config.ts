@@ -29,7 +29,11 @@ export interface WeaponDef {
   modelKey: string;
   opticModelKey?: string;
   category: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'launcher';
-  fireMode: 'AUTO' | 'SEMI' | 'BOLT' | 'ROCKET';
+  fireMode: 'AUTO' | 'SEMI' | 'BOLT' | 'ROCKET' | 'LOCK-AA' | 'TOP-ATK';
+  launcherKind?: 'rpg7' | 'bazooka' | 'stinger' | 'javelin';
+  lockTargets?: 'air' | 'ground_naval';
+  lockTime?: number;
+  lockRange?: number;
   damage: number;
   headshotMult: number;
   rpm: number;
@@ -44,7 +48,7 @@ export interface WeaponDef {
   recoilYaw: number;
   adsFov: number;
   isScoped?: boolean;
-  scopeType?: 'sniper' | 'lmg';
+  scopeType?: 'sniper' | 'lmg' | 'javelin';
   scopeMinZoom?: number;
   scopeMaxZoom?: number;
   scopeDefaultZoom?: number;
@@ -64,12 +68,20 @@ export interface GadgetDef {
   description: string;
 }
 
+export interface PlayerLoadout {
+  primaryWeaponId: string;
+  secondaryWeaponId: string;
+  launcherWeaponId: string | null; // null | 'rpg7' | 'bazooka' | 'stinger' | 'javelin'
+  gadgetId: 'medkit' | 'c4' | 'beacon' | 'ammo' | 'repair';
+}
+
 export interface ClassDef {
   id: ClassId;
   name: string;
   role: string;
   primaryWeaponId: string;
   secondaryWeaponId: string;
+  defaultLauncherId: string | null;
   gadget: GadgetDef;
   grenades: number;
   summary: string;
@@ -384,6 +396,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     modelKey: 'weapon_rpg',
     category: 'launcher',
     fireMode: 'ROCKET',
+    launcherKind: 'rpg7',
     damage: 140,
     headshotMult: 1.0,
     rpm: 28,
@@ -401,7 +414,146 @@ export const WEAPONS: Record<string, WeaponDef> = {
     splashDamage: 115,
     vehicleDamageMult: 2.2,
     soundType: 'rpg',
-    statBars: { dmg: 100, rpm: 14, rng: 68, ctrl: 45 },
+    statBars: { dmg: 92, rpm: 18, rng: 68, ctrl: 52 },
+  },
+  bazooka: {
+    id: 'bazooka',
+    name: 'M9A1 BAZOOKA',
+    shortName: 'BAZOOKA',
+    modelKey: 'weapon_bazooka',
+    category: 'launcher',
+    fireMode: 'ROCKET',
+    launcherKind: 'bazooka',
+    damage: 175,
+    headshotMult: 1.0,
+    rpm: 24,
+    magSize: 1,
+    reserveAmmo: 4,
+    reloadTime: 2.75,
+    muzzleVelocity: 64,
+    gravityScale: 0.54,
+    hipSpread: 0.018,
+    adsSpread: 0.0045,
+    recoilPitch: 0.068,
+    recoilYaw: 0.012,
+    adsFov: 56,
+    splashRadius: 11.5,
+    splashDamage: 145,
+    vehicleDamageMult: 2.45,
+    soundType: 'rpg',
+    statBars: { dmg: 100, rpm: 14, rng: 58, ctrl: 46 },
+  },
+  stinger: {
+    id: 'stinger',
+    name: 'FIM-92 STINGER',
+    shortName: 'STINGER',
+    modelKey: 'weapon_stinger',
+    category: 'launcher',
+    fireMode: 'LOCK-AA',
+    launcherKind: 'stinger',
+    lockTargets: 'air',
+    lockTime: 1.35,
+    lockRange: 480,
+    damage: 135,
+    headshotMult: 1.0,
+    rpm: 24,
+    magSize: 1,
+    reserveAmmo: 4,
+    reloadTime: 2.85,
+    muzzleVelocity: 115,
+    gravityScale: 0.06,
+    hipSpread: 0.012,
+    adsSpread: 0.002,
+    recoilPitch: 0.052,
+    recoilYaw: 0.008,
+    adsFov: 44,
+    splashRadius: 8.0,
+    splashDamage: 120,
+    vehicleDamageMult: 2.4,
+    soundType: 'rpg',
+    statBars: { dmg: 88, rpm: 16, rng: 98, ctrl: 84 },
+  },
+  javelin: {
+    id: 'javelin',
+    name: 'FGM-148 JAVELIN',
+    shortName: 'JAVELIN',
+    modelKey: 'weapon_javelin',
+    category: 'launcher',
+    fireMode: 'TOP-ATK',
+    launcherKind: 'javelin',
+    lockTargets: 'ground_naval',
+    lockTime: 1.45,
+    lockRange: 450,
+    damage: 215,
+    headshotMult: 1.0,
+    rpm: 20,
+    magSize: 1,
+    reserveAmmo: 3,
+    reloadTime: 3.1,
+    muzzleVelocity: 46,
+    gravityScale: 0.14,
+    hipSpread: 0.014,
+    adsSpread: 0.0015,
+    recoilPitch: 0.048,
+    recoilYaw: 0.006,
+    adsFov: 26,
+    isScoped: true,
+    scopeType: 'javelin',
+    scopeMinZoom: 2.0,
+    scopeMaxZoom: 6.0,
+    scopeDefaultZoom: 3.0,
+    splashRadius: 10.5,
+    splashDamage: 165,
+    vehicleDamageMult: 2.85,
+    soundType: 'rpg',
+    statBars: { dmg: 100, rpm: 12, rng: 96, ctrl: 90 },
+  },
+};
+
+export const PRIMARY_WEAPON_IDS = ['m416', 'mp7', 'm249', 'm98b'] as const;
+export const LAUNCHER_WEAPON_IDS = ['rpg7', 'bazooka', 'stinger', 'javelin'] as const;
+export const CUSTOM_GADGET_IDS = ['medkit', 'c4', 'beacon', 'ammo', 'repair'] as const;
+
+export const GADGET_DEFS: Record<'medkit' | 'c4' | 'beacon' | 'ammo' | 'repair', GadgetDef> = {
+  medkit: {
+    id: 'medkit',
+    name: 'MEDIC BAG',
+    shortName: 'MEDKIT',
+    cooldown: 10,
+    maxCharges: 3,
+    description: 'Deploys a physical field medic crate healing nearby friendlies (+22 HP/s).',
+  },
+  c4: {
+    id: 'c4',
+    name: 'C4 PACKS',
+    shortName: 'C4',
+    cooldown: 6,
+    maxCharges: 4,
+    description: 'Tosses sticky C4 demolition charges ([F] to detonate!) onto armor or cover.',
+  },
+  beacon: {
+    id: 'beacon',
+    name: 'T-UGS RADAR',
+    shortName: 'T-UGS',
+    cooldown: 12,
+    maxCharges: 2,
+    description: 'Deploys a motion sensor pulsing enemies within 75m onto the minimap and 3D HUD.',
+  },
+  ammo: {
+    id: 'ammo',
+    name: 'AMMO BOX',
+    shortName: 'AMMO',
+    cooldown: 10,
+    maxCharges: 3,
+    description: 'Drops a physical munitions crate resupplying rifle, launcher & grenade reserves.',
+  },
+  repair: {
+    id: 'repair',
+    name: 'REPAIR TORCH',
+    shortName: 'REPAIR',
+    cooldown: 5,
+    maxCharges: 5,
+    description: 'Repairs nearby friendly Armor, Aircraft & Naval Vessels (+220 HP per burst).',
   },
 };
 
@@ -412,14 +564,8 @@ export const CLASSES: Record<ClassId, ClassDef> = {
     role: 'FRONTLINE MEDIC',
     primaryWeaponId: 'm416',
     secondaryWeaponId: 'm9',
-    gadget: {
-      id: 'medkit',
-      name: 'MEDIC BAG',
-      shortName: 'MEDKIT',
-      cooldown: 10,
-      maxCharges: 3,
-      description: 'Deploys a physical field medic crate healing nearby friendlies (+22 HP/s).',
-    },
+    defaultLauncherId: null,
+    gadget: GADGET_DEFS.medkit,
     grenades: 2,
     summary: 'Versatile mid-range rifleman equipped with field medical crates and frag grenades.',
   },
@@ -429,31 +575,19 @@ export const CLASSES: Record<ClassId, ClassDef> = {
     role: 'ANTI-ARMOR',
     primaryWeaponId: 'mp7',
     secondaryWeaponId: 'm9',
-    gadget: {
-      id: 'rpg',
-      name: 'RPG-7V2',
-      shortName: 'RPG-7',
-      cooldown: 0,
-      maxCharges: 5,
-      description: 'High-explosive anti-tank rocket launcher that demolishes armor, cover, and tower legs.',
-    },
+    defaultLauncherId: 'rpg7',
+    gadget: GADGET_DEFS.repair,
     grenades: 2,
-    summary: 'Close-quarters carbine operator armed with RPG-7 rockets to hunt tanks and topple structures.',
+    summary: 'Anti-vehicle specialist armed with launchers (RPG-7, Bazooka, Stinger, Javelin) & repair torch.',
   },
   support: {
     id: 'support',
     name: 'SUPPORT',
-    role: 'HEAVY FIRE / DEMO',
+    role: 'HEAVY SUPPORT',
     primaryWeaponId: 'm249',
     secondaryWeaponId: 'm9',
-    gadget: {
-      id: 'c4',
-      name: 'C4 PACKS + AMMO',
-      shortName: 'C4 / AMMO',
-      cooldown: 6,
-      maxCharges: 4,
-      description: 'Tosses sticky C4 demolition charges ([F] to detonate!) & resupplies squad ammo.',
-    },
+    defaultLauncherId: null,
+    gadget: GADGET_DEFS.c4,
     grenades: 3,
     summary: '100-round LMG suppressive fire specialist with remote C4 demolition charges and extra frags.',
   },
@@ -463,18 +597,22 @@ export const CLASSES: Record<ClassId, ClassDef> = {
     role: 'LONG-RANGE SNIPER',
     primaryWeaponId: 'm98b',
     secondaryWeaponId: 'm9',
-    gadget: {
-      id: 'beacon',
-      name: 'T-UGS RADAR',
-      shortName: 'T-UGS',
-      cooldown: 12,
-      maxCharges: 2,
-      description: 'Deploys a motion sensor pulsing enemies within 75m onto the minimap and 3D HUD.',
-    },
+    defaultLauncherId: null,
+    gadget: GADGET_DEFS.beacon,
     grenades: 2,
     summary: '6x variable-optic .338 bolt-action sharpshooter with ballistic drop ticks and tactical radar.',
   },
 };
+
+export function getDefaultLoadout(classId: ClassId): PlayerLoadout {
+  const c = CLASSES[classId];
+  return {
+    primaryWeaponId: c.primaryWeaponId,
+    secondaryWeaponId: c.secondaryWeaponId,
+    launcherWeaponId: c.defaultLauncherId,
+    gadgetId: c.gadget.id as PlayerLoadout['gadgetId'],
+  };
+}
 
 export const US_CALLSIGNS = [
   'SGT. MILLER', 'CPL. REYES', 'PFC. VANCE', 'LT. HAWKINS', 'SPC. CARTER',
@@ -487,6 +625,14 @@ export const RU_CALLSIGNS = [
   'SGT. NOVIKOV', 'CPL. ORLOV', 'PVT. LEBEDEV', 'SPC. KOZLOV', 'SGT. PAVLOV',
   'CPL. STEPANOV', 'PVT. TARASOV', 'SPC. BELOV', 'LT. ANTONOV', 'SGT. GROMOV', 'CPL. MAKAROV',
 ];
+
+/** Quadrupled Zeno's Paradox Altitude Ceilings (4x original 180m Helicopter / 260m Fighter Jet / 105m AI ceilings) */
+export const HELI_CEILING_START = 560;
+export const HELI_CEILING_LIMIT = 720;
+export const JET_CEILING_START = 800;
+export const JET_CEILING_LIMIT = 1040;
+export const AI_HELI_CEILING_START = 320;
+export const AI_HELI_CEILING_LIMIT = 420;
 
 /** Wraps an angle in radians cleanly into [-PI, PI] for unclamped 360-degree aircraft & orbital cameras. */
 export function wrapAnglePi(a: number): number {
@@ -533,6 +679,42 @@ export function stepZenoBorderCoord(
   // True Zeno asymptote: even at supersonic speed, step fractionally toward limitDist without ever crossing or bouncing!
   if (Math.abs(next) >= limitDist - 0.01) {
     next = coord + (sign * (limitDist - 0.005) - coord) * Math.min(0.45, Math.abs(vel) * dt * 0.25);
+  }
+  return { next, vel: dampedVel, factor };
+}
+
+/**
+ * Zeno's Paradox Asymptotic Altitude Ceiling:
+ * - Below `startAlt` OR descending (`vel <= 0`): 100% full speed!
+ * - Climbing above `startAlt`: upward velocity progressively halves as remaining headroom -> 0,
+ *   smoothly approaching `limitAlt` without ever slamming into an invisible sky wall or snapping!
+ */
+export function stepZenoCeiling(
+  y: number,
+  vel: number,
+  dt: number,
+  startAlt: number,
+  limitAlt: number
+): { next: number; vel: number; factor: number } {
+  if (y <= startAlt || vel <= 0) {
+    const raw = y + vel * dt;
+    if (raw > startAlt && vel > 0) {
+      const overshoot = raw - startAlt;
+      const span = Math.max(1, limitAlt - startAlt);
+      const dampedOvershoot = span * (1 - Math.exp(-overshoot / span));
+      return { next: startAlt + dampedOvershoot, vel, factor: 1 };
+    }
+    return { next: raw, vel, factor: 1 };
+  }
+
+  const span = Math.max(1, limitAlt - startAlt);
+  const remaining = Math.max(0.01, limitAlt - y);
+  const ratio = Math.min(1, remaining / span);
+  const factor = Math.pow(ratio, 1.35);
+  const dampedVel = vel * factor;
+  let next = y + dampedVel * dt;
+  if (next >= limitAlt - 0.01) {
+    next = y + (limitAlt - 0.005 - y) * Math.min(0.45, Math.abs(vel) * dt * 0.25);
   }
   return { next, vel: dampedVel, factor };
 }

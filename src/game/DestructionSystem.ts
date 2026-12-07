@@ -556,15 +556,17 @@ export class DestructionSystem {
     halfL: number,
     yaw: number,
     out: CircleResolveResult,
-    crushWalls = false,
-    includeCylinders = true
+    crushWalls: boolean | 0 | 1 | 2 = false,
+    includeCylinders = true,
+    groundClearance = 0.18
   ): CircleResolveResult {
+    const crushLevel = crushWalls === true ? 2 : crushWalls === false ? 0 : crushWalls;
     let px = x;
     let pz = z;
     let hit = false;
     let nSumX = 0;
     let nSumZ = 0;
-    const entMinY = y + 0.18;
+    const entMinY = y + groundClearance;
     const entMaxY = y + entityHeight;
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
@@ -604,7 +606,10 @@ export class DestructionSystem {
           continue;
         }
 
-        if (crushWalls && (col.destructibleKind === 'wall' || col.destructibleKind === 'crate') && col.destructibleId) {
+        const canCrushThis =
+          (crushLevel >= 2 && (col.destructibleKind === 'wall' || col.destructibleKind === 'crate')) ||
+          (crushLevel >= 1 && col.destructibleKind === 'crate');
+        if (canCrushThis && col.destructibleId) {
           const item = this.items.find((it) => !it.destroyed && it.id === col.destructibleId);
           if (item) {
             this.tmpDir.set(item.position.x - px, 0.35, item.position.z - pz);
@@ -624,7 +629,7 @@ export class DestructionSystem {
         movedThisPass = true;
       }
 
-      // 2. Exact OBB-vs-Cylinder (in vehicle-local coordinates!) against trees, boulders, rocks, barrels, flagpoles
+      // 2. Exact OBB-vs-Cylinder (in vehicle-local coordinates!) against trees, boulders, barrels, flagpoles
       if (includeCylinders) {
         for (let i = 0; i < this.cylinders.length; i++) {
           const cyl = this.cylinders[i];
@@ -652,10 +657,22 @@ export class DestructionSystem {
           const distSq = dlx * dlx + dlz * dlz;
           if (distSq >= cyl.radius * cyl.radius) continue;
 
-          if (crushWalls && cyl.treeIndex !== undefined) {
+          if (crushLevel >= 2 && cyl.treeIndex !== undefined) {
             const tree = this.trees[cyl.treeIndex];
             if (tree && tree.state === 'STANDING') {
               this.toppleTree(tree, cyl.cx - px, cyl.cz - pz);
+              continue;
+            }
+          }
+
+          // Tanks & moving Humvees smash straight through destructible oil barrels instead of snagging!
+          if (crushLevel >= 1 && cyl.destructibleId) {
+            const item = this.items.find((it) => !it.destroyed && it.id === cyl.destructibleId);
+            if (item) {
+              this.tmpDir.set(item.position.x - px, 0.35, item.position.z - pz);
+              if (this.tmpDir.lengthSquared() > 1e-4) this.tmpDir.normalize();
+              else this.tmpDir.set(0, 0.5, 1);
+              this.applyDamage(item.id, 999, item.position, this.tmpDir);
               continue;
             }
           }

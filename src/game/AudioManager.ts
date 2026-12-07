@@ -555,6 +555,143 @@ export class AudioManager {
     osc.stop(now + 0.78);
   }
 
+  /** Authentic MANPADS / CLU infrared seeker lock-on tone (pulsing growl while acquiring, crisp high tone when locked!). */
+  public playLockTone(locked: boolean): void {
+    if (!this.canEmitVoice('lock_tone', locked ? 155 : 220, true)) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = locked ? 'square' : 'triangle';
+    osc.frequency.setValueAtTime(locked ? 1680 : 940, now);
+    if (locked) {
+      osc.frequency.setValueAtTime(1820, now + 0.06);
+    }
+    const dur = locked ? 0.14 : 0.09;
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.linearRampToValueAtTime(locked ? 0.095 : 0.075, now + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    this.trackVoice(osc, g);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  /** Ripcord snap + ram-air parachute canopy billow whoosh! */
+  public playParachuteDeploy(): void {
+    if (!this.canEmitVoice('parachute', 240, true)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(620, now);
+    bp.frequency.exponentialRampToValueAtTime(190, now + 0.42);
+    bp.Q.value = 1.1;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.42, now + 0.055);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.46);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    this.trackVoice(src, g);
+    src.start(now);
+    src.stop(now + 0.50);
+    this.playSynthPunch(95, 0.32, 0.14);
+  }
+
+  /** Distinct launch audio for M9 Bazooka, FIM-92 Stinger SAM & two-stage FGM-148 Javelin! */
+  public playMissileLaunch(kind: 'bazooka' | 'stinger' | 'javelin', distance = 0, pan = 0): void {
+    const isNear = distance <= 6;
+    if (!this.canEmitVoice(isNear ? `p_msl_${kind}` : 'ai_msl', 80, isNear)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const atten = distance <= 3 ? 1.0 : Math.max(0.05, 1 / (1 + distance * 0.025));
+    const now = this.ctx.currentTime;
+
+    if (kind === 'javelin') {
+      // Stage 1: pneumatic soft-launch thump out of CLU tube
+      this.playSynthPunch(78, atten * 0.62, 0.16);
+      // Stage 2: delayed main flight booster ignition roar (+0.22s!)
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(980, now + 0.20);
+      bp.frequency.exponentialRampToValueAtTime(280, now + 1.15);
+      bp.Q.value = 0.7;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.setValueAtTime(0.0001, now + 0.19);
+      g.gain.linearRampToValueAtTime(atten * 0.74, now + 0.26);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 1.20);
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan));
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(p);
+      p.connect(this.masterGain);
+      this.trackVoice(src, p);
+      src.start(now + 0.18);
+      src.stop(now + 1.24);
+      return;
+    }
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    if (kind === 'stinger') {
+      bp.frequency.setValueAtTime(1650, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + 0.85);
+      bp.Q.value = 1.2;
+      this.playSynthPunch(115, atten * 0.52, 0.12);
+    } else {
+      // Heavy tubular Bazooka boom-whoosh
+      bp.frequency.setValueAtTime(540, now);
+      bp.frequency.exponentialRampToValueAtTime(145, now + 0.92);
+      bp.Q.value = 0.65;
+      this.playSynthPunch(54, atten * 0.85, 0.24);
+    }
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(atten * 0.76, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.95);
+    const p = this.ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(p);
+    p.connect(this.masterGain);
+    this.trackVoice(src, p);
+    src.start(now);
+    src.stop(now + 1.0);
+  }
+
+  public playWaterSplash(distance = 0): void {
+    if (!this.canEmitVoice('water_splash', 75, distance < 8)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const atten = distance <= 5 ? 0.55 : Math.max(0.04, 0.55 / (1 + distance * 0.035));
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1150, now);
+    bp.frequency.exponentialRampToValueAtTime(280, now + 0.36);
+    bp.Q.value = 0.7;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(atten, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    this.trackVoice(src, g);
+    src.start(now);
+    src.stop(now + 0.45);
+  }
+
   public updateVehicleEngine(
     mode: 'none' | 'tank' | 'jeep' | 'helicopter' | 'jet' | 'patrol_boat' | 'warship' | 'submarine',
     speedNorm: number

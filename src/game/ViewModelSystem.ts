@@ -670,9 +670,207 @@ export class ViewModelSystem {
     };
   }
 
+  /**
+   * Sculpted multi-material PBR first-person rigs for M9A1 Bazooka, FIM-92 Stinger MANPADS, and FGM-148 Javelin CLU.
+   * Merged cleanly by material (3–4 draw calls when equipped), depth-cleared on renderingGroupId = 2, and precompiled!
+   */
+  private buildCustomLauncherRig(def: WeaponDef): LoadedWeaponRig {
+    const root = new TransformNode(`fp_${def.id}_root`, this.scene);
+    const collectedMeshes: AbstractMesh[] = [];
+
+    const oliveMat = new PBRMaterial(`fp_${def.id}_olive`, this.scene);
+    oliveMat.albedoTexture = this.assets.textures.armorDiff;
+    oliveMat.bumpTexture = this.assets.textures.armorNor;
+    oliveMat.bumpTexture.level = 0.55;
+    oliveMat.albedoColor = def.id === 'javelin' ? new Color3(0.32, 0.34, 0.24) : new Color3(0.24, 0.30, 0.20);
+    oliveMat.metallic = def.id === 'bazooka' ? 0.52 : 0.22;
+    oliveMat.roughness = def.id === 'bazooka' ? 0.46 : 0.62;
+    oliveMat.environmentIntensity = 0.85;
+
+    const darkMat = new PBRMaterial(`fp_${def.id}_dark`, this.scene);
+    darkMat.albedoTexture = this.assets.textures.steelDiff;
+    darkMat.bumpTexture = this.assets.textures.steelNor;
+    darkMat.bumpTexture.level = 0.5;
+    darkMat.albedoColor = new Color3(0.11, 0.12, 0.13);
+    darkMat.metallic = 0.42;
+    darkMat.roughness = 0.56;
+    darkMat.environmentIntensity = 0.72;
+
+    const accentMat = new PBRMaterial(`fp_${def.id}_accent`, this.scene);
+    if (def.id === 'bazooka') {
+      accentMat.albedoTexture = this.assets.textures.barkDiff;
+      accentMat.albedoColor = new Color3(0.46, 0.28, 0.14); // Walnut shoulder stock & grip
+      accentMat.metallic = 0.05;
+      accentMat.roughness = 0.72;
+    } else {
+      accentMat.albedoColor = new Color3(0.86, 0.68, 0.14); // Military yellow-amber hazard band
+      accentMat.metallic = 0.18;
+      accentMat.roughness = 0.45;
+    }
+
+    const lensMat = new PBRMaterial(`fp_${def.id}_lens`, this.scene);
+    lensMat.albedoColor = def.id === 'javelin' ? new Color3(0.08, 0.36, 0.24) : new Color3(0.10, 0.26, 0.42);
+    lensMat.emissiveColor = def.id === 'javelin' ? new Color3(0.05, 0.22, 0.14) : new Color3(0.06, 0.18, 0.28);
+    lensMat.metallic = 0.75;
+    lensMat.roughness = 0.14;
+
+    const oliveParts: Mesh[] = [];
+    const darkParts: Mesh[] = [];
+    const accentParts: Mesh[] = [];
+    const lensParts: Mesh[] = [];
+
+    const addCyl = (
+      arr: Mesh[],
+      name: string,
+      opts: { diameter?: number; diameterTop?: number; diameterBottom?: number; height: number; tessellation?: number },
+      x: number,
+      y: number,
+      z: number,
+      rx = Math.PI * 0.5,
+      ry = 0,
+      rz = 0
+    ) => {
+      const m = MeshBuilder.CreateCylinder(name, { tessellation: 14, ...opts }, this.scene);
+      m.position.set(x, y, z);
+      m.rotation.set(rx, ry, rz);
+      arr.push(m);
+    };
+    const addBox = (
+      arr: Mesh[],
+      name: string,
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ) => {
+      const m = MeshBuilder.CreateBox(name, { width: w, height: h, depth: d }, this.scene);
+      m.position.set(x, y, z);
+      m.rotation.set(rx, ry, rz);
+      arr.push(m);
+    };
+
+    let muzzleOffset = new Vector3(0, 0.02, 0.58);
+    let hipPos = new Vector3(0.22, -0.175, 0.44);
+    let adsPos = new Vector3(0.045, -0.115, 0.37);
+    let leftGrip = new Vector3(-0.006, -0.056, 0.15);
+    let rightGrip = new Vector3(0.005, -0.072, -0.09);
+
+    if (def.id === 'bazooka') {
+      // Classic M9A1 Bazooka: long olive steel barrel, flared venturi exhaust bell, muzzle collar, blast ring, walnut stock & ladder sight!
+      addCyl(oliveParts, 'baz_tube', { diameter: 0.068, height: 1.04 }, 0, 0.02, 0.04);
+      addCyl(oliveParts, 'baz_bell', { diameterTop: 0.068, diameterBottom: 0.106, height: 0.14 }, 0, 0.02, -0.52);
+      addCyl(darkParts, 'baz_muzzle_lip', { diameter: 0.078, height: 0.036 }, 0, 0.02, 0.55);
+      addCyl(darkParts, 'baz_band_f', { diameter: 0.076, height: 0.032 }, 0, 0.02, 0.24);
+      addCyl(darkParts, 'baz_band_m', { diameter: 0.076, height: 0.038 }, 0, 0.02, -0.08);
+      addCyl(darkParts, 'baz_band_r', { diameter: 0.078, height: 0.026 }, 0, 0.02, -0.44);
+      // Iconic flared muzzle blast shield collar & flip-up left optical sight
+      addCyl(darkParts, 'baz_shield', { diameterTop: 0.125, diameterBottom: 0.082, height: 0.045 }, 0, 0.02, 0.46);
+      addBox(darkParts, 'baz_sight_arm', 0.052, 0.012, 0.014, -0.042, 0.042, 0.16);
+      addBox(darkParts, 'baz_sight_post', 0.008, 0.058, 0.012, -0.062, 0.068, 0.16);
+      addBox(darkParts, 'baz_sight_top', 0.026, 0.008, 0.010, -0.062, 0.095, 0.16);
+      // Walnut wooden shoulder stock, foregrip & angled trigger grip
+      addBox(accentParts, 'baz_stock', 0.038, 0.058, 0.22, 0, -0.036, -0.26);
+      addBox(accentParts, 'baz_pgrip', 0.030, 0.092, 0.042, 0, -0.062, -0.06, -0.24);
+      addBox(darkParts, 'baz_tguard', 0.014, 0.036, 0.056, 0, -0.046, -0.01);
+      addBox(accentParts, 'baz_foregrip', 0.032, 0.042, 0.11, 0, -0.028, 0.16);
+      muzzleOffset = new Vector3(0, 0.02, 0.60);
+      hipPos = new Vector3(0.22, -0.175, 0.45);
+      adsPos = new Vector3(0.062, -0.072, 0.36);
+      leftGrip = new Vector3(-0.004, -0.052, 0.16);
+      rightGrip = new Vector3(0.006, -0.074, -0.06);
+    } else if (def.id === 'stinger') {
+      // Authentic FIM-92 Stinger MANPADS: olive launch tube, folding IFF antenna grid, BCU coolant cylinder & optical sight ring!
+      addCyl(oliveParts, 'stg_tube', { diameter: 0.076, height: 1.02 }, 0, 0.018, 0.05);
+      addCyl(darkParts, 'stg_bumper_f', { diameter: 0.094, height: 0.068 }, 0, 0.018, 0.54);
+      addCyl(darkParts, 'stg_bumper_r', { diameter: 0.092, height: 0.065 }, 0, 0.018, -0.45);
+      addCyl(accentParts, 'stg_band', { diameter: 0.080, height: 0.042 }, 0, 0.018, 0.34);
+      // Iconic rectangular folding IFF Interrogator Antenna frame on front-left!
+      addBox(darkParts, 'stg_iff_mount', 0.046, 0.028, 0.042, -0.052, 0.022, 0.34);
+      addBox(darkParts, 'stg_iff_top', 0.115, 0.009, 0.010, -0.118, 0.058, 0.34);
+      addBox(darkParts, 'stg_iff_bot', 0.115, 0.009, 0.010, -0.118, -0.012, 0.34);
+      addBox(darkParts, 'stg_iff_l', 0.009, 0.078, 0.010, -0.172, 0.023, 0.34);
+      addBox(darkParts, 'stg_iff_mid', 0.008, 0.074, 0.010, -0.118, 0.023, 0.34);
+      addBox(darkParts, 'stg_iff_r', 0.009, 0.078, 0.010, -0.066, 0.023, 0.34);
+      // Gripstock assembly + angled BCU Battery Coolant Unit cylinder underneath!
+      addBox(darkParts, 'stg_gripstock', 0.044, 0.052, 0.28, 0, -0.036, 0.08);
+      addBox(darkParts, 'stg_pgrip', 0.030, 0.095, 0.040, 0, -0.074, -0.04, -0.22);
+      addCyl(darkParts, 'stg_bcu', { diameter: 0.044, height: 0.15 }, 0.028, -0.066, 0.18, Math.PI * 0.5 + 0.34, 0, -0.22);
+      // Left optical target-acquisition sight assembly
+      addBox(darkParts, 'stg_sight_body', 0.044, 0.042, 0.12, -0.054, 0.048, 0.06);
+      addCyl(lensParts, 'stg_sight_lens', { diameter: 0.028, height: 0.014 }, -0.054, 0.050, 0.12);
+      muzzleOffset = new Vector3(0, 0.018, 0.60);
+      hipPos = new Vector3(0.225, -0.175, 0.45);
+      adsPos = new Vector3(0.054, -0.050, 0.36);
+      leftGrip = new Vector3(-0.010, -0.060, 0.17);
+      rightGrip = new Vector3(0.006, -0.082, -0.04);
+    } else {
+      // Authentic FGM-148 Javelin: chunky composite tube, foam shock end-caps, yellow band, and side CLU Thermal Command Launch Unit!
+      addCyl(oliveParts, 'jav_tube', { diameter: 0.116, height: 0.86 }, 0.028, 0.022, 0.06);
+      addCyl(darkParts, 'jav_cap_f', { diameterTop: 0.152, diameterBottom: 0.146, height: 0.11 }, 0.028, 0.022, 0.50);
+      addCyl(darkParts, 'jav_cap_r', { diameterTop: 0.146, diameterBottom: 0.152, height: 0.11 }, 0.028, 0.022, -0.38);
+      addCyl(accentParts, 'jav_band', { diameter: 0.122, height: 0.056 }, 0.028, 0.022, 0.32);
+      // Iconic bulky CLU (Command Launch Unit) housing on the left side with dual thermal/daylight lenses & twin grips!
+      addBox(darkParts, 'jav_clu_main', 0.115, 0.125, 0.25, -0.072, -0.005, 0.08);
+      addBox(darkParts, 'jav_clu_hood', 0.095, 0.058, 0.11, -0.072, 0.056, 0.11);
+      addCyl(lensParts, 'jav_clu_lens_main', { diameter: 0.048, height: 0.024 }, -0.082, 0.004, 0.21);
+      addCyl(lensParts, 'jav_clu_lens_day', { diameter: 0.026, height: 0.024 }, -0.042, 0.036, 0.21);
+      addBox(darkParts, 'jav_grip_l', 0.030, 0.095, 0.038, -0.118, -0.074, 0.08, -0.12, 0, 0.14);
+      addBox(darkParts, 'jav_grip_r', 0.030, 0.095, 0.038, 0.022, -0.074, 0.04, -0.12, 0, -0.12);
+      muzzleOffset = new Vector3(0.028, 0.022, 0.58);
+      hipPos = new Vector3(0.22, -0.190, 0.44);
+      adsPos = new Vector3(0.072, -0.015, 0.35);
+      leftGrip = new Vector3(-0.115, -0.078, 0.08);
+      rightGrip = new Vector3(0.022, -0.078, 0.04);
+    }
+
+    const commitGroup = (parts: Mesh[], mat: PBRMaterial, suffix: string) => {
+      if (parts.length === 0) return;
+      const mrg = parts.length === 1 ? parts[0] : Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
+      mrg.name = `fp_${def.id}_${suffix}`;
+      mrg.material = mat;
+      mrg.parent = root;
+      mrg.renderingGroupId = 2;
+      mrg.isPickable = false;
+      mrg.alwaysSelectAsActiveMesh = true;
+      collectedMeshes.push(mrg);
+      this.muzzleLight.excludedMeshes.push(mrg);
+    };
+
+    commitGroup(oliveParts, oliveMat, 'olive');
+    commitGroup(darkParts, darkMat, 'dark');
+    commitGroup(accentParts, accentMat, 'accent');
+    commitGroup(lensParts, lensMat, 'lens');
+
+    root.parent = this.weaponPivot;
+    root.setEnabled(false);
+
+    const rig: LoadedWeaponRig = {
+      root,
+      boltNode: null,
+      magNode: null,
+      muzzleOffset,
+      hipPos,
+      adsPos,
+      leftGrip,
+      rightGrip,
+      meshes: collectedMeshes,
+    };
+    this.weapons.set(def.id, rig);
+    return rig;
+  }
+
   private ensureWeaponLoaded(def: WeaponDef): LoadedWeaponRig | null {
     const existing = this.weapons.get(def.id);
     if (existing) return existing;
+
+    if (def.id === 'bazooka' || def.id === 'stinger' || def.id === 'javelin') {
+      return this.buildCustomLauncherRig(def);
+    }
 
     const inst = this.assets.instantiate(def.modelKey, `fp_${def.id}`, true);
     if (!inst) return null;

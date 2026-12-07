@@ -24,6 +24,7 @@ import {
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
+  PlayerLoadout,
   VehicleType,
   WEAPONS,
   isNavalVehicle,
@@ -116,7 +117,7 @@ export class BattlefieldGame {
 
     this.camera = new FreeCamera('main_cam', new Vector3(-160, 78, -200), this.scene);
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 2400;
+    this.camera.maxZ = 4200;
     this.camera.fov = (this.settings.fov * Math.PI) / 180;
     this.camera.setTarget(new Vector3(4, 6, -6));
 
@@ -127,9 +128,9 @@ export class BattlefieldGame {
         this.audio.unlock();
         this.setPhase('DEPLOY');
       },
-      onDeployNow: (classId, spawnId) => {
+      onDeployNow: (classId, spawnId, loadout) => {
         this.audio.unlock();
-        this.deployPlayer(classId, spawnId);
+        this.deployPlayer(classId, spawnId, loadout);
       },
       onResume: () => {
         this.setPhase('PLAYING');
@@ -246,9 +247,11 @@ export class BattlefieldGame {
       this.ai,
       this.ballistics,
       this.viewModel,
+      this.vfx,
       this.audio
     );
     this.player.canAcceptInput = () => this.phase === 'PLAYING';
+    this.vehicles.onPlayerShake = this.onPlayerShakeCb;
 
     // Wire high-impact Battlefield events
     this.player.onScoreEvent = (label, pts, isKill) => {
@@ -543,7 +546,8 @@ export class BattlefieldGame {
     }
   }
 
-  public deployPlayer(classId: ClassId, spawnId: string): void {
+  public deployPlayer(classId: ClassId, spawnId: string, loadout?: PlayerLoadout): void {
+    const activeLoadout = loadout ?? this.hud.getSelectedLoadout(classId);
     let sx = HQ_SPAWNS.US.x + 6;
     let sz = HQ_SPAWNS.US.z + 6;
     let yaw = HQ_SPAWNS.US.yaw;
@@ -582,7 +586,7 @@ export class BattlefieldGame {
           }
           avail.driverId = null;
         }
-        this.player.spawn(avail.position.clone(), avail.yaw, classId);
+        this.player.spawn(avail.position.clone(), avail.yaw, classId, activeLoadout);
         this.player.enterVehicle(avail);
         this.setPhase('PLAYING');
         this.player.requestPointerLock();
@@ -611,7 +615,7 @@ export class BattlefieldGame {
       }
     }
 
-    this.player.spawn(new Vector3(sx, 0, sz), yaw, classId);
+    this.player.spawn(new Vector3(sx, 0, sz), yaw, classId, activeLoadout);
     this.setPhase('PLAYING');
     this.player.requestPointerLock();
     this.hud.showCenterBanner('DEPLOYED // IRON ARCHIPELAGO', `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–E`);
@@ -651,7 +655,7 @@ export class BattlefieldGame {
     if (e.code === 'Space' && this.phase === 'DEPLOY' && !e.repeat) {
       e.preventDefault();
       this.audio.unlock();
-      this.deployPlayer(this.hud.selectedClass, this.hud.selectedSpawnId);
+      this.deployPlayer(this.hud.selectedClass, this.hud.selectedSpawnId, this.hud.getSelectedLoadout());
       return;
     }
     if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
@@ -752,7 +756,13 @@ export class BattlefieldGame {
 
   private stepSimulation(dt: number): void {
     this.elapsedSec += dt;
-    this.terrain.update(this.elapsedSec, this.camera.position);
+    let liveFogDensity = 0.00105;
+    if (!this.lastThermalState && !this.lastUnderwaterState) {
+      const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 880));
+      liveFogDensity = 0.00105 * (1 - altT * 0.48);
+      this.scene.fogDensity = liveFogDensity;
+    }
+    this.terrain.update(this.elapsedSec, this.camera.position, liveFogDensity);
 
     if (this.phase !== 'PAUSED' && this.phase !== 'LOADING') {
       this.world.update(dt, this.onJetFlybyCb, this.onAirstrikeBombsCb);
@@ -861,12 +871,21 @@ export class BattlefieldGame {
         this.hud.updateDeployScreen(this.conquest, this.terrain, this.ai, this.vehicles, dt);
       } else if (this.phase === 'PLAYING') {
         const cv = this.player.currentVehicle;
-        const thermalOn = Boolean(
-          cv &&
-            cv.isFirstPersonCam &&
-            cv.isThermalOptic &&
-            (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
+        const javelinCluOn = Boolean(
+          !cv &&
+            this.player.alive &&
+            this.player.isAds &&
+            this.player.slots.length > 0 &&
+            this.player.getActiveWeapon().scopeType === 'javelin'
         );
+        const thermalOn =
+          javelinCluOn ||
+          Boolean(
+            cv &&
+              cv.isFirstPersonCam &&
+              cv.isThermalOptic &&
+              (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
+          );
         const underwaterOn = !thermalOn && this.camera.position.y < this.terrain.waterLevel - 0.08;
         this.syncThermalPostFX(thermalOn);
         this.syncUnderwaterPostFX(underwaterOn);
@@ -936,6 +955,7 @@ export class BattlefieldGame {
         playerHp: Math.round(this.player.hp),
         playerScore: this.player.stats.score,
         playerClass: this.player.stats.classId,
+        playerLoadout: { ...this.player.activeLoadout },
         playerPos: [
           Number(this.player.position.x.toFixed(1)),
           Number(this.player.position.y.toFixed(1)),
@@ -964,12 +984,15 @@ export class BattlefieldGame {
           yaw: Number(this.player.yaw.toFixed(4)),
           pitch: Number(this.player.pitch.toFixed(4)),
           hp: Math.round(this.player.hp),
+          grounded: this.player.grounded,
           isAds: this.player.isAds,
           isAdsToggled: this.player.isAdsToggled,
           isCrouching: this.player.isCrouching,
           isSprinting: this.player.isSprinting,
           isSwimming: this.player.isSwimming,
           isParachuting: this.player.isParachuting,
+          freefallAltitude: Number(this.player.freefallAltitude.toFixed(1)),
+          freefallSpeedKmh: this.player.freefallSpeedKmh,
           isReloading: this.player.isReloading,
           isFreeLooking: this.player.isFreeLooking,
           pointerLocked: this.player.pointerLocked,
@@ -977,10 +1000,20 @@ export class BattlefieldGame {
           vehicleOpticZoom: Number(this.player.vehicleOpticZoom.toFixed(2)),
           vehicleChaseDist: Number(this.player.vehicleChaseDist.toFixed(2)),
           borderSlowFactor: Number(this.player.borderSlowFactor.toFixed(3)),
+          ceilingSlowFactor: Number(this.player.ceilingSlowFactor.toFixed(3)),
+          vehicleToggleCooldown: Number(this.player.vehicleToggleCooldown.toFixed(3)),
           cameraFovDeg: Number(((this.camera.fov * 180) / Math.PI).toFixed(2)),
           mag: slot?.mag ?? 0,
           reserve: slot?.reserve ?? 0,
           activeWeapon: slot?.def.id ?? null,
+          activeSlot: this.player.activeSlot,
+          slotWeapons: this.player.slots.map((s) => s.def.id),
+          activeLoadout: { ...this.player.activeLoadout },
+          lockState: this.player.lockState,
+          lockProgress: Number(this.player.lockProgress.toFixed(2)),
+          lockTargetVehicleId: this.player.lockTargetVehicleId,
+          lockTargetName: this.player.lockTargetName,
+          lockTargetDist: this.player.lockTargetDist,
           inVehicleId: veh?.id ?? null,
           inVehicleType: veh?.type ?? null,
           inVehicleTeam: veh?.team ?? null,
@@ -990,6 +1023,7 @@ export class BattlefieldGame {
           subDepth: veh ? Number(veh.subDepth.toFixed(2)) : 0,
         };
       },
+      getProjectiles: () => this.ballistics.getActiveProjectilesSnapshot(),
       getVehicles: () =>
         this.vehicles.vehicles.map((v) => ({
           id: v.id,
@@ -1016,6 +1050,7 @@ export class BattlefieldGame {
           highAlphaActive: v.highAlphaActive,
           subDepth: Number(v.subDepth.toFixed(2)),
           borderSlowFactor: Number(v.borderSlowFactor.toFixed(3)),
+          ceilingSlowFactor: Number(v.ceilingSlowFactor.toFixed(3)),
           boostEnergy: Number(v.boostEnergy.toFixed(2)),
           secondaryHeat: Number(v.secondaryHeat.toFixed(2)),
           rocketsAmmo: v.rocketsAmmo,
@@ -1100,10 +1135,12 @@ export class BattlefieldGame {
       },
       goMenu: () => this.setPhase('MENU'),
       goDeploy: () => this.setPhase('DEPLOY'),
-      deploy: (classId: ClassId = 'assault', spawnId = 'HQ_US') => {
+      deploy: (classId: ClassId = 'assault', spawnId = 'HQ_US', loadout?: PlayerLoadout) => {
         this.hud.selectClass(classId);
-        this.deployPlayer(classId, spawnId);
+        if (loadout) this.hud.setClassLoadout(classId, loadout);
+        this.deployPlayer(classId, spawnId, loadout ?? this.hud.getSelectedLoadout(classId));
       },
+      switchSlot: (idx: number) => this.player.switchSlot(idx),
       teleport: (x: number, z: number, yaw = 0, pitch = 0) => {
         this.player.position.set(x, this.terrain.getHeightAt(x, z), z);
         this.player.yaw = yaw;

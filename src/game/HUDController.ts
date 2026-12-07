@@ -5,6 +5,7 @@ import {
   CLASSES,
   ClassId,
   CombatantStats,
+  GADGET_DEFS,
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
@@ -12,10 +13,12 @@ import {
   MAP_SIZE,
   NAVAL_BERTHS,
   OBJECTIVES,
+  PlayerLoadout,
   STARTING_TICKETS,
   Team,
   VehicleType,
   WEAPONS,
+  getDefaultLoadout,
   isNavalVehicle,
 } from './Config';
 import { ConquestMode, ObjectiveState } from './ConquestMode';
@@ -36,14 +39,21 @@ export interface SpawnPointOption {
 
 /**
  * Complete Battlefield UI / Frontend UX Controller:
- * Drives Loading, Live Main Menu, Interactive Tactical Deploy Map (Land, Air & Naval),
+ * Drives Loading, Live Main Menu, Interactive Tactical Deploy Map & Loadout Customizer (Land, Air & Naval),
  * Combat HUD, Rotating Minimap, AABB-Deconflicted 3D World Markers,
- * Variable-Zoom Sniper & See-Through LMG Scopes, Tank Gunner Optic, Heli/Jet Avionics, Naval/Submarine Periscope HUD, Scoreboard, Pause & End-of-Round.
+ * Variable-Zoom Sniper, See-Through LMG & Javelin CLU Thermal Scopes, Stinger/Javelin Lock-On Brackets,
+ * Optional Parachute/Freefall Telemetry, Tank Gunner Optic, Heli/Jet Avionics, Naval/Submarine Periscope HUD, Scoreboard, Pause & End-of-Round.
  */
 export class HUDController {
-  // Selected deployment state (purely in-memory; zero persistent storage!)
+  // Selected deployment & customizable loadout state (purely in-memory; zero persistent storage!)
   public selectedClass: ClassId = 'assault';
   public selectedSpawnId = 'HQ_US';
+  public customLoadouts: Record<ClassId, PlayerLoadout> = {
+    assault: getDefaultLoadout('assault'),
+    engineer: getDefaultLoadout('engineer'),
+    support: getDefaultLoadout('support'),
+    recon: getDefaultLoadout('recon'),
+  };
 
   // DOM References
   private loadingScreen = document.getElementById('loading-screen')!;
@@ -61,6 +71,7 @@ export class HUDController {
   private worldMarkersEl = document.getElementById('world-markers')!;
   private sniperScopeEl = document.getElementById('sniper-scope')!;
   private lmgScopeEl = document.getElementById('lmg-scope')!;
+  private javelinScopeEl = document.getElementById('javelin-scope')!;
   private tankOpticEl = document.getElementById('tank-optic')!;
   private tank3pHudEl = document.getElementById('tank-3p-hud')!;
   private jeepHudEl = document.getElementById('jeep-hud')!;
@@ -113,6 +124,26 @@ export class HUDController {
     scopeBreath: document.getElementById('scope-breath-status')!,
     lmgScopeZoom: document.getElementById('lmg-scope-zoom')!,
     lmgScopeRange: document.getElementById('lmg-scope-range')!,
+    // Javelin CLU Thermal Sight & IR Lock-On HUD + Airborne Parachute Telemetry
+    javModeLamp: document.getElementById('jav-mode-lamp')!,
+    javSeekerLamp: document.getElementById('jav-seeker-lamp')!,
+    javTrackGate: document.getElementById('jav-track-gate')!,
+    javScopeZoom: document.getElementById('jav-scope-zoom')!,
+    javScopeRange: document.getElementById('jav-scope-range')!,
+    javScopeTarget: document.getElementById('jav-scope-target')!,
+    javLockStatus: document.getElementById('jav-lock-status')!,
+    javLockFill: document.getElementById('jav-lock-fill') as HTMLElement,
+    lockDiamond: document.getElementById('lock-diamond')!,
+    lockDiamondLabel: document.getElementById('lock-diamond-label')!,
+    missileLockHud: document.getElementById('missile-lock-hud')!,
+    mlhWeapon: document.getElementById('mlh-weapon')!,
+    mlhStatus: document.getElementById('mlh-status')!,
+    mlhFill: document.getElementById('mlh-fill') as HTMLElement,
+    airborneChuteBadge: document.getElementById('airborne-chute-badge')!,
+    acbMode: document.getElementById('acb-mode')!,
+    acbTelemetry: document.getElementById('acb-telemetry')!,
+    acbHint: document.getElementById('acb-hint')!,
+    loadoutGadgetLabel: document.getElementById('loadout-gadget-label')!,
     // Tank 1P Gunner Optic
     tankOpticTitle: document.getElementById('tank-optic-title')!,
     tankOpticMode: document.getElementById('tank-optic-mode')!,
@@ -208,13 +239,20 @@ export class HUDController {
     fireMode: document.getElementById('hud-fire-mode')!,
     ammoMag: document.getElementById('hud-ammo-mag')!,
     ammoReserve: document.getElementById('hud-ammo-reserve')!,
+    hudSlots: document.getElementById('hud-slots')!,
+    slotGadgetItem: document.getElementById('slot-gadget-item')!,
+    slot4Name: document.getElementById('slot-4-name')!,
     slotNames: [
       document.getElementById('slot-0-name')!,
       document.getElementById('slot-1-name')!,
       document.getElementById('slot-2-name')!,
       document.getElementById('slot-3-name')!,
     ],
-    slotItems: Array.from(document.querySelectorAll('#hud-slots .slot-item')) as HTMLElement[],
+    slotItems: [
+      document.querySelector('#hud-slots .slot-item[data-slot="0"]') as HTMLElement,
+      document.querySelector('#hud-slots .slot-item[data-slot="1"]') as HTMLElement,
+      document.querySelector('#hud-slots .slot-item[data-slot="2"]') as HTMLElement,
+    ],
     healthVal: document.getElementById('hud-health-val')!,
     healthFill: document.getElementById('hud-health-fill') as HTMLElement,
     interactPrompt: document.getElementById('interact-prompt')!,
@@ -245,6 +283,9 @@ export class HUDController {
   private lastNavalCtrlMode = '';
   private lastTankLmbCal = '';
   private lastAirMaxRockets = -1;
+  private lastChuteHintMode = '';
+  private lastJavLockW = '';
+  private lastMlhLockW = '';
 
   // Dirty-checking helpers for textContent, class toggles & CSSOM writes (ZERO redundant mutations at 120-240 FPS!)
   private setText(node: HTMLElement, text: string): void {
@@ -310,7 +351,7 @@ export class HUDController {
 
   private callbacks: {
     onEnterDeploy: () => void;
-    onDeployNow: (classId: ClassId, spawnId: string) => void;
+    onDeployNow: (classId: ClassId, spawnId: string, loadout: PlayerLoadout) => void;
     onResume: () => void;
     onRedeploy: () => void;
     onReturnMenu: () => void;
@@ -457,13 +498,29 @@ export class HUDController {
     return c;
   }
 
+  public getSelectedLoadout(classId: ClassId = this.selectedClass): PlayerLoadout {
+    return { ...this.customLoadouts[classId] };
+  }
+
+  public setClassLoadout(classId: ClassId, loadout: PlayerLoadout): void {
+    this.customLoadouts[classId] = { ...loadout };
+    this.buildClassCards();
+    this.syncLoadoutBarUI();
+  }
+
   private buildClassCards(): void {
     const container = document.getElementById('deploy-class-cards')!;
     container.innerHTML = '';
 
     (Object.keys(CLASSES) as ClassId[]).forEach((cid) => {
       const c = CLASSES[cid];
-      const w = WEAPONS[c.primaryWeaponId];
+      const lo = this.customLoadouts[cid];
+      const w = WEAPONS[lo.primaryWeaponId] ?? WEAPONS[c.primaryWeaponId];
+      const lDef = lo.launcherWeaponId ? WEAPONS[lo.launcherWeaponId] : null;
+      const gDef = GADGET_DEFS[lo.gadgetId] ?? c.gadget;
+      const kitLine = lDef
+        ? `${lDef.shortName} • ${gDef.shortName} • ${c.grenades}x FRAG`
+        : `${gDef.name} • ${c.grenades}x FRAG`;
       const btn = document.createElement('button');
       btn.className = `class-card ${cid === this.selectedClass ? 'selected' : ''}`;
       btn.dataset.classId = cid;
@@ -473,7 +530,7 @@ export class HUDController {
           <span class="cc-role">${c.role}</span>
         </div>
         <div class="cc-weapon">${w.name}</div>
-        <div class="cc-gadget">${c.gadget.name} • ${c.grenades}x FRAG</div>
+        <div class="cc-gadget">${kitLine}</div>
         <div class="cc-bars">
           <div class="cc-bar-row"><span>DMG</span><div class="cc-bar-track"><div class="cc-bar-fill" style="width:${w.statBars.dmg}%"></div></div></div>
           <div class="cc-bar-row"><span>RPM</span><div class="cc-bar-track"><div class="cc-bar-fill" style="width:${w.statBars.rpm}%"></div></div></div>
@@ -486,6 +543,7 @@ export class HUDController {
       container.appendChild(btn);
     });
     this.refreshLoadoutSummary();
+    this.syncLoadoutBarUI();
   }
 
   public selectClass(cid: ClassId): void {
@@ -494,23 +552,75 @@ export class HUDController {
       el.classList.toggle('selected', (el as HTMLElement).dataset.classId === cid);
     });
     this.refreshLoadoutSummary();
+    this.syncLoadoutBarUI();
+  }
+
+  private syncLoadoutBarUI(): void {
+    const lo = this.customLoadouts[this.selectedClass];
+    document.querySelectorAll('#loadout-primary-opts .dlb-btn').forEach((btn) => {
+      btn.classList.toggle('active', (btn as HTMLElement).dataset.primary === lo.primaryWeaponId);
+    });
+    const activeL = lo.launcherWeaponId ?? 'none';
+    document.querySelectorAll('#loadout-launcher-opts .dlb-btn').forEach((btn) => {
+      btn.classList.toggle('active', (btn as HTMLElement).dataset.launcher === activeL);
+    });
+    document.querySelectorAll('#loadout-gadget-opts .dlb-btn').forEach((btn) => {
+      btn.classList.toggle('active', (btn as HTMLElement).dataset.gadget === lo.gadgetId);
+    });
+    this.setText(this.el.loadoutGadgetLabel, lo.launcherWeaponId ? 'GADGET [4]' : 'GADGET [3]');
   }
 
   private refreshLoadoutSummary(): void {
     const c = CLASSES[this.selectedClass];
+    const lo = this.customLoadouts[this.selectedClass];
+    const pri = WEAPONS[lo.primaryWeaponId] ?? WEAPONS[c.primaryWeaponId];
+    const lDef = lo.launcherWeaponId ? WEAPONS[lo.launcherWeaponId] : null;
+    const gDef = GADGET_DEFS[lo.gadgetId] ?? c.gadget;
     const el = document.getElementById('deploy-loadout-summary')!;
-    el.innerHTML = `<strong>${c.name}</strong> — ${c.summary}`;
+    const launcherPart = lDef ? ` + <strong>${lDef.shortName}</strong>` : '';
+    el.innerHTML = `<strong>${c.name}</strong> — ${pri.name}${launcherPart} • ${gDef.name}.`;
   }
 
   private bindUIEvents(): void {
     document.getElementById('btn-enter-battle')!.addEventListener('click', () => this.callbacks.onEnterDeploy());
     document.getElementById('btn-deploy-now')!.addEventListener('click', () =>
-      this.callbacks.onDeployNow(this.selectedClass, this.selectedSpawnId)
+      this.callbacks.onDeployNow(this.selectedClass, this.selectedSpawnId, this.getSelectedLoadout())
     );
     document.getElementById('btn-resume')!.addEventListener('click', () => this.callbacks.onResume());
     document.getElementById('btn-redeploy')!.addEventListener('click', () => this.callbacks.onRedeploy());
     document.getElementById('btn-back-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
     document.getElementById('btn-play-again')!.addEventListener('click', () => this.callbacks.onPlayAgain());
+
+    // Interactive Deploy Screen Loadout Customizer (Primary, Launcher [RPG-7/Bazooka/Stinger/Javelin], Gadget)
+    document.querySelectorAll('#loadout-primary-opts .dlb-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const wid = (btn as HTMLElement).dataset.primary;
+        if (wid && WEAPONS[wid]) {
+          this.customLoadouts[this.selectedClass].primaryWeaponId = wid;
+          this.buildClassCards();
+        }
+      });
+    });
+    document.querySelectorAll('#loadout-launcher-opts .dlb-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lid = (btn as HTMLElement).dataset.launcher;
+        this.customLoadouts[this.selectedClass].launcherWeaponId = !lid || lid === 'none' ? null : lid;
+        this.buildClassCards();
+      });
+    });
+    document.querySelectorAll('#loadout-gadget-opts .dlb-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const gid = (btn as HTMLElement).dataset.gadget as PlayerLoadout['gadgetId'] | undefined;
+        if (gid && GADGET_DEFS[gid]) {
+          this.customLoadouts[this.selectedClass].gadgetId = gid;
+          this.buildClassCards();
+        }
+      });
+    });
+    document.getElementById('btn-loadout-reset')!.addEventListener('click', () => {
+      this.customLoadouts[this.selectedClass] = getDefaultLoadout(this.selectedClass);
+      this.buildClassCards();
+    });
 
     // Direct HQ/Harbor/Airfield Vehicle Deploy buttons (Land, Air & Naval!)
     const bindVehDeploy = (btn: HTMLButtonElement, spawnId: string) => {
@@ -599,6 +709,10 @@ export class HUDController {
     if (phase !== 'PLAYING') {
       this.sniperScopeEl.classList.add('hidden');
       this.lmgScopeEl.classList.add('hidden');
+      this.javelinScopeEl.classList.add('hidden');
+      this.el.lockDiamond.classList.add('hidden');
+      this.el.missileLockHud.classList.add('hidden');
+      this.el.airborneChuteBadge.classList.add('hidden');
       this.tankOpticEl.classList.add('hidden');
       this.tankOpticEl.classList.remove('flir-active');
       this.tank3pHudEl.classList.add('hidden');
@@ -1028,9 +1142,11 @@ export class HUDController {
     // Active Vehicle & Mode Classification
     const v = player.currentVehicle;
     const activeWep = player.getActiveWeapon();
-    const sniperScoped = !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType !== 'lmg';
+    const sniperScoped =
+      !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType !== 'lmg' && activeWep.scopeType !== 'javelin';
     const lmgScoped = !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType === 'lmg';
-    const anyScoped = sniperScoped || lmgScoped;
+    const javelinScoped = !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType === 'javelin';
+    const anyScoped = sniperScoped || lmgScoped || javelinScoped;
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');
@@ -1042,7 +1158,7 @@ export class HUDController {
     // Pointer-Lock Tactical Pill (context-aware for infantry, ground, air & naval!)
     const showAimLock = !player.pointerLocked && this.bannerTimer <= 0;
     this.setToggle(e.aimLockBanner, 'hidden', !showAimLock);
-    this.setToggle(e.aimLockBanner, 'in-optic', tankOpticOn);
+    this.setToggle(e.aimLockBanner, 'in-optic', tankOpticOn || javelinScoped);
     if (showAimLock) {
       const aimHint =
         v?.type === 'tank'
@@ -1093,7 +1209,9 @@ export class HUDController {
     }
 
     // Minimap Sector Label
-    if (player.borderSlowFactor < 0.92) {
+    if (player.ceilingSlowFactor < 0.92 && player.ceilingSlowFactor <= player.borderSlowFactor + 0.01) {
+      this.setText(e.hudSector, `CEILING DAMPING ${Math.round(player.ceilingSlowFactor * 100)}%`);
+    } else if (player.borderSlowFactor < 0.92) {
       this.setText(e.hudSector, `BORDER DAMPING ${Math.round(player.borderSlowFactor * 100)}%`);
     } else if (v?.type === 'submarine' && v.subDepth > 1.2) {
       this.setText(
@@ -1104,10 +1222,12 @@ export class HUDController {
       this.setText(e.hudSector, 'SWIMMING — OPEN STRAIT');
     } else if (v && player.isFreeLooking) {
       this.setText(e.hudSector, '360° FREE-LOOK ORBIT');
+    } else if (!v && player.isParachuting) {
+      this.setText(e.hudSector, 'PARACHUTE DESCENT');
+    } else if (!v && !player.grounded && player.freefallAltitude > 4.0) {
+      this.setText(e.hudSector, 'FREEFALL — [SPACE] CHUTE');
     } else if (playerObj && this.bannerTimer <= 0) {
       this.setText(e.hudSector, `${playerObj.def.id} // ${playerObj.def.shortName}`);
-    } else if (player.isParachuting) {
-      this.setText(e.hudSector, 'PARACHUTE DESCENT');
     } else {
       const islId = terrain.getIslandIdAt(player.position.x, player.position.z);
       if (islId) {
@@ -1126,6 +1246,7 @@ export class HUDController {
     const subSonar1p = Boolean(v && v.type === 'submarine' && v.isFirstPersonCam && v.subDepth > 6.2);
     this.setToggle(this.sniperScopeEl, 'hidden', !sniperScoped);
     this.setToggle(this.lmgScopeEl, 'hidden', !lmgScoped);
+    this.setToggle(this.javelinScopeEl, 'hidden', !javelinScoped);
     this.setToggle(this.tankOpticEl, 'hidden', !tankOpticOn);
     this.setToggle(this.tankOpticEl, 'flir-active', Boolean(tankOpticOn && v?.isThermalOptic));
     this.setToggle(this.tank3pHudEl, 'hidden', !tank3pOn);
@@ -1149,7 +1270,7 @@ export class HUDController {
     this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn);
     this.setToggle(e.navalVesselTag, 'hidden', !navalHudOn || (!naval1pOn && this.bannerTimer > 0));
 
-    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG Scope!
+    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG/Javelin Scope!
     if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || anyScoped);
 
     // Never allow center alert banner to obstruct Scopes, 1P Optics, or Air Avionics!
@@ -1196,9 +1317,126 @@ export class HUDController {
         this.setText(e.scopeZoom, zoomTxt);
         this.setText(e.scopeRange, this.cachedScopeRange);
         this.setText(e.scopeBreath, player.isHoldingBreath ? 'BREATH STEADY ●' : 'HOLD [SHIFT] STEADY');
-      } else {
+      } else if (lmgScoped) {
         this.setText(e.lmgScopeZoom, zoomTxt);
         this.setText(e.lmgScopeRange, this.cachedScopeRange);
+      } else if (javelinScoped) {
+        const lState = player.lockState;
+        const pct = Math.round(player.lockProgress * 100);
+        this.setText(e.javScopeZoom, zoomTxt);
+        this.setText(
+          e.javScopeRange,
+          player.lockTargetDist > 0 ? `${player.lockTargetDist}m` : this.cachedScopeRange
+        );
+        this.setText(e.javScopeTarget, player.lockTargetName || 'NONE');
+        this.setToggle(e.javTrackGate, 'locking', lState === 'locking');
+        this.setToggle(e.javTrackGate, 'locked', lState === 'locked');
+        this.setText(
+          e.javSeekerLamp,
+          lState === 'locked' ? 'SEEKER LOCK' : lState === 'locking' ? `ACQ ${pct}%` : 'SEEKER COOL'
+        );
+        this.setClass(
+          e.javSeekerLamp,
+          lState === 'locked' ? 'jav-lamp locked' : lState === 'locking' ? 'jav-lamp locking' : 'jav-lamp active'
+        );
+        this.setText(
+          e.javLockStatus,
+          lState === 'locked'
+            ? `TOP-ATTACK LOCKED: ${player.lockTargetName} (${player.lockTargetDist}M) — FIRE [LMB]`
+            : lState === 'locking'
+            ? `ACQUIRING ${player.lockTargetName} (${pct}%) — HOLD ON TARGET`
+            : 'SCANNING ARMOR & NAVAL • DIRECT FIRE READY'
+        );
+        this.setClass(e.javLockStatus, lState === 'locked' ? 'locked' : lState === 'locking' ? 'locking' : '');
+        const javW = `${pct}%`;
+        if (javW !== this.lastJavLockW) {
+          this.lastJavLockW = javW;
+          e.javLockFill.style.width = javW;
+        }
+        this.setClass(e.javLockFill, lState === 'locked' ? 'locked' : lState === 'locking' ? 'locking' : '');
+      }
+    }
+
+    // Compact Launcher IR Seeker Bar (FIM-92 Stinger Hip/ADS & FGM-148 Javelin Hip)
+    const showMissileBar = !v && !javelinScoped && !player.isSwimming && Boolean(activeWep.lockTargets);
+    this.setToggle(e.missileLockHud, 'hidden', !showMissileBar);
+    if (showMissileBar) {
+      const lState = player.lockState;
+      const pct = Math.round(player.lockProgress * 100);
+      const isStinger = activeWep.launcherKind === 'stinger';
+      this.setText(e.mlhWeapon, isStinger ? 'FIM-92 STINGER // IR AA' : 'FGM-148 JAVELIN // RMB CLU');
+      this.setText(
+        e.mlhStatus,
+        lState === 'locked'
+          ? `LOCKED: ${player.lockTargetName} — FIRE [LMB]`
+          : lState === 'locking'
+          ? `LOCKING ${pct}% • ${player.lockTargetName}`
+          : isStinger
+          ? 'SEEKING AIRCRAFT (HELIS / JETS)'
+          : 'SEEKING ARMOR / NAVAL'
+      );
+      this.setToggle(e.missileLockHud, 'locking', lState === 'locking');
+      this.setToggle(e.missileLockHud, 'locked', lState === 'locked');
+      const mlhW = `${pct}%`;
+      if (mlhW !== this.lastMlhLockW) {
+        this.lastMlhLockW = mlhW;
+        e.mlhFill.style.width = mlhW;
+      }
+    }
+
+    // 3D Screen-Projected IR Seeker Lock-On Target Diamond (works in hip, ADS & Javelin CLU!)
+    const showLockDiamond =
+      !v && (player.lockState === 'locking' || player.lockState === 'locked') && Boolean(player.lockTargetVehicleId);
+    if (showLockDiamond) {
+      camera.viewport.toGlobalToRef(this.viewportW, this.viewportH, this.tmpViewport);
+      camera.getViewMatrix(true).multiplyToRef(camera.getProjectionMatrix(true), this.tmpWmTransform);
+      Vector3.ProjectToRef(player.lockTargetPos, Matrix.IdentityReadOnly, this.tmpWmTransform, this.tmpViewport, this.tmpWmProj);
+      const inBounds =
+        this.tmpWmProj.z >= 0 &&
+        this.tmpWmProj.z <= 1 &&
+        this.tmpWmProj.x >= 24 &&
+        this.tmpWmProj.x <= this.viewportW - 24 &&
+        this.tmpWmProj.y >= 24 &&
+        this.tmpWmProj.y <= this.viewportH - 24;
+      this.setToggle(e.lockDiamond, 'hidden', !inBounds);
+      if (inBounds) {
+        const lx = Math.round(this.tmpWmProj.x);
+        const ly = Math.round(this.tmpWmProj.y);
+        e.lockDiamond.style.transform = `translate3d(${lx}px, ${ly}px, 0) translate(-50%, -35%)`;
+        const isLocked = player.lockState === 'locked';
+        this.setToggle(e.lockDiamond, 'locked', isLocked);
+        this.setText(
+          e.lockDiamondLabel,
+          isLocked
+            ? `LOCKED • ${player.lockTargetName} ${player.lockTargetDist}M`
+            : `LOCK ${Math.round(player.lockProgress * 100)}% • ${player.lockTargetDist}M`
+        );
+      }
+    } else {
+      this.setToggle(e.lockDiamond, 'hidden', true);
+    }
+
+    // Momentum-Preserving Freefall & Optional Parachute Telemetry Badge
+    const showAirborneBadge =
+      !v &&
+      !anyScoped &&
+      !player.grounded &&
+      !player.isSwimming &&
+      (player.isParachuting || player.freefallAltitude > 3.5);
+    this.setToggle(e.airborneChuteBadge, 'hidden', !showAirborneBadge);
+    if (showAirborneBadge) {
+      const open = player.isParachuting;
+      const danger = !open && player.velocity.y < -15.5 && player.freefallAltitude < 48;
+      this.setToggle(e.airborneChuteBadge, 'chute-open', open);
+      this.setToggle(e.airborneChuteBadge, 'danger', danger);
+      this.setText(e.acbMode, open ? 'PARACHUTE OPEN' : danger ? 'PULL CHUTE!' : 'FREEFALL');
+      this.setText(e.acbTelemetry, `${Math.round(player.freefallAltitude)}M AGL • ${player.freefallSpeedKmh} KM/H`);
+      const hintKey = open ? 'open' : 'freefall';
+      if (this.lastChuteHintMode !== hintKey) {
+        this.lastChuteHintMode = hintKey;
+        e.acbHint.innerHTML = open
+          ? '[WASD] GLIDE • <b>[SPACE]</b> CUT CHUTE'
+          : 'PRESS <b>[SPACE]</b> DEPLOY PARACHUTE';
       }
     }
 
@@ -1666,8 +1904,8 @@ export class HUDController {
         e.vehSeat,
         v.type === 'jet'
           ? v.isFirstPersonCam
-            ? '1P FIGHTER COCKPIT'
-            : '3P STRIKE PILOT'
+            ? '1P COCKPIT'
+            : '3P PILOT'
           : v.type === 'helicopter'
           ? v.isFirstPersonCam
             ? '1P COCKPIT'
@@ -1757,7 +1995,8 @@ export class HUDController {
       );
     } else {
       const slot = player.getActiveSlot();
-      const cdef = CLASSES[player.stats.classId];
+      const gDef = GADGET_DEFS[player.activeLoadout.gadgetId] ?? CLASSES[player.stats.classId].gadget;
+      const hasLauncher = player.slots.length > 2;
       this.setText(e.weaponName, player.isReloading ? 'RELOADING...' : slot.def.name);
       const fireTag = player.airstrikeReady
         ? `${slot.def.fireMode} • [5] F-15 STRIKE`
@@ -1769,9 +2008,16 @@ export class HUDController {
       this.setToggle(e.ammoMag, 'low', slot.mag <= Math.ceil(slot.def.magSize * 0.25));
       this.setText(e.ammoReserve, String(slot.reserve));
 
+      this.setToggle(e.hudSlots, 'has-launcher', hasLauncher);
+      this.setToggle(e.slotGadgetItem, 'hidden', !hasLauncher);
       this.setText(e.slotNames[0], player.slots[0]?.def.shortName ?? '');
       this.setText(e.slotNames[1], player.slots[1]?.def.shortName ?? '');
-      this.setText(e.slotNames[2], cdef.gadget.shortName);
+      if (hasLauncher) {
+        this.setText(e.slotNames[2], player.slots[2]?.def.shortName ?? '');
+        this.setText(e.slot4Name, `${gDef.shortName} x${player.gadgetCharges}`);
+      } else {
+        this.setText(e.slotNames[2], `${gDef.shortName} x${player.gadgetCharges}`);
+      }
       this.setText(e.slotNames[3], `FRAG x${player.grenades}`);
       for (let idx = 0; idx < e.slotItems.length; idx++) {
         this.setToggle(e.slotItems[idx], 'active', idx === player.activeSlot);
@@ -1800,7 +2046,8 @@ export class HUDController {
             : isNavalVehicle(nearV.type)
             ? 'BOARD'
             : 'ENTER';
-        this.setText(e.interactText, `${verb} ${nearV.name}`);
+        const cdSuffix = player.vehicleToggleCooldown > 0.05 ? ` (${player.vehicleToggleCooldown.toFixed(1)}S)` : '';
+        this.setText(e.interactText, `${verb} ${nearV.name}${cdSuffix}`);
       } else {
         this.setToggle(e.interactPrompt, 'hidden', true);
       }

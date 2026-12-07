@@ -18,7 +18,8 @@ import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 
-export type ProjectileKind = 'bullet' | 'rocket' | 'tank_shell' | 'grenade' | 'bomb' | 'torpedo';
+export type ProjectileKind = 'bullet' | 'rocket' | 'missile' | 'tank_shell' | 'grenade' | 'bomb' | 'torpedo';
+export type GuidanceMode = 'none' | 'homing_air' | 'top_attack';
 
 export interface ProjectileSpawn {
   origin: Vector3;
@@ -35,6 +36,10 @@ export interface ProjectileSpawn {
   splashDamage?: number;
   vehicleDamageMult?: number;
   isPlayerOwned: boolean;
+  guidance?: GuidanceMode;
+  lockTargetVehicleId?: string;
+  cruiseSpeed?: number;
+  tracerLengthScale?: number;
 }
 
 export interface HitTargetSoldier {
@@ -59,6 +64,8 @@ export interface HitTargetVehicle {
   halfLength?: number;
   height: number;
   alive: boolean;
+  cmActive?: boolean;
+  velocity?: Vector3;
   onHit: (damage: number, attackerId: string, weaponName: string, hitPos: Vector3, isRearHit: boolean) => void;
 }
 
@@ -81,6 +88,14 @@ interface ActiveProjectile {
   vehicleDamageMult: number;
   isPlayerOwned: boolean;
   snappedPlayer: boolean;
+  guidance: GuidanceMode;
+  lockTargetVehicleId: string | null;
+  cruiseSpeed: number;
+  tracerLengthScale: number;
+  trailTimer: number;
+  spinAngle: number;
+  topAttackPhase: 'soft' | 'climb' | 'dive';
+  spoofed: boolean;
 }
 
 export interface ActiveC4Pack {
@@ -95,11 +110,12 @@ export interface ActiveC4Pack {
 const MAX_TRACER_INSTANCES = 160;
 
 /**
- * True Ballistic Projectile Engine:
+ * True Ballistic & Guided Ordnance Engine:
  * - Zero-GC Fixed Pre-Allocated Projectile Pool (ZERO new Vector3 / object allocation / splice() per bullet!)
- * - Hardware Thin-Instanced Bullet Tracers (ALL 160 US/RU bullets rendered in 2 GPU draw calls!)
- * - Swept-segment bullet drop, true vertical-capsule + head-sphere soldier hitboxes, OBB world & vehicle hits,
- *   bouncing grenades, sticky rotating C4 charges, F-15 bombs, directional tank armor, and supersonic near-miss cracks!
+ * - Exact Orthonormal Velocity-Aligned Orientation (`orientQuatAlongDir`) across ALL bullets, rockets, missiles, shells, bombs & torpedoes!
+ * - Hardware Thin-Instanced Tapered Ballistic Tracers (ALL 160 US/RU rounds in 2 GPU draw calls!)
+ * - Sculpted multi-material APFSDS-T tank shells, RPG/Bazooka rockets, Stinger IR SAMs, Javelin top-attack ATGMs, Mk-82 bombs & Mk-48 torpedoes!
+ * - Continuous exhaust contrails, torpedo hydro-wakes, ocean water-column splashes, aerodynamic drag & countermeasure spoofing!
  */
 export class WeaponBallistics {
   private pool: ActiveProjectile[] = [];
@@ -125,10 +141,19 @@ export class WeaponBallistics {
   private tmpAB = new Vector3();
   private tmpAP = new Vector3();
   private tmpClosest = new Vector3();
+  private tmpDesiredDir = new Vector3();
+  private tmpTrailPos = new Vector3();
   private tmpColRes = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
 
-  private rocketMat: StandardMaterial;
-  private torpedoWakeMat: StandardMaterial;
+  private rocketFlameOuterMat: StandardMaterial;
+  private rocketFlameCoreMat: StandardMaterial;
+  private shellTracerMat: StandardMaterial;
+  private ordnanceMetalMat: PBRMaterial;
+  private ordnanceOliveMat: PBRMaterial;
+  private ordnanceBrassMat: PBRMaterial;
+  private missileWhiteMat: PBRMaterial;
+  private missileSeekerMat: PBRMaterial;
+  private bombBandMat: PBRMaterial;
   private torpedoBodyMat: PBRMaterial;
   private grenadeMat: PBRMaterial;
   private c4Mat: PBRMaterial;
@@ -136,9 +161,10 @@ export class WeaponBallistics {
   private projSeq = 0;
   private allPoolMeshes: AbstractMesh[] = [];
 
-  // Zero-GC pre-allocated ordnance mesh pools (eliminates runtime CreateBox/instantiate/dispose churn!)
+  // Zero-GC pre-allocated ordnance mesh pools (eliminates runtime instantiate/dispose churn!)
   private ordnancePools: Record<Exclude<ProjectileKind, 'bullet'>, TransformNode[]> = {
     rocket: [],
+    missile: [],
     tank_shell: [],
     bomb: [],
     grenade: [],
@@ -174,48 +200,120 @@ export class WeaponBallistics {
         vehicleDamageMult: 0.22,
         isPlayerOwned: false,
         snappedPlayer: false,
+        guidance: 'none',
+        lockTargetVehicleId: null,
+        cruiseSpeed: 0,
+        tracerLengthScale: 1,
+        trailTimer: 0,
+        spinAngle: 0,
+        topAttackPhase: 'soft',
+        spoofed: false,
       });
     }
 
+    // Realistic glowing hot-core bullet tracers (subtle golden-amber US / crimson-orange RU)
     this.usTracerMat = new StandardMaterial('tracer_us', this.scene);
-    this.usTracerMat.emissiveColor = new Color3(1.0, 0.86, 0.42);
+    this.usTracerMat.emissiveColor = new Color3(1.0, 0.88, 0.52);
+    this.usTracerMat.diffuseColor = Color3.Black();
     this.usTracerMat.disableLighting = true;
+    this.usTracerMat.alpha = 0.92;
 
     this.ruTracerMat = new StandardMaterial('tracer_ru', this.scene);
-    this.ruTracerMat.emissiveColor = new Color3(1.0, 0.36, 0.14);
+    this.ruTracerMat.emissiveColor = new Color3(1.0, 0.42, 0.16);
+    this.ruTracerMat.diffuseColor = Color3.Black();
     this.ruTracerMat.disableLighting = true;
+    this.ruTracerMat.alpha = 0.92;
 
-    // Pre-allocated Thin-Instanced bullet tracer masters (ZERO CreateBox/dispose GC per shot!)
-    this.usTracerMaster = MeshBuilder.CreateBox('us_tracer_thin_master', { width: 0.032, height: 0.032, depth: 1.65 }, this.scene);
-    this.usTracerMaster.material = this.usTracerMat;
-    this.usTracerMaster.isPickable = false;
-    this.usTracerMaster.alwaysSelectAsActiveMesh = true;
+    // Sleek tapered ballistic ogive tracer needle pointing STRICTLY along +Z (nose sharp, tail tapered — ZERO flat bricks!)
+    const buildTracerMaster = (name: string, mat: StandardMaterial): Mesh => {
+      const nose = MeshBuilder.CreateCylinder(
+        `${name}_n`,
+        { diameterTop: 0.004, diameterBottom: 0.028, height: 0.42, tessellation: 6 },
+        this.scene
+      );
+      nose.rotation.x = Math.PI * 0.5;
+      nose.position.z = 0.48;
+      const tail = MeshBuilder.CreateCylinder(
+        `${name}_t`,
+        { diameterTop: 0.026, diameterBottom: 0.004, height: 1.05, tessellation: 6 },
+        this.scene
+      );
+      tail.rotation.x = Math.PI * 0.5;
+      tail.position.z = -0.24;
+      const merged = Mesh.MergeMeshes([nose, tail], true, true, undefined, false, false)!;
+      merged.name = name;
+      merged.material = mat;
+      merged.isPickable = false;
+      merged.alwaysSelectAsActiveMesh = true;
+      return merged;
+    };
+
+    this.usTracerMaster = buildTracerMaster('us_tracer_thin_master', this.usTracerMat);
     this.usTracerMaster.thinInstanceSetBuffer('matrix', this.usTracerBuf, 16, false);
     this.usTracerMaster.thinInstanceCount = 0;
 
-    this.ruTracerMaster = MeshBuilder.CreateBox('ru_tracer_thin_master', { width: 0.032, height: 0.032, depth: 1.65 }, this.scene);
-    this.ruTracerMaster.material = this.ruTracerMat;
-    this.ruTracerMaster.isPickable = false;
-    this.ruTracerMaster.alwaysSelectAsActiveMesh = true;
+    this.ruTracerMaster = buildTracerMaster('ru_tracer_thin_master', this.ruTracerMat);
     this.ruTracerMaster.thinInstanceSetBuffer('matrix', this.ruTracerBuf, 16, false);
     this.ruTracerMaster.thinInstanceCount = 0;
 
-    this.rocketMat = new StandardMaterial('rocket_glow', this.scene);
-    this.rocketMat.emissiveColor = new Color3(1.0, 0.62, 0.18);
-    this.rocketMat.disableLighting = true;
-    this.rocketMat.backFaceCulling = false;
+    // Layered additive nozzle flame materials (crisp translucent incandescent plume instead of flat opaque orange blocks!)
+    this.rocketFlameOuterMat = new StandardMaterial('rocket_flame_outer', this.scene);
+    this.rocketFlameOuterMat.emissiveColor = new Color3(1.0, 0.48, 0.10);
+    this.rocketFlameOuterMat.diffuseColor = Color3.Black();
+    this.rocketFlameOuterMat.disableLighting = true;
+    this.rocketFlameOuterMat.backFaceCulling = false;
+    this.rocketFlameOuterMat.alpha = 0.62;
+    this.rocketFlameOuterMat.alphaMode = 1; // Additive glow!
 
-    this.torpedoWakeMat = new StandardMaterial('torpedo_wake_glow', this.scene);
-    this.torpedoWakeMat.emissiveColor = new Color3(0.75, 0.96, 1.0);
-    this.torpedoWakeMat.diffuseColor = Color3.Black();
-    this.torpedoWakeMat.disableLighting = true;
-    this.torpedoWakeMat.backFaceCulling = false;
-    this.torpedoWakeMat.alpha = 0.85;
+    this.rocketFlameCoreMat = new StandardMaterial('rocket_flame_core', this.scene);
+    this.rocketFlameCoreMat.emissiveColor = new Color3(1.0, 0.96, 0.80);
+    this.rocketFlameCoreMat.diffuseColor = Color3.Black();
+    this.rocketFlameCoreMat.disableLighting = true;
+    this.rocketFlameCoreMat.backFaceCulling = false;
+    this.rocketFlameCoreMat.alpha = 0.90;
+    this.rocketFlameCoreMat.alphaMode = 1;
+
+    this.shellTracerMat = new StandardMaterial('shell_base_tracer', this.scene);
+    this.shellTracerMat.emissiveColor = new Color3(1.0, 0.78, 0.34);
+    this.shellTracerMat.diffuseColor = Color3.Black();
+    this.shellTracerMat.disableLighting = true;
+    this.shellTracerMat.alpha = 0.88;
+    this.shellTracerMat.alphaMode = 1;
+
+    this.ordnanceMetalMat = new PBRMaterial('ord_gunmetal_pbr', this.scene);
+    this.ordnanceMetalMat.albedoColor = new Color3(0.24, 0.25, 0.27);
+    this.ordnanceMetalMat.metallic = 0.78;
+    this.ordnanceMetalMat.roughness = 0.32;
+
+    this.ordnanceOliveMat = new PBRMaterial('ord_olive_pbr', this.scene);
+    this.ordnanceOliveMat.albedoColor = new Color3(0.23, 0.28, 0.18);
+    this.ordnanceOliveMat.metallic = 0.28;
+    this.ordnanceOliveMat.roughness = 0.56;
+
+    this.ordnanceBrassMat = new PBRMaterial('ord_brass_pbr', this.scene);
+    this.ordnanceBrassMat.albedoColor = new Color3(0.76, 0.60, 0.26);
+    this.ordnanceBrassMat.metallic = 0.86;
+    this.ordnanceBrassMat.roughness = 0.28;
+
+    this.missileWhiteMat = new PBRMaterial('msl_white_pbr', this.scene);
+    this.missileWhiteMat.albedoColor = new Color3(0.84, 0.85, 0.82);
+    this.missileWhiteMat.metallic = 0.22;
+    this.missileWhiteMat.roughness = 0.40;
+
+    this.missileSeekerMat = new PBRMaterial('msl_seeker_pbr', this.scene);
+    this.missileSeekerMat.albedoColor = new Color3(0.10, 0.12, 0.14);
+    this.missileSeekerMat.metallic = 0.72;
+    this.missileSeekerMat.roughness = 0.18;
+
+    this.bombBandMat = new PBRMaterial('bomb_band_pbr', this.scene);
+    this.bombBandMat.albedoColor = new Color3(0.88, 0.74, 0.16);
+    this.bombBandMat.metallic = 0.18;
+    this.bombBandMat.roughness = 0.45;
 
     this.torpedoBodyMat = new PBRMaterial('torpedo_body_pbr', this.scene);
-    this.torpedoBodyMat.albedoColor = new Color3(0.14, 0.22, 0.16);
-    this.torpedoBodyMat.metallic = 0.55;
-    this.torpedoBodyMat.roughness = 0.36;
+    this.torpedoBodyMat.albedoColor = new Color3(0.14, 0.22, 0.17);
+    this.torpedoBodyMat.metallic = 0.58;
+    this.torpedoBodyMat.roughness = 0.34;
 
     this.grenadeMat = new PBRMaterial('grenade_pbr', this.scene);
     this.grenadeMat.albedoColor = new Color3(0.20, 0.25, 0.16);
@@ -231,12 +329,24 @@ export class WeaponBallistics {
     this.c4LedMat.emissiveColor = new Color3(1.0, 0.15, 0.08);
     this.c4LedMat.disableLighting = true;
 
-    // Pre-warm ordnance pools (8 rockets, 6 tank shells, 6 torpedoes, 4 jet bombs, 4 frag grenades -> zero runtime GPU churn!)
+    // Pre-warm ordnance pools (zero runtime GPU churn!)
     for (let i = 0; i < 8; i++) this.releaseOrdnanceMesh('rocket', this.createOrdnanceNode('rocket'));
+    for (let i = 0; i < 8; i++) this.releaseOrdnanceMesh('missile', this.createOrdnanceNode('missile'));
     for (let i = 0; i < 6; i++) this.releaseOrdnanceMesh('tank_shell', this.createOrdnanceNode('tank_shell'));
     for (let i = 0; i < 6; i++) this.releaseOrdnanceMesh('torpedo', this.createOrdnanceNode('torpedo'));
     for (let i = 0; i < 4; i++) this.releaseOrdnanceMesh('bomb', this.createOrdnanceNode('bomb'));
     for (let i = 0; i < 4; i++) this.releaseOrdnanceMesh('grenade', this.createOrdnanceNode('grenade'));
+  }
+
+  /**
+   * 100% Exact Orthonormal Velocity Alignment in Babylon.js LH Space:
+   * Maps local +Z (projectile nose) directly onto normalized direction (dx, dy, dz) with zero skew or gimbal flip!
+   */
+  private orientQuatAlongDir(dx: number, dy: number, dz: number, roll: number, out: Quaternion): void {
+    const horiz = Math.hypot(dx, dz);
+    const yaw = horiz > 1e-5 ? Math.atan2(dx, dz) : 0;
+    const pitch = -Math.atan2(dy, horiz);
+    Quaternion.RotationYawPitchRollToRef(yaw, pitch, roll, out);
   }
 
   /** Returns all pooled ordnance meshes so Game.init() compiles their PBR shaders synchronously before Frame 1! */
@@ -244,22 +354,37 @@ export class WeaponBallistics {
     return this.allPoolMeshes;
   }
 
+  private createMergedPart(
+    name: string,
+    parts: Mesh[],
+    mat: PBRMaterial | StandardMaterial,
+    parent: TransformNode
+  ): Mesh {
+    const m = parts.length === 1 ? parts[0] : Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
+    m.name = name;
+    m.material = mat;
+    m.parent = parent;
+    m.isPickable = false;
+    m.alwaysSelectAsActiveMesh = true;
+    this.allPoolMeshes.push(m);
+    return m;
+  }
+
   private createOrdnanceNode(kind: Exclude<ProjectileKind, 'bullet'>): TransformNode {
     const seq = ++this.projSeq;
+    const pivot = new TransformNode(`pool_${kind}_pivot_${seq}`, this.scene);
+    pivot.rotationQuaternion = Quaternion.Identity();
+
     if (kind === 'rocket') {
-      const pivot = new TransformNode(`pool_rkt_pivot_${seq}`, this.scene);
-      // Use cloneMaterials=true (Mesh, not InstancedMesh) + alwaysSelectAsActiveMesh=true so RPG-7 warhead renders from Frame 1!
+      // Sculpted realistic RPG-7 / Bazooka HEAT Rocket oriented strictly along +Z (warhead tip +Z, stabilizer fins & exhaust -Z!)
       const rInst = this.assets.instantiate('weapon_rocket', `pool_rkt_${seq}`, true);
       if (rInst) {
-        // weapon_rocket.glb is authored upright (+Y = warhead nose, -Y = rocket motor tail).
-        // Normalize along its true longest axis (targetHeight -> 0.96m), then pitch +90 deg around X inside
-        // an unscaled pivot so the warhead nose strictly points along local +Z (matching pivot.lookAt()!).
-        const rawNorm = this.assets.normalizeTransform(rInst.root, { targetHeight: 0.96, groundAtZero: false });
+        const rawNorm = this.assets.normalizeTransform(rInst.root, { targetHeight: 0.92, groundAtZero: false });
         if (rawNorm.size.y >= Math.max(rawNorm.size.x, rawNorm.size.z) * 1.15) {
           rInst.root.rotation.set(Math.PI * 0.5, 0, 0);
         } else {
           const rotY = this.assets.detectWeaponForwardRotY(rInst.root);
-          this.assets.normalizeTransform(rInst.root, { targetLength: 0.96, rotY, groundAtZero: false });
+          this.assets.normalizeTransform(rInst.root, { targetLength: 0.92, rotY, groundAtZero: false });
           rInst.root.rotation.set(0, 0, 0);
         }
         rInst.root.parent = pivot;
@@ -268,91 +393,252 @@ export class WeaponBallistics {
           rm.alwaysSelectAsActiveMesh = true;
           this.allPoolMeshes.push(rm);
         }
-
-        // Tapered glowing rocket motor exhaust plume seated flush behind the rocket tail nozzle (-Z)
-        const plume = MeshBuilder.CreateCylinder(
-          `pool_rkt_plume_${seq}`,
-          { diameterTop: 0.11, diameterBottom: 0.02, height: 0.64, tessellation: 8 },
-          this.scene
-        );
-        plume.material = this.rocketMat;
-        plume.rotation.x = Math.PI * 0.5;
-        plume.position.set(0, 0, -0.76);
-        plume.parent = pivot;
-        plume.isPickable = false;
-        plume.alwaysSelectAsActiveMesh = true;
-        this.allPoolMeshes.push(plume);
-        return pivot;
+      } else {
+        const nose = MeshBuilder.CreateCylinder(`rkt_n_${seq}`, { diameterTop: 0.015, diameterBottom: 0.11, height: 0.30, tessellation: 10 }, this.scene);
+        nose.rotation.x = Math.PI * 0.5;
+        nose.position.z = 0.32;
+        const body = MeshBuilder.CreateCylinder(`rkt_b_${seq}`, { diameterTop: 0.11, diameterBottom: 0.055, height: 0.62, tessellation: 10 }, this.scene);
+        body.rotation.x = Math.PI * 0.5;
+        body.position.z = -0.14;
+        this.createMergedPart(`pool_rkt_body_${seq}`, [nose, body], this.ordnanceOliveMat, pivot);
       }
-      const m = MeshBuilder.CreateBox(`pool_ord_${seq}`, { width: 0.14, height: 0.14, depth: 0.95 }, this.scene);
-      m.material = this.rocketMat;
-      m.parent = pivot;
-      m.isPickable = false;
-      m.alwaysSelectAsActiveMesh = true;
-      this.allPoolMeshes.push(m);
+
+      // Compact layered additive rocket nozzle flame (bright white core + translucent tapered amber cone at -Z!)
+      const core = MeshBuilder.CreateCylinder(
+        `pool_rkt_core_${seq}`,
+        { diameterTop: 0.055, diameterBottom: 0.008, height: 0.24, tessellation: 8 },
+        this.scene
+      );
+      core.rotation.x = Math.PI * 0.5;
+      core.position.z = -0.56;
+      this.createMergedPart(`pool_rkt_fcore_${seq}`, [core], this.rocketFlameCoreMat, pivot);
+
+      const outer = MeshBuilder.CreateCylinder(
+        `pool_rkt_outer_${seq}`,
+        { diameterTop: 0.088, diameterBottom: 0.012, height: 0.52, tessellation: 8 },
+        this.scene
+      );
+      outer.rotation.x = Math.PI * 0.5;
+      outer.position.z = -0.72;
+      this.createMergedPart(`pool_rkt_fouter_${seq}`, [outer], this.rocketFlameOuterMat, pivot);
       return pivot;
     }
-    if (kind === 'torpedo') {
-      const pivot = new TransformNode(`pool_torp_pivot_${seq}`, this.scene);
+
+    if (kind === 'missile') {
+      // Authentic Guided Tactical Missile (Stinger SAM / Javelin ATGM / AGM-65 / Tomahawk) — nosecone strictly along +Z!
+      const fus = MeshBuilder.CreateCylinder(
+        `msl_fus_${seq}`,
+        { diameter: 0.135, height: 1.32, tessellation: 10 },
+        this.scene
+      );
+      fus.rotation.x = Math.PI * 0.5;
+      fus.position.z = -0.02;
+
+      const yellowBand = MeshBuilder.CreateCylinder(
+        `msl_band_${seq}`,
+        { diameter: 0.142, height: 0.10, tessellation: 10 },
+        this.scene
+      );
+      yellowBand.rotation.x = Math.PI * 0.5;
+      yellowBand.position.z = 0.34;
+
+      const seeker = MeshBuilder.CreateCylinder(
+        `msl_seek_${seq}`,
+        { diameterTop: 0.018, diameterBottom: 0.135, height: 0.28, tessellation: 10 },
+        this.scene
+      );
+      seeker.rotation.x = Math.PI * 0.5;
+      seeker.position.z = 0.78;
+
+      const metalParts: Mesh[] = [];
+      // Cruciform aft stabilizing delta fins (-Z) & forward steering canards (+Z)
+      for (const ang of [0, Math.PI * 0.5]) {
+        const aftFin = MeshBuilder.CreateBox(`msl_afin_${seq}_${ang}`, { width: 0.42, height: 0.018, depth: 0.24 }, this.scene);
+        aftFin.position.z = -0.54;
+        aftFin.rotation.z = ang;
+        metalParts.push(aftFin);
+
+        const fwdFin = MeshBuilder.CreateBox(`msl_ffin_${seq}_${ang}`, { width: 0.24, height: 0.014, depth: 0.12 }, this.scene);
+        fwdFin.position.z = 0.46;
+        fwdFin.rotation.z = ang;
+        metalParts.push(fwdFin);
+      }
+      const nozzle = MeshBuilder.CreateCylinder(
+        `msl_noz_${seq}`,
+        { diameterTop: 0.11, diameterBottom: 0.09, height: 0.12, tessellation: 8 },
+        this.scene
+      );
+      nozzle.rotation.x = Math.PI * 0.5;
+      nozzle.position.z = -0.72;
+      metalParts.push(nozzle);
+
+      this.createMergedPart(`pool_msl_white_${seq}`, [fus], this.missileWhiteMat, pivot);
+      this.createMergedPart(`pool_msl_band_${seq}`, [yellowBand], this.bombBandMat, pivot);
+      this.createMergedPart(`pool_msl_seek_${seq}`, [seeker], this.missileSeekerMat, pivot);
+      this.createMergedPart(`pool_msl_fins_${seq}`, metalParts, this.ordnanceMetalMat, pivot);
+
+      const core = MeshBuilder.CreateCylinder(
+        `msl_fcore_${seq}`,
+        { diameterTop: 0.075, diameterBottom: 0.01, height: 0.36, tessellation: 8 },
+        this.scene
+      );
+      core.rotation.x = Math.PI * 0.5;
+      core.position.z = -0.94;
+      this.createMergedPart(`pool_msl_core_${seq}`, [core], this.rocketFlameCoreMat, pivot);
+
+      const outer = MeshBuilder.CreateCylinder(
+        `msl_fouter_${seq}`,
+        { diameterTop: 0.125, diameterBottom: 0.014, height: 0.82, tessellation: 8 },
+        this.scene
+      );
+      outer.rotation.x = Math.PI * 0.5;
+      outer.position.z = -1.16;
+      this.createMergedPart(`pool_msl_outer_${seq}`, [outer], this.rocketFlameOuterMat, pivot);
+      return pivot;
+    }
+
+    if (kind === 'tank_shell') {
+      // Authentic Fin-Stabilized APFSDS-T / 127mm Naval Shell (metallic dart/ogive + incandescent base tracer, ZERO glowing brick!)
+      const ogive = MeshBuilder.CreateCylinder(
+        `sh_ogive_${seq}`,
+        { diameterTop: 0.014, diameterBottom: 0.115, height: 0.48, tessellation: 10 },
+        this.scene
+      );
+      ogive.rotation.x = Math.PI * 0.5;
+      ogive.position.z = 0.56;
+
       const body = MeshBuilder.CreateCylinder(
-        `pool_torp_body_${seq}`,
-        { diameterTop: 0.42, diameterBottom: 0.46, height: 3.4, tessellation: 10 },
+        `sh_body_${seq}`,
+        { diameter: 0.115, height: 0.72, tessellation: 10 },
         this.scene
       );
       body.rotation.x = Math.PI * 0.5;
-      body.material = this.torpedoBodyMat;
-      body.parent = pivot;
-      body.isPickable = false;
-      body.alwaysSelectAsActiveMesh = true;
-      const wake = MeshBuilder.CreateCylinder(
-        `pool_torp_wake_${seq}`,
-        { diameterTop: 0.36, diameterBottom: 0.06, height: 4.8, tessellation: 8 },
+      body.position.z = -0.04;
+
+      const fins: Mesh[] = [ogive, body];
+      for (const ang of [0, Math.PI * 0.5]) {
+        const fin = MeshBuilder.CreateBox(`sh_fin_${seq}_${ang}`, { width: 0.24, height: 0.014, depth: 0.18 }, this.scene);
+        fin.position.z = -0.34;
+        fin.rotation.z = ang;
+        fins.push(fin);
+      }
+      this.createMergedPart(`pool_shell_metal_${seq}`, fins, this.ordnanceMetalMat, pivot);
+
+      const brassBand = MeshBuilder.CreateCylinder(
+        `sh_brass_${seq}`,
+        { diameter: 0.122, height: 0.14, tessellation: 10 },
         this.scene
       );
-      wake.rotation.x = Math.PI * 0.5;
-      wake.position.set(0, 0, -3.9);
-      wake.material = this.torpedoWakeMat;
-      wake.parent = pivot;
-      wake.isPickable = false;
-      wake.alwaysSelectAsActiveMesh = true;
-      this.allPoolMeshes.push(body, wake);
+      brassBand.rotation.x = Math.PI * 0.5;
+      brassBand.position.z = 0.24;
+      this.createMergedPart(`pool_shell_brass_${seq}`, [brassBand], this.ordnanceBrassMat, pivot);
+
+      // Compact hot base-tracer flare streak trailing strictly behind the shell (-Z)
+      const tracer = MeshBuilder.CreateCylinder(
+        `sh_tracer_${seq}`,
+        { diameterTop: 0.095, diameterBottom: 0.012, height: 1.45, tessellation: 8 },
+        this.scene
+      );
+      tracer.rotation.x = Math.PI * 0.5;
+      tracer.position.z = -1.12;
+      this.createMergedPart(`pool_shell_tracer_${seq}`, [tracer], this.shellTracerMat, pivot);
       return pivot;
     }
-    if (kind === 'tank_shell') {
-      const m = MeshBuilder.CreateBox(`pool_shell_${seq}`, { width: 0.18, height: 0.18, depth: 3.2 }, this.scene);
-      m.material = this.rocketMat;
-      m.isPickable = false;
-      m.alwaysSelectAsActiveMesh = true;
-      this.allPoolMeshes.push(m);
-      return m;
+
+    if (kind === 'torpedo') {
+      // Sculpted Mk-48 / UGST Heavyweight Naval Torpedo (brass sonar dome at +Z, olive hull, bronze propeller shroud at -Z!)
+      const nose = MeshBuilder.CreateSphere(
+        `torp_nose_${seq}`,
+        { diameterX: 0.44, diameterY: 0.44, diameterZ: 0.72, segments: 10 },
+        this.scene
+      );
+      nose.position.z = 1.55;
+      const propParts: Mesh[] = [nose];
+      const shroud = MeshBuilder.CreateCylinder(
+        `torp_shroud_${seq}`,
+        { diameterTop: 0.36, diameterBottom: 0.32, height: 0.36, tessellation: 10 },
+        this.scene
+      );
+      shroud.rotation.x = Math.PI * 0.5;
+      shroud.position.z = -1.78;
+      propParts.push(shroud);
+      for (const ang of [0, Math.PI * 0.5]) {
+        const fin = MeshBuilder.CreateBox(`torp_fin_${seq}_${ang}`, { width: 0.52, height: 0.03, depth: 0.34 }, this.scene);
+        fin.position.z = -1.62;
+        fin.rotation.z = ang;
+        propParts.push(fin);
+      }
+      this.createMergedPart(`pool_torp_brass_${seq}`, propParts, this.ordnanceBrassMat, pivot);
+
+      const hull = MeshBuilder.CreateCylinder(
+        `torp_hull_${seq}`,
+        { diameterTop: 0.44, diameterBottom: 0.40, height: 3.1, tessellation: 12 },
+        this.scene
+      );
+      hull.rotation.x = Math.PI * 0.5;
+      hull.position.z = 0.0;
+      const tailCone = MeshBuilder.CreateCylinder(
+        `torp_tail_${seq}`,
+        { diameterTop: 0.40, diameterBottom: 0.22, height: 0.45, tessellation: 10 },
+        this.scene
+      );
+      tailCone.rotation.x = Math.PI * 0.5;
+      tailCone.position.z = -1.74;
+      this.createMergedPart(`pool_torp_hull_${seq}`, [hull, tailCone], this.torpedoBodyMat, pivot);
+      return pivot;
     }
+
     if (kind === 'bomb') {
-      const pivot = new TransformNode(`pool_bomb_pivot_${seq}`, this.scene);
-      const m = MeshBuilder.CreateCylinder(`pool_bomb_${seq}`, { diameter: 0.42, height: 1.65, tessellation: 10 }, this.scene);
-      m.material = this.rocketMat;
-      m.rotation.x = Math.PI * 0.5;
-      m.parent = pivot;
-      m.isPickable = false;
-      m.alwaysSelectAsActiveMesh = true;
-      this.allPoolMeshes.push(m);
+      // Sculpted Olive-Drab Mk-82 500lb Aerial GP Bomb (tapered teardrop nose +Z, yellow HE stripe, box tail fins -Z!)
+      const nose = MeshBuilder.CreateCylinder(
+        `bomb_nose_${seq}`,
+        { diameterTop: 0.04, diameterBottom: 0.36, height: 0.46, tessellation: 10 },
+        this.scene
+      );
+      nose.rotation.x = Math.PI * 0.5;
+      nose.position.z = 0.72;
+      const body = MeshBuilder.CreateCylinder(
+        `bomb_body_${seq}`,
+        { diameterTop: 0.36, diameterBottom: 0.26, height: 1.04, tessellation: 10 },
+        this.scene
+      );
+      body.rotation.x = Math.PI * 0.5;
+      body.position.z = -0.02;
+      const oliveParts: Mesh[] = [nose, body];
+      for (const ang of [0, Math.PI * 0.5]) {
+        const fin = MeshBuilder.CreateBox(`bomb_fin_${seq}_${ang}`, { width: 0.54, height: 0.028, depth: 0.42 }, this.scene);
+        fin.position.z = -0.74;
+        fin.rotation.z = ang;
+        oliveParts.push(fin);
+      }
+      this.createMergedPart(`pool_bomb_olive_${seq}`, oliveParts, this.ordnanceOliveMat, pivot);
+
+      const stripe = MeshBuilder.CreateCylinder(
+        `bomb_stripe_${seq}`,
+        { diameter: 0.368, height: 0.11, tessellation: 10 },
+        this.scene
+      );
+      stripe.rotation.x = Math.PI * 0.5;
+      stripe.position.z = 0.44;
+      this.createMergedPart(`pool_bomb_stripe_${seq}`, [stripe], this.bombBandMat, pivot);
       return pivot;
     }
+
+    // M67 Frag Grenade
     const gInst = this.assets.instantiate('weapon_grenade', `pool_frag_${seq}`, true);
     if (gInst) {
       this.assets.normalizeTransform(gInst.root, { targetHeight: 0.22, groundAtZero: false });
+      gInst.root.parent = pivot;
       for (const gm of gInst.meshes) {
         gm.isPickable = false;
         gm.alwaysSelectAsActiveMesh = true;
         this.allPoolMeshes.push(gm);
       }
-      return gInst.root;
+      return pivot;
     }
     const m = MeshBuilder.CreateSphere(`pool_frag_${seq}`, { diameter: 0.22, segments: 8 }, this.scene);
-    m.material = this.grenadeMat;
-    m.isPickable = false;
-    m.alwaysSelectAsActiveMesh = true;
-    this.allPoolMeshes.push(m);
-    return m;
+    this.createMergedPart(`pool_frag_m_${seq}`, [m], this.grenadeMat, pivot);
+    return pivot;
   }
 
   private acquireOrdnanceMesh(kind: Exclude<ProjectileKind, 'bullet'>): TransformNode {
@@ -385,7 +671,6 @@ export class WeaponBallistics {
   public spawn(spec: ProjectileSpawn): void {
     let slot: ActiveProjectile;
     if (this.activeCount >= MAX_TRACER_INSTANCES) {
-      // Recycle slot 0 without shifting array
       slot = this.pool[0];
       this.releaseOrdnanceMesh(slot.kind, slot.mesh);
       slot.mesh = null;
@@ -397,12 +682,8 @@ export class WeaponBallistics {
     this.tmpDir.copyFrom(spec.direction).normalize();
     if (node) {
       node.position.copyFrom(spec.origin);
-      this.tmpImpactPt.set(
-        spec.origin.x + this.tmpDir.x,
-        spec.origin.y + this.tmpDir.y,
-        spec.origin.z + this.tmpDir.z
-      );
-      node.lookAt(this.tmpImpactPt);
+      if (!node.rotationQuaternion) node.rotationQuaternion = Quaternion.Identity();
+      this.orientQuatAlongDir(this.tmpDir.x, this.tmpDir.y, this.tmpDir.z, 0, node.rotationQuaternion);
     }
 
     slot.mesh = node;
@@ -411,7 +692,16 @@ export class WeaponBallistics {
     slot.vel.set(this.tmpDir.x * spec.speed, this.tmpDir.y * spec.speed, this.tmpDir.z * spec.speed);
     slot.gravity = 9.81 * spec.gravityScale;
     slot.age = 0;
-    slot.maxAge = spec.kind === 'grenade' ? 2.4 : spec.kind === 'bullet' ? 2.6 : spec.kind === 'torpedo' ? 11.0 : 6.5;
+    slot.maxAge =
+      spec.kind === 'grenade'
+        ? 2.4
+        : spec.kind === 'bullet'
+        ? 2.6
+        : spec.kind === 'torpedo'
+        ? 11.0
+        : spec.kind === 'missile'
+        ? 9.5
+        : 6.5;
     slot.damage = spec.damage;
     slot.headshotMult = spec.headshotMult;
     slot.team = spec.team;
@@ -423,6 +713,14 @@ export class WeaponBallistics {
     slot.vehicleDamageMult = spec.vehicleDamageMult ?? (spec.splashRadius ? 1.8 : 0.22);
     slot.isPlayerOwned = spec.isPlayerOwned;
     slot.snappedPlayer = false;
+    slot.guidance = spec.guidance ?? 'none';
+    slot.lockTargetVehicleId = spec.lockTargetVehicleId ?? null;
+    slot.cruiseSpeed = spec.cruiseSpeed ?? spec.speed;
+    slot.tracerLengthScale = spec.tracerLengthScale ?? (spec.damage >= 50 ? 1.45 : spec.splashRadius ? 1.65 : 1.0);
+    slot.trailTimer = 0;
+    slot.spinAngle = 0;
+    slot.topAttackPhase = spec.guidance === 'top_attack' ? 'soft' : 'dive';
+    slot.spoofed = false;
   }
 
   public throwC4(origin: Vector3, dir: Vector3, ownerId: string, team: Team, vehicles: HitTargetVehicle[]): void {
@@ -594,7 +892,121 @@ export class WeaponBallistics {
       const p = this.pool[i];
       p.age += dt;
       p.prevPos.copyFrom(p.pos);
-      p.vel.y -= p.gravity * dt;
+
+      // 1. Realistic Aerodynamic Drag, Rocket Motor Boost & Guided Stinger/Javelin Flight Profiles!
+      if (p.kind === 'bullet') {
+        // Subtle aerodynamic drag + realistic ballistic gravity curve
+        const drag = Math.exp(-0.08 * dt);
+        p.vel.x *= drag;
+        p.vel.z *= drag;
+        p.vel.y = p.vel.y * drag - p.gravity * dt;
+      } else if (p.kind === 'rocket') {
+        // Rocket motor boost acceleration over first 0.45s, then smooth ballistic coast!
+        if (p.age < 0.45) {
+          const curSpd = p.vel.length();
+          if (curSpd > 0.5) {
+            const targetSpd = Math.min(p.cruiseSpeed * 1.28, curSpd + 42 * dt);
+            p.vel.scaleInPlace(targetSpd / curSpd);
+          }
+        }
+        p.vel.y -= p.gravity * dt;
+      } else if (p.kind === 'missile') {
+        // Guided FIM-92 Stinger IR SAM & FGM-148 Javelin Top-Attack ATGM (with real flare / IR smoke countermeasure spoofing!)
+        let targetVeh: HitTargetVehicle | null = null;
+        if (p.lockTargetVehicleId && !p.spoofed) {
+          for (let vi = 0; vi < vehicles.length; vi++) {
+            const tv = vehicles[vi];
+            if (tv.id === p.lockTargetVehicleId && tv.alive) {
+              if (tv.cmActive) {
+                p.spoofed = true;
+                // Decoyed off-course by aircraft flares or armored IR smoke!
+                p.vel.x += (Math.random() - 0.5) * 48;
+                p.vel.y += 28;
+                p.vel.z += (Math.random() - 0.5) * 48;
+              } else {
+                targetVeh = tv;
+              }
+              break;
+            }
+          }
+        }
+
+        if (p.guidance === 'homing_air' && targetVeh) {
+          // FIM-92 Stinger proportional lead-pursuit air-defense intercept
+          const dist = Vector3.Distance(p.pos, targetVeh.position);
+          const curSpd = Math.min(168, Math.max(p.vel.length(), 65) + 125 * dt);
+          const leadT = Math.min(0.85, dist / Math.max(60, curSpd));
+          const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
+          const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
+          const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
+          this.tmpDesiredDir.set(
+            targetVeh.position.x + vx * leadT - p.pos.x,
+            targetVeh.position.y + targetVeh.height * 0.55 + vy * leadT - p.pos.y,
+            targetVeh.position.z + vz * leadT - p.pos.z
+          );
+          if (this.tmpDesiredDir.lengthSquared() > 1e-4) {
+            this.tmpDesiredDir.normalize();
+            const curDirLen = p.vel.length() || 1;
+            const steerRate = 1 - Math.exp(-7.8 * dt);
+            this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
+            this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
+            this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
+            this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
+            this.tmpDir.normalize();
+            p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
+          }
+        } else if (p.guidance === 'top_attack' && targetVeh) {
+          // FGM-148 Javelin authentic 3-stage trajectory: Soft-Launch -> High-Arc Climb (+40m) -> Steep Top-Attack Dive!
+          const tx = targetVeh.position.x;
+          const ty = targetVeh.position.y + targetVeh.height * 0.6;
+          const tz = targetVeh.position.z;
+          const horizDist = Math.hypot(tx - p.pos.x, tz - p.pos.z);
+
+          if (p.topAttackPhase === 'soft') {
+            p.vel.y -= 4.5 * dt;
+            if (p.age >= 0.24) {
+              p.topAttackPhase = horizDist > 26 ? 'climb' : 'dive';
+            }
+          } else {
+            const apexY = Math.max(ty + 38, p.pos.y + 4);
+            if (p.topAttackPhase === 'climb' && (horizDist <= 34 || p.pos.y >= ty + 36 || p.age > 1.35)) {
+              p.topAttackPhase = 'dive';
+            }
+            const curSpd = Math.min(p.topAttackPhase === 'dive' ? 124 : 98, Math.max(p.vel.length(), 38) + 115 * dt);
+            if (p.topAttackPhase === 'climb') {
+              // Aim smoothly toward high-arc apex point above the target
+              const climbFraction = Math.min(0.65, 22 / Math.max(25, horizDist));
+              const aimX = p.pos.x + (tx - p.pos.x) * Math.max(0.35, climbFraction);
+              const aimZ = p.pos.z + (tz - p.pos.z) * Math.max(0.35, climbFraction);
+              this.tmpDesiredDir.set(aimX - p.pos.x, apexY - p.pos.y, aimZ - p.pos.z).normalize();
+            } else {
+              // Steep terminal top-attack plunge onto roof armor!
+              this.tmpDesiredDir.set(tx - p.pos.x, ty - p.pos.y, tz - p.pos.z).normalize();
+            }
+            const curDirLen = p.vel.length() || 1;
+            const steerRate = 1 - Math.exp(-(p.topAttackPhase === 'dive' ? 9.5 : 6.2) * dt);
+            this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
+            this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
+            this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
+            this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
+            this.tmpDir.normalize();
+            p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
+          }
+        } else {
+          // Unguided direct-attack missile / spoofed burnout
+          if (p.age < 0.7) {
+            const curSpd = p.vel.length();
+            if (curSpd > 1) {
+              const nextSpd = Math.min(Math.max(115, p.cruiseSpeed), curSpd + 65 * dt);
+              p.vel.scaleInPlace(nextSpd / curSpd);
+            }
+          }
+          p.vel.y -= p.gravity * dt;
+        }
+      } else {
+        p.vel.y -= p.gravity * dt;
+      }
+
       p.pos.x += p.vel.x * dt;
       p.pos.y += p.vel.y * dt;
       p.pos.z += p.vel.z * dt;
@@ -631,7 +1043,9 @@ export class WeaponBallistics {
         }
         if (p.mesh) {
           p.mesh.position.copyFrom(p.pos);
-          p.mesh.rotation.x += dt * 8;
+          p.spinAngle += dt * 7.5;
+          if (!p.mesh.rotationQuaternion) p.mesh.rotationQuaternion = Quaternion.Identity();
+          Quaternion.RotationYawPitchRollToRef(p.spinAngle * 0.4, p.spinAngle, p.spinAngle * 0.6, p.mesh.rotationQuaternion);
         }
         if (p.age >= p.maxAge) {
           this.applyExplosion(
@@ -661,11 +1075,43 @@ export class WeaponBallistics {
         }
       }
 
+      // 2. Exact Orthonormal Nose-Forward Orientation + Continuous Exhaust / Hydro-Wake Contrails!
+      const velSq = p.vel.lengthSquared();
       if (p.mesh) {
         p.mesh.position.copyFrom(p.pos);
-        if (p.vel.lengthSquared() > 0.1) {
-          this.tmpDir.set(p.pos.x + p.vel.x, p.pos.y + p.vel.y, p.pos.z + p.vel.z);
-          p.mesh.lookAt(this.tmpDir);
+        if (velSq > 0.04) {
+          const invLen = 1 / Math.sqrt(velSq);
+          const dx = p.vel.x * invLen;
+          const dy = p.vel.y * invLen;
+          const dz = p.vel.z * invLen;
+          // Subtle realistic ballistic spin stabilization on rockets, missiles & APFSDS shells
+          if (p.kind === 'rocket' || p.kind === 'missile' || p.kind === 'tank_shell') {
+            p.spinAngle += dt * (p.kind === 'tank_shell' ? 14 : 5.5);
+          }
+          if (!p.mesh.rotationQuaternion) p.mesh.rotationQuaternion = Quaternion.Identity();
+          this.orientQuatAlongDir(dx, dy, dz, p.spinAngle, p.mesh.rotationQuaternion);
+
+          // Continuous zero-GC exhaust contrails & foaming torpedo wakes!
+          if (p.kind === 'rocket' || p.kind === 'missile' || p.kind === 'tank_shell' || p.kind === 'torpedo') {
+            const emitEvery = p.kind === 'missile' ? 0.022 : p.kind === 'rocket' ? 0.028 : p.kind === 'torpedo' ? 0.045 : 0.032;
+            p.trailTimer -= dt;
+            if (p.trailTimer <= 0 && !(p.kind === 'missile' && p.topAttackPhase === 'soft')) {
+              p.trailTimer = emitEvery;
+              const backOff = p.kind === 'torpedo' ? 1.85 : p.kind === 'missile' ? 0.85 : 0.65;
+              this.tmpTrailPos.set(
+                p.pos.x - dx * backOff,
+                p.kind === 'torpedo' ? this.terrain.waterLevel + 0.08 : p.pos.y - dy * backOff,
+                p.pos.z - dz * backOff
+              );
+              this.tmpNegDir.set(-dx, -dy, -dz);
+              this.vfx.spawnProjectileTrail(
+                this.tmpTrailPos,
+                this.tmpNegDir,
+                p.kind === 'missile' ? 3 : p.kind === 'rocket' ? 2 : 1,
+                p.kind === 'missile' ? 1.15 : p.kind === 'torpedo' ? 1.25 : 0.85
+              );
+            }
+          }
         }
       }
 
@@ -680,8 +1126,7 @@ export class WeaponBallistics {
       }
 
       // TRUE PARAMETRIC EARLIEST-HIT ORDERING along swept segment [prevPos -> pos]:
-      // Guarantees bullets/shells/rockets NEVER penetrate solid walls, boulders, trees, barriers, or tanks into soldiers behind cover!
-      type HitCategory = 'none' | 'static' | 'destructible' | 'terrain' | 'vehicle' | 'soldier';
+      type HitCategory = 'none' | 'static' | 'destructible' | 'terrain' | 'water' | 'vehicle' | 'soldier';
       let bestCat: HitCategory = 'none';
       let bestT = 2.0;
       let bestItemIdx = -1;
@@ -737,11 +1182,12 @@ export class WeaponBallistics {
         }
       }
 
-      // C. Terrain / Seabed / Bridge Surface Impact (exact linear entry interpolation!)
-      const groundY =
+      // C. Terrain / Seabed / Bridge Surface Impact + Ocean Water Surface Splash!
+      const walkSurf =
         p.kind === 'torpedo'
-          ? this.terrain.getGroundHeightOnly(p.pos.x, p.pos.z)
-          : this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z).y;
+          ? { y: this.terrain.getGroundHeightOnly(p.pos.x, p.pos.z), onBridge: false }
+          : this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z);
+      const groundY = walkSurf.y;
       if (p.pos.y <= groundY) {
         const prevClear = p.prevPos.y - groundY;
         const currPen = groundY - p.pos.y;
@@ -751,8 +1197,17 @@ export class WeaponBallistics {
           bestCat = 'terrain';
         }
       }
+      // Ocean water surface impact for airborne rounds/shells/rockets/missiles/bombs (never torpedoes!)
+      const wl = this.terrain.waterLevel;
+      if (p.kind !== 'torpedo' && !walkSurf.onBridge && groundY < wl - 0.25 && p.prevPos.y > wl && p.pos.y <= wl) {
+        const tWater = Math.max(0, Math.min(1, (p.prevPos.y - wl) / Math.max(1e-5, p.prevPos.y - p.pos.y)));
+        if (tWater < bestT) {
+          bestT = tWater;
+          bestCat = 'water';
+        }
+      }
 
-      // D. Oriented Vehicle Hull Hitbox (exact local OBB slab test -> returns exact parametric tVeh!)
+      // D. Oriented Vehicle Hull Hitbox + Stinger AA Proximity Fuse!
       for (let vi = 0; vi < vehicles.length; vi++) {
         const v = vehicles[vi];
         if (!v.alive || (v.team !== null && v.team === p.team)) continue;
@@ -761,6 +1216,14 @@ export class WeaponBallistics {
           bestT = tVeh;
           bestCat = 'vehicle';
           bestVehIdx = vi;
+        } else if (p.guidance === 'homing_air' && v.id === p.lockTargetVehicleId && !p.spoofed) {
+          // Real Stinger proximity warhead fuse (4.4m detonation envelope against fast jets & helis!)
+          this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.5, v.position.z);
+          if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= Math.max(4.4, v.radius * 0.85)) {
+            bestT = 0.5;
+            bestCat = 'vehicle';
+            bestVehIdx = vi;
+          }
         }
       }
 
@@ -823,20 +1286,28 @@ export class WeaponBallistics {
           this.vfx.spawnImpact(this.tmpCenter, this.tmpNegDir, 'blood');
         } else if (bestCat === 'vehicle' && bestVehIdx >= 0) {
           const v = vehicles[bestVehIdx];
-          const isRear = Vector3.Dot(this.tmpHitDir, v.forward) > 0.45;
-          const dmg = p.damage * p.vehicleDamageMult * (isRear ? 1.55 : 1.0);
-          v.onHit(dmg, p.ownerId, p.weaponName, p.pos, isRear);
+          const isRearOrTop = Vector3.Dot(this.tmpHitDir, v.forward) > 0.45 || (p.guidance === 'top_attack' && this.tmpHitDir.y < -0.45);
+          const dmg = p.damage * p.vehicleDamageMult * (isRearOrTop ? 1.45 : 1.0);
+          v.onHit(dmg, p.ownerId, p.weaponName, p.pos, isRearOrTop);
           this.vfx.spawnImpact(p.pos, this.tmpNegDir, 'metal');
+          if (p.kind === 'torpedo') {
+            this.vfx.spawnWaterSplash(new Vector3(p.pos.x, this.terrain.waterLevel, p.pos.z), 2.4);
+          }
         } else if (bestCat === 'destructible' && bestItemIdx >= 0) {
           const item = items[bestItemIdx];
           this.destruction.applyDamage(
             item.id,
-            p.damage * (p.kind === 'bullet' ? 0.95 : 2.2),
+            p.damage * (p.kind === 'bullet' ? 0.95 : 2.3),
             this.tmpImpactPt,
             this.tmpHitDir
           );
         } else if (bestCat === 'static') {
           this.vfx.spawnImpact(this.tmpImpactPt, this.tmpNegDir, 'concrete');
+        } else if (bestCat === 'water') {
+          p.pos.y = wl;
+          const splashScale = p.splashRadius > 0 ? Math.max(1.4, p.splashRadius / 5.5) : 0.72;
+          this.vfx.spawnWaterSplash(p.pos, splashScale);
+          this.audio.playWaterSplash(Vector3.Distance(p.pos, playerPos));
         } else if (bestCat === 'terrain') {
           p.pos.y = groundY;
           if (p.kind === 'bullet') {
@@ -865,13 +1336,17 @@ export class WeaponBallistics {
         continue;
       }
 
-      // Zero-GC Hardware Thin-Instanced Bullet Tracer Matrix Population (visible from > 1.5m out!)
-      if (!p.mesh && p.vel.lengthSquared() > 0.25) {
+      // 3. Zero-GC Hardware Thin-Instanced Tapered Bullet Tracer Matrix Population (100% Exact Orthonormal Orientation!)
+      if (!p.mesh && velSq > 0.25) {
         const camPos = this.scene.activeCamera?.globalPosition;
         if (!camPos || Vector3.DistanceSquared(p.pos, camPos) > 2.25) {
-          this.tmpDir.copyFrom(p.vel).normalize();
-          const refUp = Math.abs(this.tmpDir.y) > 0.992 ? Vector3.RightReadOnly : Vector3.UpReadOnly;
-          Quaternion.FromLookDirectionLHToRef(this.tmpDir, refUp, this.tmpQuat);
+          const invLen = 1 / Math.sqrt(velSq);
+          this.orientQuatAlongDir(p.vel.x * invLen, p.vel.y * invLen, p.vel.z * invLen, 0, this.tmpQuat);
+          this.tmpScale.set(
+            p.tracerLengthScale > 1.2 ? 1.25 : 1.0,
+            p.tracerLengthScale > 1.2 ? 1.25 : 1.0,
+            p.tracerLengthScale
+          );
           Matrix.ComposeToRef(this.tmpScale, this.tmpQuat, p.pos, this.tmpMat);
           if (p.team === 'US' && usTracerCount < MAX_TRACER_INSTANCES) {
             this.tmpMat.copyToArray(this.usTracerBuf, usTracerCount * 16);
@@ -995,6 +1470,46 @@ export class WeaponBallistics {
       }
     }
     return Math.sqrt(bestSq);
+  }
+
+  /** Returns a read-only diagnostic snapshot of active in-flight projectiles (orientation & guidance audit). */
+  public getActiveProjectilesSnapshot(): {
+    kind: ProjectileKind;
+    weaponName: string;
+    guidance: GuidanceMode;
+    phase: string;
+    pos: [number, number, number];
+    vel: [number, number, number];
+    alignDot: number;
+  }[] {
+    const out: {
+      kind: ProjectileKind;
+      weaponName: string;
+      guidance: GuidanceMode;
+      phase: string;
+      pos: [number, number, number];
+      vel: [number, number, number];
+      alignDot: number;
+    }[] = [];
+    for (let i = 0; i < this.activeCount; i++) {
+      const p = this.pool[i];
+      const vLen = p.vel.length();
+      let alignDot = 1.0;
+      if (p.mesh && p.mesh.rotationQuaternion && vLen > 0.01) {
+        const fwd = new Vector3(0, 0, 1).rotateByQuaternionToRef(p.mesh.rotationQuaternion, new Vector3()).normalize();
+        alignDot = (fwd.x * p.vel.x + fwd.y * p.vel.y + fwd.z * p.vel.z) / vLen;
+      }
+      out.push({
+        kind: p.kind,
+        weaponName: p.weaponName,
+        guidance: p.guidance,
+        phase: p.topAttackPhase,
+        pos: [Number(p.pos.x.toFixed(2)), Number(p.pos.y.toFixed(2)), Number(p.pos.z.toFixed(2))],
+        vel: [Number(p.vel.x.toFixed(2)), Number(p.vel.y.toFixed(2)), Number(p.vel.z.toFixed(2))],
+        alignDot: Number(alignDot.toFixed(4)),
+      });
+    }
+    return out;
   }
 
   /** Clears all in-flight projectiles, tracers, and planted C4 packs cleanly on match reset. */

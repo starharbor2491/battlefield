@@ -791,27 +791,27 @@ export class WorldBuilder {
       }
 
       // Arch-following rotated OBB colliders for BOTH concrete parapets (9 segments per side):
-      // hugs the sloped roadway deck so the central 55m shipping channel has +9.8m..+11.8m TRUE headroom for Warships & Subs!
+      // hugs the sloped roadway deck so the central 55m shipping channel has +9.8m..+11.8m TRUE headroom AND ramp entries never snag!
       const parapetSegs = 9;
-      const parapetStart = -b.halfSpan - 1.5;
-      const parapetSpan = b.halfSpan * 2 + 3.0;
+      const parapetStart = -b.halfSpan + 0.4;
+      const parapetSpan = Math.max(4.0, b.halfSpan * 2 - 0.8);
       const pSegLen = parapetSpan / parapetSegs;
       const archAt = (lx: number) => b.abutY + Math.cos(Math.min(1, Math.abs(lx) / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
       for (const side of [-1, 1]) {
-        const lz = side * (halfW + 0.16);
+        const lz = side * (halfW + 0.20);
         for (let si = 0; si < parapetSegs; si++) {
           const lx0 = parapetStart + si * pSegLen;
           const lx1 = lx0 + pSegLen;
           const lxMid = (lx0 + lx1) * 0.5;
           const y0 = archAt(lx0);
           const y1 = archAt(lx1);
-          const segMinY = Math.min(y0, y1) - 0.35;
+          const segMinY = Math.min(y0, y1) - 0.15;
           const segMaxY = Math.max(y0, y1) + 2.35;
           const segCy = (segMinY + segMaxY) * 0.5;
           const segH = segMaxY - segMinY;
           const wx = b.cx + lxMid * b.cos + lz * b.sin;
           const wz = b.cz - lxMid * b.sin + lz * b.cos;
-          this.destruction.addStaticCollider(`${b.id}_parapet_${side}_${si}`, wx, segCy, wz, pSegLen + 0.35, segH, 0.92, b.rotY);
+          this.destruction.addStaticCollider(`${b.id}_parapet_${side}_${si}`, wx, segCy, wz, pSegLen + 0.15, segH, 0.82, b.rotY);
         }
       }
     }
@@ -2227,22 +2227,22 @@ export class WorldBuilder {
       if (shrubList.length >= 120) break;
     }
 
-    // 3. Photoscanned Poly Haven Coastal Boulders (`ph_boulder`) & Rocks (`ph_rock`) along island beaches & rocky headlands!
+    // 3. Photoscanned Poly Haven Coastal Boulders (`ph_boulder`) & Drivable Scatter Rocks (`ph_rock`) strictly along rocky shorelines!
     for (let i = 0; i < 900; i++) {
       const pt = sampleIslandPoint(0.92);
       const x = pt.x;
       const z = pt.z;
-      if (this.terrain.getRoadMask(x, z) > 0.10) continue;
-      if (isNearBridge(x, z, 12)) continue;
+      if (this.terrain.getRoadMask(x, z) > 0.04) continue;
+      if (isNearBridge(x, z, 20)) continue;
       if (isInsideAirfieldApron(x, z)) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
-      if (y < 0.6 || y > 19.0) continue;
-      if (this.terrain.getNormalAt(x, z).y < 0.82) continue;
-      if (y < 3.6 || y > 8.0 || rand() < 0.28) {
+      if (y < 0.8 || y > 18.5) continue;
+      if (this.terrain.getNormalAt(x, z).y < 0.84) continue;
+      if (y < 3.4 || y > 10.5) {
         let tooClose = false;
-        for (const obj of OBJECTIVES) if (Math.hypot(x - obj.x, z - obj.z) < 22) tooClose = true;
-        for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) if (Math.hypot(x - hq.x, z - hq.z) < 42) tooClose = true;
-        if (!tooClose && !this.destruction.isCircleClear(x, y, z, 2.5, 2.2, true)) tooClose = true;
+        for (const obj of OBJECTIVES) if (Math.hypot(x - obj.x, z - obj.z) < 28) tooClose = true;
+        for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) if (Math.hypot(x - hq.x, z - hq.z) < 48) tooClose = true;
+        if (!tooClose && !this.destruction.isCircleClear(x, y, z, 2.5, 2.6, true)) tooClose = true;
         if (!tooClose) {
           for (const tr of birchList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.0) { tooClose = true; break; }
         }
@@ -2250,18 +2250,18 @@ export class WorldBuilder {
           for (const tr of pineList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.0) { tooClose = true; break; }
         }
         if (!tooClose) {
-          const sc = 0.78 + rand() * 1.15;
-          const item = { pos: new Vector3(x, y - 0.55 * sc, z), rotY: rand() * Math.PI * 2, scale: sc };
-          if (boulderList.length < 64 && rand() < 0.55) {
-            boulderList.push(item);
-            this.destruction.addCylinderCollider(`boulder_${boulderList.length}`, x, z, 0.85 * sc, y - 0.5, y + 1.85 * sc);
-          } else if (rockList.length < 56) {
-            rockList.push(item);
-            this.destruction.addCylinderCollider(`rock_${rockList.length}`, x, z, 0.62 * sc, y - 0.5, y + 1.45 * sc);
+          const sc = 0.85 + rand() * 0.75;
+          if (boulderList.length < 44 && rand() < 0.5) {
+            // Unmistakable visible coastal boulder seated cleanly above ground with tight core collider!
+            boulderList.push({ pos: new Vector3(x, y - 0.16 * sc, z), rotY: rand() * Math.PI * 2, scale: sc });
+            this.destruction.addCylinderCollider(`boulder_${boulderList.length}`, x, z, 0.52 * sc, y - 0.2, y + 1.25 * sc);
+          } else if (rockList.length < 52) {
+            // Low coastal scatter stone — purely visual detail so tanks & Humvees roll cleanly over without invisible snags!
+            rockList.push({ pos: new Vector3(x, y - 0.12 * sc, z), rotY: rand() * Math.PI * 2, scale: sc * 0.72 });
           }
         }
       }
-      if (boulderList.length >= 64 && rockList.length >= 56) break;
+      if (boulderList.length >= 44 && rockList.length >= 52) break;
     }
 
     // 4. Dense Fine-Bladed Windswept Coastal Meadow Grass clustered across all 7 islands (6,400 tufts, 1 draw call!)
@@ -2339,8 +2339,8 @@ export class WorldBuilder {
     this.buildThinInstancedAutumnBirchForest(birchList);
     this.buildThinInstancedWildGrass(grassList);
     this.assets.scatterThinInstances('ph_shrub', shrubList, 1.05);
-    this.assets.scatterThinInstances('ph_boulder', boulderList, 2.5);
-    this.assets.scatterThinInstances('ph_rock', rockList, 2.2);
+    this.assets.scatterThinInstances('ph_boulder', boulderList, 1.55);
+    this.assets.scatterThinInstances('ph_rock', rockList, 0.95);
 
     const barrierGroup = this.assets.scatterDestructibleThinInstances('ph_barrier', barrierList, 1.15);
     if (barrierGroup.meshes.length > 0) {

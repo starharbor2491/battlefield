@@ -645,10 +645,10 @@ export class TerrainSystem {
     }
 
     const eps = 1.4;
-    const hL = refY !== undefined ? this.getWalkableHeightAt(x - eps, refY, z).y : this.getHeightAt(x - eps, z);
-    const hR = refY !== undefined ? this.getWalkableHeightAt(x + eps, refY, z).y : this.getHeightAt(x + eps, z);
-    const hD = refY !== undefined ? this.getWalkableHeightAt(x, refY, z - eps).y : this.getHeightAt(x, z - eps);
-    const hU = refY !== undefined ? this.getWalkableHeightAt(x, refY, z + eps).y : this.getHeightAt(x, z + eps);
+    const hL = this.getGroundHeightOnly(x - eps, z);
+    const hR = this.getGroundHeightOnly(x + eps, z);
+    const hD = this.getGroundHeightOnly(x, z - eps);
+    const hU = this.getGroundHeightOnly(x, z + eps);
     return out.set(hL - hR, 2 * eps, hD - hU).normalize();
   }
 
@@ -1025,6 +1025,7 @@ export class TerrainSystem {
       uniform vec3 sunDir;
       uniform float time;
       uniform float uThermal;
+      uniform float uFogDensity;
 
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -1125,8 +1126,8 @@ export class TerrainSystem {
         float whitecap = smoothstep(0.74, 0.92, swellBand * (0.72 + w2 * 0.55)) * smoothstep(4.0, 11.0, vWaterDepth) * 0.16 * macroFade;
         color = mix(color, vec3(0.78, 0.84, 0.86), clamp(shallowFoam + whitecap, 0.0, 0.52));
 
-        // Match exact scene exponential aerial perspective fog (density 0.00105 across 880m archipelago!)
-        float fogFactor = clamp(1.0 - exp(-pow(dist * 0.00105, 2.0)), 0.0, 0.88);
+        // Match live scene exponential aerial perspective fog cleanly from sea level up to 1040m stratosphere!
+        float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 0.88);
         color = mix(color, vec3(0.68, 0.74, 0.79), fogFactor);
 
         gl_FragColor = vec4(color, edgeAlpha);
@@ -1204,13 +1205,14 @@ export class TerrainSystem {
       { vertex: 'bfWater', fragment: 'bfWater' },
       {
         attributes: ['position', 'uv'],
-        uniforms: ['worldViewProjection', 'world', 'cameraPos', 'sunDir', 'time', 'uThermal'],
+        uniforms: ['worldViewProjection', 'world', 'cameraPos', 'sunDir', 'time', 'uThermal', 'uFogDensity'],
         needAlphaBlending: true,
       }
     );
     wMat.setVector3('sunDir', this.sunDirection);
     wMat.setFloat('time', 0);
     wMat.setFloat('uThermal', 0);
+    wMat.setFloat('uFogDensity', 0.00105);
     wMat.backFaceCulling = false;
     water.material = wMat;
     water.isPickable = false;
@@ -1234,10 +1236,11 @@ export class TerrainSystem {
     this.splatPlugin.resetCraters();
   }
 
-  public update(elapsedSec: number, cameraPos: Vector3): void {
+  public update(elapsedSec: number, cameraPos: Vector3, fogDensity = 0.00105): void {
     this.skyMat.setFloat('time', elapsedSec);
     this.skyMat.setFloat('uUnderwater', cameraPos.y < this.waterLevel - 0.08 ? 1.0 : 0.0);
     this.waterMat.setFloat('time', elapsedSec);
+    this.waterMat.setFloat('uFogDensity', fogDensity);
     this.waterMat.setVector3('cameraPos', cameraPos);
   }
 

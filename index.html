@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>BATTLEFIELD: IRON HORIZON — Combined-Arms Conquest</title>
-  <meta name="description" content="Combined-arms 3D Battlefield Conquest browser shooter built with Babylon.js: 32-combatant battles, tanks, attack helicopters, 4 classes, destructible cover, and Levolution." />
+  <meta name="description" content="Combined-arms 3D Battlefield Conquest browser shooter built with Babylon.js: 32-combatant battles across the 880m Iron Archipelago with Tanks, Humvees, Helicopters, Fighter Jets, Patrol Boats, Warships, Submarines, custom loadouts (Bazooka, Stinger, Javelin), destructible cover, and Levolution." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700&family=JetBrains+Mono:wght@500;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" />
@@ -123,6 +123,43 @@
       <div class="scope-stat">ZOOM <span id="lmg-scope-zoom">3.2x</span></div>
       <div class="scope-stat">RANGE <span id="lmg-scope-range">---m</span></div>
       <div class="scope-stat scope-hint">[SCROLL] ZOOM 1.8x–6x</div>
+    </div>
+  </div>
+
+  <!-- FGM-148 Javelin CLU Thermal Top-Attack Sight Overlay (2.0x–6.0x Scroll Zoom) -->
+  <div id="javelin-scope" class="hidden">
+    <div class="jav-bezel">
+      <div class="jav-top-lamps">
+        <span class="jav-lamp active">FLIR WFOV</span>
+        <span class="jav-lamp active" id="jav-mode-lamp">TOP-ATTACK</span>
+        <span class="jav-lamp" id="jav-seeker-lamp">SEEKER COOL</span>
+        <span class="jav-lamp active">BCU OK</span>
+      </div>
+      <div class="jav-viewport">
+        <span class="jav-corner tl"></span>
+        <span class="jav-corner tr"></span>
+        <span class="jav-corner bl"></span>
+        <span class="jav-corner br"></span>
+        <div class="jav-track-gate" id="jav-track-gate">
+          <span class="jtg-h left"></span>
+          <span class="jtg-h right"></span>
+          <span class="jtg-v top"></span>
+          <span class="jtg-v bottom"></span>
+          <span class="jtg-box"></span>
+        </div>
+        <div class="jav-side-readout">
+          <div class="jav-stat">CLU <span>FGM-148</span></div>
+          <div class="jav-stat">ZOOM <span id="jav-scope-zoom">3.0x</span></div>
+          <div class="jav-stat">RNG <span id="jav-scope-range">---m</span></div>
+          <div class="jav-stat">TGT <span id="jav-scope-target">NONE</span></div>
+          <div class="jav-stat jav-hint">[SCROLL] 2x–6x</div>
+        </div>
+      </div>
+      <div class="jav-bottom-bar">
+        <span id="jav-lock-status">SCANNING ARMOR &amp; NAVAL • DIRECT FIRE READY</span>
+        <div class="jav-lock-track"><div id="jav-lock-fill"></div></div>
+        <span class="jav-ctrl-hint">[LMB] LAUNCH • [RMB/V] EXIT CLU</span>
+      </div>
     </div>
   </div>
 
@@ -500,6 +537,28 @@
       <span id="interact-text">ENTER M1A2 ABRAMS</span>
     </div>
 
+    <!-- 3D Screen-Projected IR Seeker Lock-On Target Diamond (Stinger AA & Javelin ATGM) -->
+    <div id="lock-diamond" class="hidden">
+      <div class="ld-box"></div>
+      <div class="ld-label" id="lock-diamond-label">LOCK 0%</div>
+    </div>
+
+    <!-- Compact Launcher IR Seeker Status Bar (Stinger Hip/ADS & Javelin Hip) -->
+    <div id="missile-lock-hud" class="hidden">
+      <div class="mlh-head">
+        <span id="mlh-weapon">FIM-92 STINGER // IR AA</span>
+        <span id="mlh-status">SEEKING AIRCRAFT</span>
+      </div>
+      <div class="mlh-track"><div id="mlh-fill"></div></div>
+    </div>
+
+    <!-- Momentum-Preserving Freefall & Optional Parachute Telemetry Badge -->
+    <div id="airborne-chute-badge" class="hidden">
+      <span class="acb-mode" id="acb-mode">FREEFALL</span>
+      <span class="acb-telemetry" id="acb-telemetry">45M AGL • 210 KM/H</span>
+      <span class="acb-hint" id="acb-hint">PRESS <b>[SPACE]</b> DEPLOY PARACHUTE</span>
+    </div>
+
     <!-- Center-Bottom Score Event Stack -->
     <div id="score-feed"></div>
 
@@ -707,6 +766,7 @@
           <div class="slot-item active" data-slot="0"><span class="slot-key">1</span><span class="slot-name" id="slot-0-name">M416</span></div>
           <div class="slot-item" data-slot="1"><span class="slot-key">2</span><span class="slot-name" id="slot-1-name">M9</span></div>
           <div class="slot-item" data-slot="2"><span class="slot-key">3</span><span class="slot-name" id="slot-2-name">MEDKIT</span></div>
+          <div class="slot-item hidden" data-slot="4" id="slot-gadget-item"><span class="slot-key">4</span><span class="slot-name" id="slot-4-name">REPAIR</span></div>
           <div class="slot-item" data-slot="3"><span class="slot-key">G</span><span class="slot-name" id="slot-3-name">FRAG x2</span></div>
         </div>
 
@@ -777,12 +837,12 @@
       <div class="menu-controls-card">
         <div class="controls-title">FIELD CONTROLS</div>
         <div class="controls-columns">
-          <div><span>WASD / SHIFT / CTRL</span> Move / Sprint / Crouch</div>
-          <div><span>LMB / RMB or V / SCROLL</span> Fire / Aim / Scope Zoom</div>
-          <div><span>1 / 2 / 3 / G / F</span> Loadout / Gadget / Frag / Detonate C4</div>
+          <div><span>WASD / SPACE / CTRL</span> Move / Jump &amp; Parachute / Crouch</div>
+          <div><span>LMB / RMB or V / SCROLL</span> Fire / Aim &amp; CLU / Scope Zoom</div>
+          <div><span>1 / 2 / 3 / 4 / G / F</span> Primary / Pistol / Launcher / Gadget / Frag / C4</div>
           <div><span>Q / E / TAB / P</span> Spot / Vehicle / Score / Pause</div>
           <div class="ctrl-wide"><span>VEHICLES &amp; NAVAL</span> [C] 1P/Periscope • [ALT] 360° • [T] FLIR • Sub: [SHIFT/CTRL] Ascend/Dive • [X] Decoys</div>
-          <div class="ctrl-wide"><span>AIRCRAFT</span> Heli: Shift/Ctrl Coll, WASD Cyclic, H Hover • Jet: W/S Thr, Shift Hi-Alpha, R+Mouse Roll</div>
+          <div class="ctrl-wide"><span>AIRCRAFT</span> Heli: Shift/Ctrl Coll, WASD Cyclic, H Hover • Jet: W/S Thr, Shift Hi-Alpha • Bailout: [SPACE] Chute</div>
         </div>
       </div>
     </div>
@@ -839,6 +899,40 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- Interactive Loadout Customizer Bar (Primary + Launcher [RPG-7 / Bazooka / Stinger / Javelin] + Field Gadget) -->
+    <div id="deploy-loadout-bar">
+      <div class="dlb-group">
+        <span class="dlb-label">PRIMARY [1]</span>
+        <div class="dlb-options" id="loadout-primary-opts">
+          <button type="button" class="dlb-btn" data-primary="m416">M416</button>
+          <button type="button" class="dlb-btn" data-primary="mp7">MP5SD</button>
+          <button type="button" class="dlb-btn" data-primary="m249">M249</button>
+          <button type="button" class="dlb-btn" data-primary="m98b">M98B</button>
+        </div>
+      </div>
+      <div class="dlb-group">
+        <span class="dlb-label">LAUNCHER [3]</span>
+        <div class="dlb-options" id="loadout-launcher-opts">
+          <button type="button" class="dlb-btn" data-launcher="none">NONE</button>
+          <button type="button" class="dlb-btn" data-launcher="rpg7">RPG-7</button>
+          <button type="button" class="dlb-btn" data-launcher="bazooka">BAZOOKA</button>
+          <button type="button" class="dlb-btn" data-launcher="stinger">STINGER</button>
+          <button type="button" class="dlb-btn" data-launcher="javelin">JAVELIN</button>
+        </div>
+      </div>
+      <div class="dlb-group">
+        <span class="dlb-label" id="loadout-gadget-label">GADGET [4]</span>
+        <div class="dlb-options" id="loadout-gadget-opts">
+          <button type="button" class="dlb-btn" data-gadget="medkit">MEDKIT</button>
+          <button type="button" class="dlb-btn" data-gadget="c4">C4</button>
+          <button type="button" class="dlb-btn" data-gadget="beacon">T-UGS</button>
+          <button type="button" class="dlb-btn" data-gadget="ammo">AMMO</button>
+          <button type="button" class="dlb-btn" data-gadget="repair">REPAIR</button>
+        </div>
+      </div>
+      <button type="button" id="btn-loadout-reset" class="dlb-reset-btn" title="Restore Class Default Loadout">RESET</button>
     </div>
 
     <!-- Bottom Class Loadout Selector & Deploy Button -->
