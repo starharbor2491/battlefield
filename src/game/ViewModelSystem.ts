@@ -682,30 +682,30 @@ export class ViewModelSystem {
     oliveMat.albedoTexture = this.assets.textures.armorDiff;
     oliveMat.bumpTexture = this.assets.textures.armorNor;
     oliveMat.bumpTexture.level = 0.55;
-    oliveMat.albedoColor = def.id === 'javelin' ? new Color3(0.32, 0.34, 0.24) : new Color3(0.24, 0.30, 0.20);
-    oliveMat.metallic = def.id === 'bazooka' ? 0.52 : 0.22;
-    oliveMat.roughness = def.id === 'bazooka' ? 0.46 : 0.62;
-    oliveMat.environmentIntensity = 0.85;
+    oliveMat.albedoColor = def.id === 'javelin' ? new Color3(0.32, 0.34, 0.24) : new Color3(0.23, 0.29, 0.19);
+    oliveMat.metallic = 0.08;
+    oliveMat.roughness = 0.86;
+    oliveMat.environmentIntensity = 0.42;
 
     const darkMat = new PBRMaterial(`fp_${def.id}_dark`, this.scene);
     darkMat.albedoTexture = this.assets.textures.steelDiff;
     darkMat.bumpTexture = this.assets.textures.steelNor;
     darkMat.bumpTexture.level = 0.5;
     darkMat.albedoColor = new Color3(0.11, 0.12, 0.13);
-    darkMat.metallic = 0.42;
-    darkMat.roughness = 0.56;
-    darkMat.environmentIntensity = 0.72;
+    darkMat.metallic = 0.34;
+    darkMat.roughness = 0.64;
+    darkMat.environmentIntensity = 0.55;
 
     const accentMat = new PBRMaterial(`fp_${def.id}_accent`, this.scene);
     if (def.id === 'bazooka') {
       accentMat.albedoTexture = this.assets.textures.barkDiff;
       accentMat.albedoColor = new Color3(0.46, 0.28, 0.14); // Walnut shoulder stock & grip
       accentMat.metallic = 0.05;
-      accentMat.roughness = 0.72;
+      accentMat.roughness = 0.76;
     } else {
       accentMat.albedoColor = new Color3(0.86, 0.68, 0.14); // Military yellow-amber hazard band
-      accentMat.metallic = 0.18;
-      accentMat.roughness = 0.45;
+      accentMat.metallic = 0.12;
+      accentMat.roughness = 0.58;
     }
 
     const lensMat = new PBRMaterial(`fp_${def.id}_lens`, this.scene);
@@ -754,78 +754,91 @@ export class ViewModelSystem {
       arr.push(m);
     };
 
-    let muzzleOffset = new Vector3(0, 0.02, 0.58);
-    let hipPos = new Vector3(0.22, -0.175, 0.44);
-    let adsPos = new Vector3(0.045, -0.115, 0.37);
-    let leftGrip = new Vector3(-0.006, -0.056, 0.15);
-    let rightGrip = new Vector3(0.005, -0.072, -0.09);
+    let muzzleOffset = new Vector3(0, 0.02, 0.68);
+    let hipPos = new Vector3(0.23, -0.185, 0.44);
+    let adsPos = new Vector3(0.118, -0.092, 0.48);
+    let leftGrip = new Vector3(-0.006, -0.052, 0.28);
+    let rightGrip = new Vector3(0.005, -0.072, 0.06);
 
     if (def.id === 'bazooka') {
-      // Classic M9A1 Bazooka: long olive steel barrel, flared venturi exhaust bell, muzzle collar, blast ring, walnut stock & ladder sight!
-      addCyl(oliveParts, 'baz_tube', { diameter: 0.068, height: 1.04 }, 0, 0.02, 0.04);
-      addCyl(oliveParts, 'baz_bell', { diameterTop: 0.068, diameterBottom: 0.106, height: 0.14 }, 0, 0.02, -0.52);
-      addCyl(darkParts, 'baz_muzzle_lip', { diameter: 0.078, height: 0.036 }, 0, 0.02, 0.55);
-      addCyl(darkParts, 'baz_band_f', { diameter: 0.076, height: 0.032 }, 0, 0.02, 0.24);
-      addCyl(darkParts, 'baz_band_m', { diameter: 0.076, height: 0.038 }, 0, 0.02, -0.08);
-      addCyl(darkParts, 'baz_band_r', { diameter: 0.078, height: 0.026 }, 0, 0.02, -0.44);
-      // Iconic flared muzzle blast shield collar & flip-up left optical sight
-      addCyl(darkParts, 'baz_shield', { diameterTop: 0.125, diameterBottom: 0.082, height: 0.045 }, 0, 0.02, 0.46);
-      addBox(darkParts, 'baz_sight_arm', 0.052, 0.012, 0.014, -0.042, 0.042, 0.16);
-      addBox(darkParts, 'baz_sight_post', 0.008, 0.058, 0.012, -0.062, 0.068, 0.16);
-      addBox(darkParts, 'baz_sight_top', 0.026, 0.008, 0.010, -0.062, 0.095, 0.16);
+      // Classic M9A1 Bazooka: matte olive steel barrel, sleek venturi exhaust collar, muzzle blast shield, walnut stock & open ladder sight!
+      // All vertices sit at z_local >= -0.10 so z_cam >= +0.38 in ADS (+0.28 at peak recoil >> camera.minZ 0.08) with ZERO near-plane clip or looming rear disc!
+      addCyl(oliveParts, 'baz_tube', { diameter: 0.064, height: 0.72 }, 0, 0.02, 0.30);
+      addCyl(oliveParts, 'baz_bell', { diameterTop: 0.064, diameterBottom: 0.084, height: 0.06 }, 0, 0.02, -0.07);
+      addCyl(darkParts, 'baz_muzzle_lip', { diameter: 0.074, height: 0.036 }, 0, 0.02, 0.65);
+      addCyl(darkParts, 'baz_band_f', { diameter: 0.072, height: 0.032 }, 0, 0.02, 0.40);
+      addCyl(darkParts, 'baz_band_m', { diameter: 0.072, height: 0.036 }, 0, 0.02, 0.16);
+      addCyl(darkParts, 'baz_band_r', { diameter: 0.074, height: 0.024 }, 0, 0.02, -0.03);
+      // Iconic flared muzzle blast shield collar & flip-up open ladder sight on left side
+      addCyl(darkParts, 'baz_shield', { diameterTop: 0.118, diameterBottom: 0.078, height: 0.044 }, 0, 0.02, 0.57);
+      addBox(darkParts, 'baz_sight_arm', 0.088, 0.010, 0.012, -0.074, 0.044, 0.24);
+      addBox(darkParts, 'baz_sight_stem', 0.006, 0.032, 0.008, -0.118, 0.060, 0.24);
+      addBox(darkParts, 'baz_sight_l', 0.004, 0.034, 0.008, -0.137, 0.092, 0.24);
+      addBox(darkParts, 'baz_sight_r', 0.004, 0.034, 0.008, -0.099, 0.092, 0.24);
+      addBox(darkParts, 'baz_sight_top', 0.042, 0.004, 0.008, -0.118, 0.109, 0.24);
+      addBox(darkParts, 'baz_sight_bot', 0.042, 0.004, 0.008, -0.118, 0.075, 0.24);
+      addBox(darkParts, 'baz_sight_pip', 0.003, 0.011, 0.006, -0.118, 0.082, 0.24);
       // Walnut wooden shoulder stock, foregrip & angled trigger grip
-      addBox(accentParts, 'baz_stock', 0.038, 0.058, 0.22, 0, -0.036, -0.26);
-      addBox(accentParts, 'baz_pgrip', 0.030, 0.092, 0.042, 0, -0.062, -0.06, -0.24);
-      addBox(darkParts, 'baz_tguard', 0.014, 0.036, 0.056, 0, -0.046, -0.01);
-      addBox(accentParts, 'baz_foregrip', 0.032, 0.042, 0.11, 0, -0.028, 0.16);
-      muzzleOffset = new Vector3(0, 0.02, 0.60);
-      hipPos = new Vector3(0.22, -0.175, 0.45);
-      adsPos = new Vector3(0.062, -0.072, 0.36);
-      leftGrip = new Vector3(-0.004, -0.052, 0.16);
-      rightGrip = new Vector3(0.006, -0.074, -0.06);
+      addBox(accentParts, 'baz_stock', 0.036, 0.052, 0.14, 0, -0.034, -0.01);
+      addBox(accentParts, 'baz_pgrip', 0.030, 0.088, 0.040, 0, -0.060, 0.08, -0.24);
+      addBox(darkParts, 'baz_tguard', 0.014, 0.034, 0.052, 0, -0.044, 0.13);
+      addBox(accentParts, 'baz_foregrip', 0.032, 0.040, 0.11, 0, -0.028, 0.30);
+      muzzleOffset = new Vector3(0, 0.02, 0.70);
+      hipPos = new Vector3(0.23, -0.185, 0.44);
+      adsPos = new Vector3(0.118, -0.092, 0.48);
+      leftGrip = new Vector3(-0.004, -0.050, 0.30);
+      rightGrip = new Vector3(0.006, -0.070, 0.08);
     } else if (def.id === 'stinger') {
-      // Authentic FIM-92 Stinger MANPADS: olive launch tube, folding IFF antenna grid, BCU coolant cylinder & optical sight ring!
-      addCyl(oliveParts, 'stg_tube', { diameter: 0.076, height: 1.02 }, 0, 0.018, 0.05);
-      addCyl(darkParts, 'stg_bumper_f', { diameter: 0.094, height: 0.068 }, 0, 0.018, 0.54);
-      addCyl(darkParts, 'stg_bumper_r', { diameter: 0.092, height: 0.065 }, 0, 0.018, -0.45);
-      addCyl(accentParts, 'stg_band', { diameter: 0.080, height: 0.042 }, 0, 0.018, 0.34);
-      // Iconic rectangular folding IFF Interrogator Antenna frame on front-left!
-      addBox(darkParts, 'stg_iff_mount', 0.046, 0.028, 0.042, -0.052, 0.022, 0.34);
-      addBox(darkParts, 'stg_iff_top', 0.115, 0.009, 0.010, -0.118, 0.058, 0.34);
-      addBox(darkParts, 'stg_iff_bot', 0.115, 0.009, 0.010, -0.118, -0.012, 0.34);
-      addBox(darkParts, 'stg_iff_l', 0.009, 0.078, 0.010, -0.172, 0.023, 0.34);
-      addBox(darkParts, 'stg_iff_mid', 0.008, 0.074, 0.010, -0.118, 0.023, 0.34);
-      addBox(darkParts, 'stg_iff_r', 0.009, 0.078, 0.010, -0.066, 0.023, 0.34);
+      // Authentic FIM-92 Stinger MANPADS: matte olive launch tube, folding IFF antenna grid, BCU coolant cylinder & HOLLOW open optical sight frame!
+      // All vertices sit at z_local >= -0.095 so z_cam >= +0.385 in ADS (+0.285 at peak recoil >> camera.minZ 0.08) with sleek right-shoulder framing!
+      addCyl(oliveParts, 'stg_tube', { diameter: 0.070, height: 0.72 }, 0, 0.018, 0.30);
+      addCyl(darkParts, 'stg_bumper_f', { diameter: 0.088, height: 0.062 }, 0, 0.018, 0.65);
+      addCyl(darkParts, 'stg_bumper_r', { diameter: 0.082, height: 0.048 }, 0, 0.018, -0.07);
+      addCyl(accentParts, 'stg_band', { diameter: 0.074, height: 0.040 }, 0, 0.018, 0.46);
+      // Iconic rectangular folding IFF Interrogator Antenna frame on front-left (cleanly below center sightline in ADS!)
+      addBox(darkParts, 'stg_iff_mount', 0.044, 0.022, 0.034, -0.052, 0.018, 0.48);
+      addBox(darkParts, 'stg_iff_top', 0.102, 0.008, 0.009, -0.116, 0.048, 0.48);
+      addBox(darkParts, 'stg_iff_bot', 0.102, 0.008, 0.009, -0.116, -0.012, 0.48);
+      addBox(darkParts, 'stg_iff_l', 0.008, 0.068, 0.009, -0.164, 0.018, 0.48);
+      addBox(darkParts, 'stg_iff_mid', 0.007, 0.064, 0.009, -0.116, 0.018, 0.48);
+      addBox(darkParts, 'stg_iff_r', 0.008, 0.068, 0.009, -0.068, 0.018, 0.48);
       // Gripstock assembly + angled BCU Battery Coolant Unit cylinder underneath!
-      addBox(darkParts, 'stg_gripstock', 0.044, 0.052, 0.28, 0, -0.036, 0.08);
-      addBox(darkParts, 'stg_pgrip', 0.030, 0.095, 0.040, 0, -0.074, -0.04, -0.22);
-      addCyl(darkParts, 'stg_bcu', { diameter: 0.044, height: 0.15 }, 0.028, -0.066, 0.18, Math.PI * 0.5 + 0.34, 0, -0.22);
-      // Left optical target-acquisition sight assembly
-      addBox(darkParts, 'stg_sight_body', 0.044, 0.042, 0.12, -0.054, 0.048, 0.06);
-      addCyl(lensParts, 'stg_sight_lens', { diameter: 0.028, height: 0.014 }, -0.054, 0.050, 0.12);
-      muzzleOffset = new Vector3(0, 0.018, 0.60);
-      hipPos = new Vector3(0.225, -0.175, 0.45);
-      adsPos = new Vector3(0.054, -0.050, 0.36);
-      leftGrip = new Vector3(-0.010, -0.060, 0.17);
-      rightGrip = new Vector3(0.006, -0.082, -0.04);
+      addBox(darkParts, 'stg_gripstock', 0.044, 0.048, 0.24, 0, -0.036, 0.22);
+      addBox(darkParts, 'stg_pgrip', 0.030, 0.088, 0.040, 0, -0.070, 0.10, -0.22);
+      addCyl(darkParts, 'stg_bcu', { diameter: 0.044, height: 0.14 }, 0.028, -0.064, 0.32, Math.PI * 0.5 + 0.34, 0, -0.22);
+      // Authentic HOLLOW open rectangular optical rangefinder sight frame on left side (crystal-clear dead-center sightline!)
+      addBox(darkParts, 'stg_sight_arm', 0.088, 0.010, 0.016, -0.074, 0.046, 0.22);
+      addBox(darkParts, 'stg_sight_stem', 0.008, 0.024, 0.016, -0.118, 0.058, 0.22);
+      addBox(darkParts, 'stg_sight_l', 0.006, 0.048, 0.018, -0.146, 0.092, 0.22);
+      addBox(darkParts, 'stg_sight_r', 0.006, 0.048, 0.018, -0.090, 0.092, 0.22);
+      addBox(darkParts, 'stg_sight_top', 0.062, 0.006, 0.018, -0.118, 0.114, 0.22);
+      addBox(darkParts, 'stg_sight_bot', 0.062, 0.006, 0.018, -0.118, 0.070, 0.22);
+      addBox(darkParts, 'stg_sight_tick_l', 0.007, 0.0025, 0.004, -0.139, 0.092, 0.22);
+      addBox(darkParts, 'stg_sight_tick_r', 0.007, 0.0025, 0.004, -0.097, 0.092, 0.22);
+      addBox(lensParts, 'stg_sight_led', 0.006, 0.006, 0.006, -0.138, 0.077, 0.22);
+      muzzleOffset = new Vector3(0, 0.018, 0.72);
+      hipPos = new Vector3(0.235, -0.185, 0.44);
+      adsPos = new Vector3(0.118, -0.092, 0.48);
+      leftGrip = new Vector3(-0.010, -0.056, 0.30);
+      rightGrip = new Vector3(0.006, -0.076, 0.10);
     } else {
       // Authentic FGM-148 Javelin: chunky composite tube, foam shock end-caps, yellow band, and side CLU Thermal Command Launch Unit!
-      addCyl(oliveParts, 'jav_tube', { diameter: 0.116, height: 0.86 }, 0.028, 0.022, 0.06);
-      addCyl(darkParts, 'jav_cap_f', { diameterTop: 0.152, diameterBottom: 0.146, height: 0.11 }, 0.028, 0.022, 0.50);
-      addCyl(darkParts, 'jav_cap_r', { diameterTop: 0.146, diameterBottom: 0.152, height: 0.11 }, 0.028, 0.022, -0.38);
-      addCyl(accentParts, 'jav_band', { diameter: 0.122, height: 0.056 }, 0.028, 0.022, 0.32);
+      addCyl(oliveParts, 'jav_tube', { diameter: 0.114, height: 0.74 }, 0.028, 0.022, 0.15);
+      addCyl(darkParts, 'jav_cap_f', { diameterTop: 0.148, diameterBottom: 0.142, height: 0.095 }, 0.028, 0.022, 0.54);
+      addCyl(darkParts, 'jav_cap_r', { diameterTop: 0.142, diameterBottom: 0.148, height: 0.09 }, 0.028, 0.022, -0.22);
+      addCyl(accentParts, 'jav_band', { diameter: 0.120, height: 0.052 }, 0.028, 0.022, 0.36);
       // Iconic bulky CLU (Command Launch Unit) housing on the left side with dual thermal/daylight lenses & twin grips!
-      addBox(darkParts, 'jav_clu_main', 0.115, 0.125, 0.25, -0.072, -0.005, 0.08);
-      addBox(darkParts, 'jav_clu_hood', 0.095, 0.058, 0.11, -0.072, 0.056, 0.11);
-      addCyl(lensParts, 'jav_clu_lens_main', { diameter: 0.048, height: 0.024 }, -0.082, 0.004, 0.21);
-      addCyl(lensParts, 'jav_clu_lens_day', { diameter: 0.026, height: 0.024 }, -0.042, 0.036, 0.21);
-      addBox(darkParts, 'jav_grip_l', 0.030, 0.095, 0.038, -0.118, -0.074, 0.08, -0.12, 0, 0.14);
-      addBox(darkParts, 'jav_grip_r', 0.030, 0.095, 0.038, 0.022, -0.074, 0.04, -0.12, 0, -0.12);
-      muzzleOffset = new Vector3(0.028, 0.022, 0.58);
-      hipPos = new Vector3(0.22, -0.190, 0.44);
-      adsPos = new Vector3(0.072, -0.015, 0.35);
-      leftGrip = new Vector3(-0.115, -0.078, 0.08);
-      rightGrip = new Vector3(0.022, -0.078, 0.04);
+      addBox(darkParts, 'jav_clu_main', 0.115, 0.125, 0.24, -0.072, -0.005, 0.14);
+      addBox(darkParts, 'jav_clu_hood', 0.095, 0.058, 0.11, -0.072, 0.056, 0.17);
+      addCyl(lensParts, 'jav_clu_lens_main', { diameter: 0.048, height: 0.024 }, -0.082, 0.004, 0.27);
+      addCyl(lensParts, 'jav_clu_lens_day', { diameter: 0.026, height: 0.024 }, -0.042, 0.036, 0.27);
+      addBox(darkParts, 'jav_grip_l', 0.030, 0.095, 0.038, -0.118, -0.074, 0.14, -0.12, 0, 0.14);
+      addBox(darkParts, 'jav_grip_r', 0.030, 0.095, 0.038, 0.022, -0.074, 0.10, -0.12, 0, -0.12);
+      muzzleOffset = new Vector3(0.028, 0.022, 0.62);
+      hipPos = new Vector3(0.22, -0.190, 0.48);
+      adsPos = new Vector3(0.072, -0.015, 0.46);
+      leftGrip = new Vector3(-0.115, -0.078, 0.14);
+      rightGrip = new Vector3(0.022, -0.078, 0.10);
     }
 
     const commitGroup = (parts: Mesh[], mat: PBRMaterial, suffix: string) => {

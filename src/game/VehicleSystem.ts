@@ -4106,7 +4106,7 @@ export class VehicleSystem {
     for (let i = 0; i < this.vehicles.length; i++) {
       if (this.vehicles[i].alive) totalAliveCount++;
     }
-    const MAX_TOTAL_LIVE_VEHICLES = 40;
+    const MAX_TOTAL_LIVE_VEHICLES = 24;
 
     for (let pi = 0; pi < this.spawnPads.length; pi++) {
       const pad = this.spawnPads[pi];
@@ -4142,8 +4142,7 @@ export class VehicleSystem {
           totalAliveCount++;
           pad.respawnTimer = 0;
         } else {
-          const isAir = pad.template.type === 'jet' || pad.template.type === 'helicopter';
-          const maxForPad = isAir ? 4 : 3;
+          const maxForPad = pad.template.type === 'jet' ? 3 : 2;
           if (liveForPad < maxForPad && totalAliveCount < MAX_TOTAL_LIVE_VEHICLES) {
             this.cloneVehicleFromTemplate(pad);
             totalAliveCount++;
@@ -4518,9 +4517,10 @@ export class VehicleSystem {
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
-      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : 420;
-      const navalCull = isZoomed ? 760 : 520;
-      const groundCull = isZoomed ? 620 : 340;
+      const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
+      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : isUnmannedClone ? 280 : 420;
+      const navalCull = isUnmannedClone ? (isZoomed ? 420 : 250) : isZoomed ? 760 : 520;
+      const groundCull = isUnmannedClone ? (isZoomed ? 360 : 200) : isZoomed ? 620 : 340;
       const showRoot =
         !hideFor1P &&
         (v.driverId === 'player' ||
@@ -4585,9 +4585,10 @@ export class VehicleSystem {
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = Vector3.DistanceSquared(v.position, camPos);
-      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : 420;
-      const navalCull = isZoomed ? 760 : 520;
-      const groundCull = isZoomed ? 620 : 340;
+      const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
+      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : isUnmannedClone ? 280 : 420;
+      const navalCull = isUnmannedClone ? (isZoomed ? 420 : 250) : isZoomed ? 760 : 520;
+      const groundCull = isUnmannedClone ? (isZoomed ? 360 : 200) : isZoomed ? 620 : 340;
       const showRoot =
         !hideFor1P &&
         (v.driverId === 'player' ||

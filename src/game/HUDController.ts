@@ -312,7 +312,9 @@ export class HUDController {
   private lastSpreadPx = -1;
   private lastCrosshairOp = '';
   private lastVehArmorW = '';
+  private lastVehArmorPct = 100;
   private lastHealthW = '';
+  private lastHealthHp = 100;
   private lastTankReloadW = '';
   private lastTankOpticCoaxW = '';
   private lastTankTurretTf = '';
@@ -825,6 +827,19 @@ export class HUDController {
     this.bannerTimer = 0;
     this.bannerPriorityActive = false;
     this.hitmarkerTimer = 0;
+    this.lastHealthHp = 100;
+    this.lastHealthW = '100%';
+    this.el.healthFill.style.transition = 'none';
+    this.el.healthFill.style.width = '100%';
+    this.el.healthFill.classList.remove('critical');
+    this.lastVehArmorPct = 100;
+    this.lastVehArmorW = '100%';
+    this.el.vehArmorFill.style.transition = 'none';
+    this.el.vehArmorFill.style.width = '100%';
+    this.el.vehArmorFill.classList.remove('damaged', 'critical');
+    void this.el.healthFill.offsetWidth;
+    this.el.healthFill.style.transition = '';
+    this.el.vehArmorFill.style.transition = '';
     this.el.centerBanner.classList.add('hidden');
     this.el.centerBanner.classList.remove('alert');
     this.el.killFeed.innerHTML = '';
@@ -975,8 +990,8 @@ export class HUDController {
         px -= 24;
         py -= 10;
       } else if (v.type === 'jet' && Math.hypot(v.position.x - OBJECTIVES[3].x, v.position.z - OBJECTIVES[3].z) < 55) {
-        px += 28;
-        py += 4;
+        px += 26;
+        py -= 16;
       }
       const icoColor = isNavalVehicle(v.type)
         ? v.homeTeam === 'US'
@@ -1030,7 +1045,7 @@ export class HUDController {
       const [px, py] = toPx(opt.x, opt.z);
       btn.style.left = `${(px / W) * 100}%`;
       btn.style.top = `${(py / H) * 100}%`;
-      const labelTop = opt.id === 'OBJ_B' || opt.id === 'OBJ_D' || opt.id === 'HQ_US' ? 'label-top' : '';
+      const labelTop = opt.id === 'OBJ_B' || opt.id === 'HQ_US' ? 'label-top' : '';
       btn.className = `spawn-node ${labelTop} ${opt.owner === 'US' ? 'us' : opt.owner === 'RU' ? 'ru' : ''} ${
         opt.id === this.selectedSpawnId ? 'selected' : ''
       } ${!opt.available ? 'disabled' : ''}`;
@@ -1962,11 +1977,20 @@ export class HUDController {
             : '1P GUNNER OPTIC'
           : '3P COMMANDER'
       );
-      const pct = Math.max(0, Math.round((v.hp / v.maxHp) * 100));
+      const pct = Math.max(0, Math.min(100, Math.round((v.hp / v.maxHp) * 100)));
       const vehArmorW = `${pct}%`;
       if (vehArmorW !== this.lastVehArmorW) {
+        const snapArmor = pct <= 0 || this.lastVehArmorPct <= 0 || Math.abs(pct - this.lastVehArmorPct) >= 45;
         this.lastVehArmorW = vehArmorW;
-        e.vehArmorFill.style.width = vehArmorW;
+        this.lastVehArmorPct = pct;
+        if (snapArmor) {
+          e.vehArmorFill.style.transition = 'none';
+          e.vehArmorFill.style.width = vehArmorW;
+          void e.vehArmorFill.offsetWidth;
+          e.vehArmorFill.style.transition = '';
+        } else {
+          e.vehArmorFill.style.width = vehArmorW;
+        }
       }
       this.setToggle(e.vehArmorFill, 'damaged', pct < 50 && pct >= 25);
       this.setToggle(e.vehArmorFill, 'critical', pct < 25);
@@ -2045,12 +2069,21 @@ export class HUDController {
         this.setToggle(e.slotItems[idx], 'active', idx === player.activeSlot);
       }
 
-      const hpInt = Math.ceil(player.hp);
+      const hpInt = Math.max(0, Math.min(100, Math.ceil(player.hp)));
       this.setText(e.healthVal, String(hpInt));
       const healthW = `${hpInt}%`;
       if (healthW !== this.lastHealthW) {
+        const snapHp = hpInt <= 0 || this.lastHealthHp <= 0 || Math.abs(hpInt - this.lastHealthHp) >= 45;
         this.lastHealthW = healthW;
-        e.healthFill.style.width = healthW;
+        this.lastHealthHp = hpInt;
+        if (snapHp) {
+          e.healthFill.style.transition = 'none';
+          e.healthFill.style.width = healthW;
+          void e.healthFill.offsetWidth;
+          e.healthFill.style.transition = '';
+        } else {
+          e.healthFill.style.width = healthW;
+        }
       }
       this.setToggle(e.healthFill, 'critical', hpInt <= 30);
     }
@@ -2588,8 +2621,15 @@ export class HUDController {
     }
 
     vehCandidates.sort((a, b) => a.dist - b.dist);
+    const labeledPadPositions = new Map<string, Vector3>();
     for (let i = 0; i < vehCandidates.length; i++) {
       const c = vehCandidates[i];
+      if (!c.veh.driverId && c.veh.team !== 'RU') {
+        const prevPos = labeledPadPositions.get(c.veh.padId);
+        if (prevPos && Vector3.DistanceSquared(prevPos, c.veh.position) < 65 * 65) {
+          continue;
+        }
+      }
       const vhw = 74; // ~148px wide vehicle pill
       const vhh = 13; // ~26px tall pill (anchored at bottom edge -> center at vy - 11)
       let vy = c.y;
@@ -2630,6 +2670,9 @@ export class HUDController {
       if (finalConflict) continue;
 
       placedBoxes.push({ cx: c.x, cy: vy - 11, hw: vhw, hh: vhh });
+      if (!labeledPadPositions.has(c.veh.padId)) {
+        labeledPadPositions.set(c.veh.padId, c.veh.position);
+      }
 
       const m = allocMarker();
       let vOp = '0.92';

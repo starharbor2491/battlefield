@@ -2320,6 +2320,7 @@ export class WorldBuilder {
       if (Math.hypot(x - usPadX, z - usPadZ) < 11.2 || Math.hypot(x - ruPadX, z - ruPadZ) < 11.2) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
       if (y < 2.2 || y > 17.5) continue;
+      if (this.terrain.getNormalAt(x, z).y < 0.78) continue;
       const isCoastal = y < 4.0;
       grassList.push({
         pos: new Vector3(x, y - 0.08, z),
