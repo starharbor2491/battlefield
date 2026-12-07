@@ -780,9 +780,9 @@ export class WeaponBallistics {
       if (pack.ownerId !== ownerId) continue;
       this.applyExplosion(
         pack.pos,
-        11.5,
-        220,
-        2.5,
+        16.5,
+        340,
+        2.8,
         pack.ownerId,
         pack.team,
         'C4 EXPLOSIVE',
@@ -809,43 +809,53 @@ export class WeaponBallistics {
     soldiers: HitTargetSoldier[],
     vehicles: HitTargetVehicle[],
     playerPos: Vector3,
-    onShake: (amt: number) => void
+    onShake: (amt: number) => void,
+    fxScaleOverride?: number,
+    damageAllTeams = false
   ): void {
-    const scale = Math.max(0.9, radius / 8.5);
+    const scale = fxScaleOverride ?? Math.max(1.25, radius / 6.0);
     this.vfx.spawnExplosion(center, scale);
-    this.terrain.addBlastScorch(center.x, center.z, radius * 0.65);
+    const groundY = this.terrain.getGroundHeightOnly(center.x, center.z);
+    if (center.y - groundY < Math.max(14, radius * 0.9)) {
+      this.terrain.addBlastScorch(center.x, center.z, radius * 0.72);
+    }
 
     const distToPlayer = Vector3.Distance(center, playerPos);
-    this.audio.playExplosion(distToPlayer, scale);
-    if (distToPlayer < 45) {
-      onShake(Math.max(0.15, (1 - distToPlayer / 45) * 0.85 * scale));
+    this.audio.playExplosion(distToPlayer, Math.min(2.8, scale));
+    const shakeRange = Math.max(58, radius * 3.6);
+    if (distToPlayer < shakeRange) {
+      const prox = 1 - distToPlayer / shakeRange;
+      onShake(Math.min(2.4, Math.max(0.18, prox * prox * 1.15 * Math.min(3.0, scale))));
     }
 
     // Damage destructible cover, explosive barrels & Comm Tower legs!
-    this.destruction.applySplashDamage(center, radius, maxDamage * 1.15);
+    this.destruction.applySplashDamage(center, radius * 1.15, maxDamage * 1.65);
 
     // Damage soldiers in blast radius (zero-GC!)
+    const envBlast = attackerId === 'environment';
     for (let si = 0; si < soldiers.length; si++) {
       const s = soldiers[si];
       if (!s.alive) continue;
-      if (s.team === attackerTeam && !s.isPlayer) continue;
+      if (!envBlast && s.team === attackerTeam && !s.isPlayer) continue;
       this.tmpCenter.set(s.position.x, s.position.y + 0.9, s.position.z);
       const d = Vector3.Distance(center, this.tmpCenter);
       if (d <= radius) {
-        const dmg = maxDamage * (1 - (d / radius) * 0.72);
-        this.tmpHitDir.set(this.tmpCenter.x - center.x, this.tmpCenter.y - center.y, this.tmpCenter.z - center.z).normalize();
+        const dmg = maxDamage * (1 - (d / radius) * 0.65);
+        this.tmpHitDir.set(this.tmpCenter.x - center.x, this.tmpCenter.y - center.y, this.tmpCenter.z - center.z);
+        if (this.tmpHitDir.lengthSquared() < 1e-4) this.tmpHitDir.set(0, 1, 0);
+        else this.tmpHitDir.normalize();
         s.onHit(dmg, false, attackerId, weaponName, this.tmpHitDir);
       }
     }
 
-    // Damage vehicles in blast radius
+    // Damage vehicles in blast radius (when damageAllTeams is true on vehicle-death detonations, adjacent vehicles chain-detonate!)
     for (let vi = 0; vi < vehicles.length; vi++) {
       const v = vehicles[vi];
       if (!v.alive) continue;
-      if (v.team === attackerTeam) continue;
+      if (!damageAllTeams && !envBlast && v.team === attackerTeam) continue;
       const d = Vector3.Distance(center, v.position);
       if (d <= radius + v.radius) {
-        const falloff = Math.max(0.3, 1 - d / (radius + v.radius + 1));
+        const falloff = Math.max(0.35, 1 - (d / (radius + v.radius + 1)) * 0.72);
         v.onHit(maxDamage * vehicleMult * falloff, attackerId, weaponName, center, false);
       }
     }
@@ -1050,9 +1060,9 @@ export class WeaponBallistics {
         if (p.age >= p.maxAge) {
           this.applyExplosion(
             p.pos,
-            p.splashRadius > 0 ? p.splashRadius : 9.5,
-            p.splashDamage > 0 ? p.splashDamage : 135,
-            1.1,
+            p.splashRadius > 0 ? p.splashRadius : 13.0,
+            p.splashDamage > 0 ? p.splashDamage : 195,
+            1.45,
             p.ownerId,
             p.team,
             p.weaponName,

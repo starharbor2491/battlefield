@@ -570,6 +570,14 @@ export class BattlefieldGame {
             v.homeTeam === 'US' &&
             v.type === deployVehType &&
             !v.driverId &&
+            Vector3.DistanceSquared(v.position, v.spawnPos) < 22 * 22
+        ) ??
+        this.vehicles.vehicles.find(
+          (v) =>
+            v.alive &&
+            v.homeTeam === 'US' &&
+            v.type === deployVehType &&
+            !v.driverId &&
             Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < hqRadius
         ) ??
         this.vehicles.vehicles.find(
@@ -770,6 +778,7 @@ export class BattlefieldGame {
       this.vfx.update(dt, this.onTerrainHeightCb);
 
       const { allSoldiers, vehTargets } = this.buildCombatTargets();
+      this.vehicles.syncCombatContext(allSoldiers, this.camera.position);
 
       this.ballistics.update(
         dt,
@@ -919,20 +928,22 @@ export class BattlefieldGame {
     for (let i = 0; i < 4; i++) {
       this.scheduleMatchTimer(() => {
         const { allSoldiers, vehTargets } = this.buildCombatTargets();
+        this.vehicles.syncCombatContext(allSoldiers, this.camera.position);
         const drop = center.add(new Vector3((i - 1.5) * 12, 0, (i - 1.5) * 7));
         drop.y = this.terrain.getHeightAt(drop.x, drop.z);
         this.ballistics.applyExplosion(
           drop,
-          16,
-          260,
-          2.2,
+          24,
+          420,
+          2.6,
           'player',
           'US',
           'F-15 AIRSTRIKE',
           allSoldiers,
           vehTargets,
           this.player.position,
-          (a) => this.player.addScreenShake(a)
+          (a) => this.player.addScreenShake(a),
+          4.2
         );
       }, i * 240);
     }
@@ -950,7 +961,9 @@ export class BattlefieldGame {
         activeMeshes: this.scene.getActiveMeshes().length,
         tickets: this.conquest.tickets,
         activeBots: this.ai.bots.filter((b) => b.alive).length,
+        vehiclesTotal: this.vehicles.vehicles.length,
         vehiclesAlive: this.vehicles.vehicles.filter((v) => v.alive).length,
+        spawnPadCount: this.vehicles.spawnPads.length,
         towerState: this.destruction.towerState,
         playerHp: Math.round(this.player.hp),
         playerScore: this.player.stats.score,
@@ -1027,6 +1040,8 @@ export class BattlefieldGame {
       getVehicles: () =>
         this.vehicles.vehicles.map((v) => ({
           id: v.id,
+          padId: v.padId,
+          isExtraClone: v.isExtraClone,
           name: v.name,
           type: v.type,
           homeTeam: v.homeTeam,
@@ -1067,6 +1082,15 @@ export class BattlefieldGame {
             v.yaw,
             true
           ),
+        })),
+      getSpawnPads: () =>
+        this.vehicles.spawnPads.map((p) => ({
+          padId: p.padId,
+          type: p.template.type,
+          homeTeam: p.template.homeTeam,
+          respawnTimer: Number(p.respawnTimer.toFixed(2)),
+          cloneCounter: p.cloneCounter,
+          pos: [Number(p.spawnPos.x.toFixed(1)), Number(p.spawnPos.y.toFixed(1)), Number(p.spawnPos.z.toFixed(1))],
         })),
       getMapAudit: () => {
         const activeColliders = this.destruction.colliders.filter((c) => c.active);

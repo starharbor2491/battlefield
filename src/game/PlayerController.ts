@@ -67,6 +67,8 @@ interface WeaponSlotState {
  * - Authentic Stinger AA & Javelin Top-Attack IR target lock-on seeker with audio tones & 3D screen lock brackets
  * - Zeno's Paradox asymptotic map border slowdown & enemy vehicle capture/hijacking!
  */
+const FPV_MAX_PITCH = 1.568; // ~89.84° straight up & straight down in FPV (avoids exact ±PI/2 gimbal singularity)
+
 export class PlayerController {
   public stats: CombatantStats = {
     id: 'player',
@@ -371,6 +373,10 @@ export class PlayerController {
           this.currentVehicle.isFirstPersonCam = !this.currentVehicle.isFirstPersonCam;
           if (!this.currentVehicle.isFirstPersonCam) {
             this.currentVehicle.isThermalOptic = false;
+            const isAir = this.currentVehicle.type === 'helicopter' || this.currentVehicle.type === 'jet';
+            if (!isAir) {
+              this.vehCamPitch = Math.max(-0.68, Math.min(0.62, this.vehCamPitch));
+            }
           } else {
             const vt = this.currentVehicle.type;
             this.vehicleOpticZoom =
@@ -621,14 +627,14 @@ export class PlayerController {
           this.flightPitchDelta += ady;
           this.vehCamPitch = wrapAnglePi(this.vehCamPitch + ady);
           this.yaw = this.vehCamYaw;
-          this.pitch = Math.max(-1.42, Math.min(1.42, this.vehCamPitch));
+          this.pitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.vehCamPitch));
         } else {
-          // Tank & Humvee 360° commander orbital camera (turret slews cleanly to match!)
+          // Tank, Humvee & Naval 360° commander orbital camera (1P FPV looks all the way straight down & up!)
           const dx = rawDx * baseSens;
           const dy = rawDy * baseSens * invY;
           this.vehCamYaw = wrapAnglePi(this.vehCamYaw + dx);
-          const minP = this.currentVehicle.isFirstPersonCam ? -0.45 : -0.58;
-          const maxP = this.currentVehicle.isFirstPersonCam ? 0.24 : 0.42;
+          const minP = this.currentVehicle.isFirstPersonCam ? -FPV_MAX_PITCH : -0.68;
+          const maxP = this.currentVehicle.isFirstPersonCam ? FPV_MAX_PITCH : 0.62;
           this.vehCamPitch = Math.max(minP, Math.min(maxP, this.vehCamPitch + dy));
           this.yaw = this.vehCamYaw;
           this.pitch = this.vehCamPitch;
@@ -637,7 +643,7 @@ export class PlayerController {
         const dx = rawDx * baseSens;
         const dy = rawDy * baseSens * invY;
         this.yaw += dx;
-        this.pitch = Math.max(-1.42, Math.min(1.42, this.pitch + dy));
+        this.pitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.pitch + dy));
         this.viewModel.addLookSway(rawDx, rawDy);
       }
     });
@@ -1298,7 +1304,9 @@ export class PlayerController {
     const defYaw = isAir ? v.yaw : v.turretYaw;
     const defPitch = v.type === 'jet' ? -0.10 : v.type === 'helicopter' ? 0.08 : isNavalVehicle(v.type) ? 0.06 : 0.04;
     this.vehCamYaw = wrapAnglePi(yaw ?? defYaw);
-    this.vehCamPitch = isAir ? wrapAnglePi(pitch ?? defPitch) : Math.max(-0.55, Math.min(0.42, pitch ?? defPitch));
+    const minGP = v.isFirstPersonCam ? -FPV_MAX_PITCH : -0.68;
+    const maxGP = v.isFirstPersonCam ? FPV_MAX_PITCH : 0.62;
+    this.vehCamPitch = isAir ? wrapAnglePi(pitch ?? defPitch) : Math.max(minGP, Math.min(maxGP, pitch ?? defPitch));
     this.orbitYaw = this.vehCamYaw;
     this.orbitPitch = this.vehCamPitch;
     this.vehFollowPivot.copyFrom(v.position);
@@ -1307,7 +1315,7 @@ export class PlayerController {
     this.flightPitchDelta = 0;
     this.flightRollDelta = 0;
     this.yaw = this.vehCamYaw;
-    this.pitch = Math.max(-1.42, Math.min(1.42, this.vehCamPitch));
+    this.pitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.vehCamPitch));
   }
 
   public enterVehicle(veh: VehicleInstance): void {
@@ -1682,7 +1690,7 @@ export class PlayerController {
     // Punchy recoil climb & viewmodel kick
     const recoilPitch = def.recoilPitch * (this.isAds ? 0.8 : 1.0) * (this.isCrouching ? 0.78 : 1.0);
     const recoilYaw = (Math.random() - 0.5) * 2 * def.recoilYaw;
-    this.pitch = Math.max(-1.42, this.pitch - recoilPitch);
+    this.pitch = Math.max(-FPV_MAX_PITCH, this.pitch - recoilPitch);
     this.yaw += recoilYaw;
     this.recoilPitchAccum += recoilPitch;
     this.addScreenShake(def.category === 'sniper' || def.category === 'launcher' ? 0.35 : 0.08);
@@ -1807,7 +1815,7 @@ export class PlayerController {
     // Smooth recoil recovery
     if (this.recoilPitchAccum > 0.001 && !this.mouseLeft) {
       const rec = Math.min(this.recoilPitchAccum, dt * 0.14);
-      this.pitch = Math.min(1.42, this.pitch + rec * 0.45);
+      this.pitch = Math.min(FPV_MAX_PITCH, this.pitch + rec * 0.45);
       this.recoilPitchAccum -= rec;
     }
 
@@ -2393,49 +2401,40 @@ export class PlayerController {
       const viewPitch = this.isFreeLooking ? this.orbitPitch : this.vehCamPitch;
 
       if (v.type === 'tank' && v.isFirstPersonCam && !this.isFreeLooking) {
-        // 1st-Person Tank Gunner Ballistic & FLIR Optic with live scroll magnification (1.5x–10x)!
+        // 1st-Person Tank Gunner Ballistic & FLIR Optic with full downward FPV look & live scroll magnification (1.5x–10x)!
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
-        const cosP = Math.cos(v.turretPitch);
-        this.tmpCamDir.set(Math.sin(v.turretYaw) * cosP, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cosP);
+        const fpvPitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.vehCamPitch + shakeY * 0.12));
+        const sinTY = Math.sin(v.turretYaw);
+        const cosTY = Math.cos(v.turretYaw);
         this.camera.position.set(
-          v.position.x + this.tmpCamDir.x * 2.2 + shakeX * 0.35,
-          v.position.y + 2.55 + this.tmpCamDir.y * 2.2 + shakeY * 0.35,
-          v.position.z + this.tmpCamDir.z * 2.2
+          v.position.x + sinTY * 1.95 + shakeX * 0.35,
+          v.position.y + 2.68 + shakeY * 0.35,
+          v.position.z + cosTY * 1.95
         );
-        this.tmpCamTarget.set(
-          this.camera.position.x + this.tmpCamDir.x * 60,
-          this.camera.position.y + this.tmpCamDir.y * 60,
-          this.camera.position.z + this.tmpCamDir.z * 60
-        );
-        this.camera.setTarget(this.tmpCamTarget);
+        this.camera.rotation.set(fpvPitch, v.turretYaw + shakeX * 0.08, 0);
         const targetDeg = Math.max(6.5, Math.min(58, this.settings.fov / this.vehicleOpticZoom));
         this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
       } else if (v.type === 'jeep' && v.isFirstPersonCam && !this.isFreeLooking) {
-        // 1st-Person Humvee / GAZ Tigr Roof .50 Cal Gunner Sight with live scroll zoom (1x–4x)!
+        // 1st-Person Humvee / GAZ Tigr Roof .50 Cal Gunner Sight with full downward FPV look & live scroll zoom (1x–4x)!
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
-        const cosP = Math.cos(v.turretPitch);
-        this.tmpCamDir.set(Math.sin(v.turretYaw) * cosP, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cosP);
+        const fpvPitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.vehCamPitch + shakeY * 0.12));
+        const sinTY = Math.sin(v.turretYaw);
+        const cosTY = Math.cos(v.turretYaw);
         this.camera.position.set(
-          v.position.x + this.tmpCamDir.x * 0.4 + shakeX * 0.4,
-          v.position.y + 2.65 + this.tmpCamDir.y * 0.4 + shakeY * 0.4,
-          v.position.z + this.tmpCamDir.z * 0.4
+          v.position.x + sinTY * 0.45 + shakeX * 0.4,
+          v.position.y + 2.72 + shakeY * 0.4,
+          v.position.z + cosTY * 0.45
         );
-        this.tmpCamTarget.set(
-          this.camera.position.x + this.tmpCamDir.x * 60,
-          this.camera.position.y + this.tmpCamDir.y * 60,
-          this.camera.position.z + this.tmpCamDir.z * 60
-        );
-        this.camera.setTarget(this.tmpCamTarget);
+        this.camera.rotation.set(fpvPitch, v.turretYaw + shakeX * 0.08, 0);
         const targetDeg = Math.max(16, Math.min(72, this.settings.fov / this.vehicleOpticZoom));
         this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
       } else if (isNaval && v.isFirstPersonCam && !this.isFreeLooking) {
         // 1st-Person Naval FCS / Bridge Optic / Submarine Periscope (above waves!) & Deep Underwater Sonar Viewport!
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
-        const cosP = Math.cos(v.turretPitch);
-        this.tmpCamDir.set(Math.sin(v.turretYaw) * cosP, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cosP);
+        const fpvPitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.vehCamPitch + shakeY * 0.12));
         const sinH = Math.sin(v.yaw);
         const cosH = Math.cos(v.yaw);
         let eyeX = v.position.x + sinH * 1.6;
@@ -2459,12 +2458,7 @@ export class PlayerController {
           }
         }
         this.camera.position.set(eyeX + shakeX * 0.35, eyeY + shakeY * 0.35, eyeZ);
-        this.tmpCamTarget.set(
-          this.camera.position.x + this.tmpCamDir.x * 80,
-          this.camera.position.y + this.tmpCamDir.y * 80,
-          this.camera.position.z + this.tmpCamDir.z * 80
-        );
-        this.camera.setTarget(this.tmpCamTarget);
+        this.camera.rotation.set(fpvPitch, v.turretYaw + shakeX * 0.08, 0);
         const minFov = v.type === 'patrol_boat' ? 16 : 8.5;
         const targetDeg = Math.max(minFov, Math.min(70, this.settings.fov / this.vehicleOpticZoom));
         this.camera.fov += ((targetDeg * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 14);
@@ -2643,7 +2637,8 @@ export class PlayerController {
     this.eyeHeight += (targetEye - this.eyeHeight) * Math.min(1, dt * 12);
 
     this.camera.position.set(this.position.x + shakeX, this.position.y + this.eyeHeight + shakeY, this.position.z);
-    this.camera.rotation.set(this.pitch + shakeY * 0.25, this.yaw + shakeX * 0.25, 0);
+    const clampedPitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.pitch + shakeY * 0.25));
+    this.camera.rotation.set(clampedPitch, this.yaw + shakeX * 0.25, 0);
 
     const activeWep = this.getActiveWeapon();
     const targetFovDeg = this.isAds

@@ -273,36 +273,38 @@ export class AudioManager {
   }
 
   public playExplosion(distance = 0, scale = 1.0, pan = 0): void {
-    const isNear = distance <= 12;
+    const isNear = distance <= 16;
     if (!this.canEmitVoice(isNear ? 'p_boom' : 'ai_boom', isNear ? 55 : 110, isNear)) return;
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
-    const atten = Math.min(1, (distance <= 8 ? 1.0 : 1 / (1 + distance * 0.016)) * scale);
-    if (atten < 0.04) return;
+    const durScale = Math.min(2.35, Math.max(0.55, scale * 0.65 + 0.35));
+    const loudScale = Math.min(2.2, Math.max(0.6, scale * 0.65 + 0.35));
+    const atten = Math.min(1, (distance <= 12 ? 1.0 : 1 / (1 + distance * 0.011)) * loudScale);
+    if (atten < 0.035) return;
     // Realistic speed-of-sound delay for distant explosions
-    const delay = Math.min(0.45, distance / 340);
+    const delay = Math.min(0.55, distance / 340);
     const now = this.ctx.currentTime + delay;
 
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(92, now);
-    osc.frequency.exponentialRampToValueAtTime(19, now + 0.85 * scale);
-    og.gain.setValueAtTime(atten * 0.95, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + 0.95 * scale);
+    osc.frequency.setValueAtTime(scale >= 2.5 ? 112 : 92, now);
+    osc.frequency.exponentialRampToValueAtTime(16, now + 0.95 * durScale);
+    og.gain.setValueAtTime(Math.min(1.0, atten * 0.98), now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 1.05 * durScale);
     osc.connect(og);
     og.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 1.0 * scale);
+    osc.stop(now + 1.1 * durScale);
 
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(1800, now);
-    lp.frequency.exponentialRampToValueAtTime(110, now + 1.35 * scale);
+    lp.frequency.setValueAtTime(scale >= 2.5 ? 2400 : 1800, now);
+    lp.frequency.exponentialRampToValueAtTime(95, now + 1.45 * durScale);
     const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(atten * 0.88, now);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.45 * scale);
+    ng.gain.setValueAtTime(Math.min(0.98, atten * 0.92), now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.55 * durScale);
     const p = this.ctx.createStereoPanner();
     p.pan.value = Math.max(-1, Math.min(1, pan));
     n.connect(lp);

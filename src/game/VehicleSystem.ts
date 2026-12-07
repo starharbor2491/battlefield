@@ -44,6 +44,8 @@ import { HitTargetSoldier, HitTargetVehicle, WeaponBallistics } from './WeaponBa
 
 export interface VehicleInstance {
   id: string;
+  padId: string;
+  isExtraClone: boolean;
   name: string;
   type: VehicleType;
   homeTeam: Team;
@@ -124,6 +126,16 @@ export interface VehicleInstance {
   thermalMaterials: PBRMaterial[];
 }
 
+export interface VehicleSpawnPadSpec {
+  padId: string;
+  template: VehicleInstance;
+  spawnPos: Vector3;
+  spawnYaw: number;
+  clearRadius: number;
+  respawnTimer: number;
+  cloneCounter: number;
+}
+
 interface PartitionGroupConfig {
   parent: TransformNode;
   pivot?: Vector3;
@@ -143,16 +155,18 @@ interface TriangleBucket {
 }
 
 /**
- * Combined-Arms Land, Air & Naval Vehicle Fleet (16 Vehicles across Iron Archipelago):
+ * Combined-Arms Land, Air & Naval Vehicle Fleet (16 Base Pads across Iron Archipelago — Non-Deleting 5s Pad Respawns!):
  * - Land: M1A2 Abrams / T-90AM MBT Tanks, M1151 Humvee / GAZ-2975 Tigr Scouts
- * - Air: AH-64D Apache / Mi-28N Havoc Gunships, F-15E Strike Eagle / Su-35S Flanker Fighter Jets
+ * - Air: AH-64D Apache / Mi-28N Havoc Gunships, F-16C Fighting Falcon / Su-35S Flanker Fighter Jets
  * - Sea: RCB-90 / Raptor Patrol Boats, Arleigh Burke / Steregushchiy Warships, Virginia / Yasen Submarines!
  */
 export class VehicleSystem {
   public vehicles: VehicleInstance[] = [];
+  public spawnPads: VehicleSpawnPadSpec[] = [];
   public onPlayerShake?: (amt: number) => void;
   private lastSoldiers: HitTargetSoldier[] = [];
   private lastCamPos = new Vector3();
+  private explosionDepth = 0;
   private rotorDiscMat: StandardMaterial;
   private afterburnerMat: StandardMaterial;
   private afterburnerCoreMat: StandardMaterial;
@@ -1271,8 +1285,10 @@ export class VehicleSystem {
     root.rotation.y = yaw;
     this.assets.forceUpdateHierarchy(root);
 
-    this.vehicles.push({
+    const veh: VehicleInstance = {
       id,
+      padId: id,
+      isExtraClone: false,
       name,
       type,
       homeTeam,
@@ -1351,6 +1367,16 @@ export class VehicleSystem {
       abandonedTimer: 0,
       savedMaterials,
       thermalMaterials: Array.from(thermalMatSet),
+    };
+    this.vehicles.push(veh);
+    this.spawnPads.push({
+      padId: id,
+      template: veh,
+      spawnPos: veh.spawnPos.clone(),
+      spawnYaw: yaw,
+      clearRadius: Math.max(9.5, hullExt.hl + 4.5),
+      respawnTimer: 0,
+      cloneCounter: 0,
     });
   }
 
@@ -1427,8 +1453,10 @@ export class VehicleSystem {
     const primaryReload = type === 'warship' ? 2.6 : type === 'submarine' ? 3.4 : 0.12;
     const maxOrd = type === 'submarine' ? 8 : type === 'warship' ? 0 : 0;
 
-    this.vehicles.push({
+    const veh: VehicleInstance = {
       id,
+      padId: id,
+      isExtraClone: false,
       name,
       type,
       homeTeam,
@@ -1507,17 +1535,234 @@ export class VehicleSystem {
       abandonedTimer: 0,
       savedMaterials,
       thermalMaterials: Array.from(thermalMatSet),
+    };
+    this.vehicles.push(veh);
+    this.spawnPads.push({
+      padId: id,
+      template: veh,
+      spawnPos: veh.spawnPos.clone(),
+      spawnYaw: yaw,
+      clearRadius: Math.max(12.0, hullExt.hl + 5.0),
+      respawnTimer: 0,
+      cloneCounter: 0,
     });
   }
 
-  /** Restores entire vehicle fleet cleanly on match reset and disposes any active wreck smoke plumes. */
+  /**
+   * Synchronizes live soldiers & active camera position BEFORE ballistics.update() so any weapon-triggered
+   * vehicle death explosion immediately deals full AoE damage, shockwave shake & audio even on Frame 1!
+   */
+  public syncCombatContext(soldiers: HitTargetSoldier[], camPos?: Vector3): void {
+    this.lastSoldiers = soldiers;
+    if (camPos) this.lastCamPos.copyFrom(camPos);
+  }
+
+  /**
+   * Instant (<0.2ms, zero-rebake, zero-shader-recompile) non-deleting pad replacement cloner!
+   * Shares the pad template's pre-baked GPU vertex buffers & precompiled PBR materials so respawning a fresh
+   * jet/chopper/tank/ship onto a vacated pad NEVER deletes the old unmanned vehicle (full Rendezook support!).
+   */
+  private cloneVehicleFromTemplate(pad: VehicleSpawnPadSpec): VehicleInstance {
+    const t = pad.template;
+    pad.cloneCounter++;
+    const cloneId = `${pad.padId}_r${pad.cloneCounter}`;
+
+    const root = new TransformNode(`veh_master_${cloneId}`, this.scene);
+    const nodeMap = new Map<unknown, TransformNode>();
+    nodeMap.set(t.root, root);
+
+    const cloneSubNode = (src: TransformNode | null, suffix: string, fixedY?: number): TransformNode | null => {
+      if (!src) return null;
+      const n = new TransformNode(`${cloneId}_${suffix}`, this.scene);
+      n.position.set(src.position.x, fixedY ?? src.position.y, src.position.z);
+      n.rotation.set(0, 0, 0);
+      n.scaling.set(1, 1, 1);
+      n.parent = root;
+      nodeMap.set(src, n);
+      return n;
+    };
+
+    const turretNode = cloneSubNode(t.turretNode, 'turret_pivot');
+    const barrelNode = cloneSubNode(t.barrelNode, 'barrel_pivot');
+    const mainRotorNode = cloneSubNode(t.mainRotorNode, 'main_rotor');
+    const tailRotorNode = cloneSubNode(t.tailRotorNode, 'tail_rotor');
+    const afterburnerMesh = cloneSubNode(t.afterburnerMesh, 'afterburner_pivot');
+    const landingGearNode = cloneSubNode(t.landingGearNode, 'landing_gear');
+    const radarNode = cloneSubNode(t.radarNode, 'radar_mast');
+    const periscopeNode = cloneSubNode(t.periscopeNode, 'periscope', t.type === 'submarine' ? 4.72 : undefined);
+
+    // Clone any per-wheel pivot TransformNodes (e.g. US Humvee spinning wheels)
+    for (let wi = 0; wi < t.wheelMeshes.length; wi++) {
+      const wm = t.wheelMeshes[wi];
+      if (wm.parent && wm.parent !== t.root && wm.parent instanceof TransformNode && !nodeMap.has(wm.parent)) {
+        cloneSubNode(wm.parent, `wheel_piv_${wi}`);
+      }
+    }
+
+    const detailSet = new Set<AbstractMesh>(t.detailMeshes);
+    const wheelSet = new Set<AbstractMesh>(t.wheelMeshes);
+    const allMeshes: AbstractMesh[] = [];
+    const detailMeshes: AbstractMesh[] = [];
+    const wheelMeshes: AbstractMesh[] = [];
+    const savedMaterials = new Map<AbstractMesh, Material | null>();
+    let rotorDisc: Mesh | null = null;
+    let tailRotorDisc: Mesh | null = null;
+    let wakeMesh: Mesh | null = null;
+
+    for (let i = 0; i < t.meshes.length; i++) {
+      const m = t.meshes[i];
+      if (!(m instanceof Mesh)) continue;
+      const parentNode = (m.parent && nodeMap.get(m.parent)) || root;
+      const cloned = m.clone(`${cloneId}_m_${i}`, parentNode, true);
+      if (!cloned) continue;
+      cloned.isPickable = m.isPickable;
+      cloned.receiveShadows = m.receiveShadows;
+      cloned.alwaysSelectAsActiveMesh = false;
+      cloned.setEnabled(true);
+
+      // Restore pristine un-charred original PBR material even if template hull is currently a burnt wreck!
+      if (t.savedMaterials.has(m)) {
+        const origMat = t.savedMaterials.get(m) ?? null;
+        cloned.material = origMat;
+        savedMaterials.set(cloned, origMat);
+      }
+
+      if (m === t.rotorDisc) rotorDisc = cloned;
+      else if (m === t.tailRotorDisc) tailRotorDisc = cloned;
+      else if (m === t.wakeMesh) {
+        wakeMesh = cloned;
+        cloned.scaling.set(1, 1, 1);
+      }
+      if (detailSet.has(m)) detailMeshes.push(cloned);
+      if (wheelSet.has(m)) wheelMeshes.push(cloned);
+      allMeshes.push(cloned);
+    }
+
+    if (rotorDisc) rotorDisc.setEnabled(true);
+    if (tailRotorDisc) tailRotorDisc.setEnabled(true);
+    if (afterburnerMesh) afterburnerMesh.setEnabled(false);
+    if (landingGearNode) landingGearNode.setEnabled(true);
+    if (wakeMesh) wakeMesh.setEnabled(false);
+
+    root.rotationQuaternion = null;
+    root.position.copyFrom(pad.spawnPos);
+    root.rotation.set(0, pad.spawnYaw, 0);
+    root.setEnabled(true);
+    this.assets.forceUpdateHierarchy(root);
+
+    const cloneVeh: VehicleInstance = {
+      id: cloneId,
+      padId: pad.padId,
+      isExtraClone: true,
+      name: t.name,
+      type: t.type,
+      homeTeam: t.homeTeam,
+      team: t.homeTeam,
+      root,
+      turretNode,
+      barrelNode,
+      mainRotorNode,
+      tailRotorNode,
+      rotorDisc,
+      tailRotorDisc,
+      afterburnerMesh,
+      landingGearNode,
+      wakeMesh,
+      radarNode,
+      periscopeNode,
+      wheelMeshes,
+      animations: [],
+      forwardAnim: null,
+      meshes: allMeshes,
+      detailMeshes,
+      position: pad.spawnPos.clone(),
+      velocity: Vector3.Zero(),
+      yaw: pad.spawnYaw,
+      pitch: 0,
+      roll: 0,
+      turretYaw: pad.spawnYaw,
+      turretPitch: 0,
+      hp: t.maxHp,
+      maxHp: t.maxHp,
+      alive: true,
+      wreckTimer: 0,
+      wreckSmoke: null,
+      respawnTimer: 0,
+      spawnPos: pad.spawnPos.clone(),
+      spawnYaw: pad.spawnYaw,
+      radius: t.radius,
+      halfWidth: t.halfWidth,
+      halfLength: t.halfLength,
+      height: t.height,
+      driverId: null,
+      primaryCooldown: 0,
+      primaryReloadTime: t.primaryReloadTime,
+      secondaryCooldown: 0,
+      cmCooldown: 0,
+      cmActiveTimer: 0,
+      rocketsAmmo: t.maxRockets,
+      maxRockets: t.maxRockets,
+      rocketRegenTimer: 0,
+      hoverAssist: false,
+      flightThrottle: 0,
+      hasLiftedOff: false,
+      highAlphaActive: false,
+      subDepth: 0,
+      targetSubDepth: 0,
+      sonarPingTimer: 0,
+      borderSlowFactor: 1,
+      ceilingSlowFactor: 1,
+      spottedUntil: 0,
+      isFirstPersonCam: false,
+      isThermalOptic: false,
+      speedKmh: 0,
+      throttleInput: 0,
+      boostEnergy: 1,
+      isBoosting: false,
+      secondaryHeat: 0,
+      secondaryOverheated: false,
+      collectiveInput: 0,
+      verticalSpeed: 0,
+      inDeepWater: false,
+      lastAttackerId: null,
+      lastWeaponName: '',
+      lastPilotId: null,
+      lastPilotTeam: null,
+      pilotLingerTimer: 0,
+      abandonedTimer: 0,
+      savedMaterials,
+      thermalMaterials: t.thermalMaterials.slice(),
+    };
+
+    this.vehicles.push(cloneVeh);
+    if (this.thermalActive) {
+      this.refreshThermalEmissives();
+    }
+    return cloneVeh;
+  }
+
+  /** Restores entire vehicle fleet cleanly on match reset, disposing dynamic pad clones & wreck smoke plumes. */
   public reset(): void {
     this.setThermalMode(false);
-    for (const v of this.vehicles) {
+    this.explosionDepth = 0;
+    for (let i = this.vehicles.length - 1; i >= 0; i--) {
+      const v = this.vehicles[i];
       if (v.wreckSmoke) {
         v.wreckSmoke.dispose();
         v.wreckSmoke = null;
       }
+      if (v.isExtraClone) {
+        v.root.dispose(false, false);
+        this.vehicles.splice(i, 1);
+      }
+    }
+    this.cachedHitTargets = [];
+    for (const pad of this.spawnPads) {
+      pad.respawnTimer = 0;
+      pad.cloneCounter = 0;
+    }
+
+    for (const v of this.vehicles) {
       for (const ag of v.animations) ag.stop();
       v.alive = true;
       v.hp = v.maxHp;
@@ -1573,6 +1818,7 @@ export class VehicleSystem {
       if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
       if (v.landingGearNode) v.landingGearNode.setEnabled(true);
       if (v.wakeMesh) v.wakeMesh.setEnabled(false);
+      if (v.periscopeNode && v.type === 'submarine') v.periscopeNode.position.y = 4.72;
       v.root.rotationQuaternion = null;
       v.root.position.copyFrom(v.position);
       v.root.rotation.set(0, v.yaw, 0);
@@ -1582,22 +1828,31 @@ export class VehicleSystem {
     }
   }
 
+  /** Re-applies FLIR white-hot emissives safely across shared clone PBR materials (live copies stay hot!). */
+  private refreshThermalEmissives(): void {
+    const hotMats = new Set<PBRMaterial>();
+    for (const v of this.vehicles) {
+      for (let i = 0; i < v.thermalMaterials.length; i++) {
+        const mat = v.thermalMaterials[i];
+        mat.emissiveColor.set(0, 0, 0);
+        if (this.thermalActive && v.alive) hotMats.add(mat);
+      }
+    }
+    if (!this.thermalActive) return;
+    let idx = 0;
+    for (const mat of hotMats) {
+      const mName = (mat.name ?? '').toLowerCase();
+      const g = mName.includes('glass') || mName.includes('mirror') ? 0.55 : idx % 2 === 0 ? 1.55 : 1.85;
+      mat.emissiveColor.set(g, g * 1.03, g);
+      idx++;
+    }
+  }
+
   /** Switches live vehicle hot engines/armor into true white-hot FLIR thermal contrast! */
   public setThermalMode(active: boolean): void {
     if (this.thermalActive === active) return;
     this.thermalActive = active;
-    for (const v of this.vehicles) {
-      for (let i = 0; i < v.thermalMaterials.length; i++) {
-        const mat = v.thermalMaterials[i];
-        if (active && v.alive) {
-          const mName = (mat.name ?? '').toLowerCase();
-          const g = mName.includes('glass') || mName.includes('mirror') ? 0.55 : i % 2 === 0 ? 1.55 : 1.85;
-          mat.emissiveColor.set(g, g * 1.03, g);
-        } else {
-          mat.emissiveColor.set(0, 0, 0);
-        }
-      }
-    }
+    this.refreshThermalEmissives();
   }
 
   /**
@@ -1680,6 +1935,15 @@ export class VehicleSystem {
   }
 
   private destroyVehicle(v: VehicleInstance): void {
+    if (!v.alive) return;
+    // Capture live 3D detonation position BEFORE grounding a falling aircraft wreck!
+    const boomPos = new Vector3(
+      v.position.x,
+      v.position.y + (isNavalVehicle(v.type) ? 2.4 : 1.7),
+      v.position.z
+    );
+
+    const prevTeam = v.team;
     v.alive = false;
     v.hp = 0;
     v.driverId = null;
@@ -1693,18 +1957,27 @@ export class VehicleSystem {
     v.wreckTimer = 4.6;
     v.respawnTimer = 5.0;
 
+    // Sync hit-target table immediately so the vehicle-death blast below cannot re-hit `v` itself!
+    for (let i = 0; i < this.cachedHitTargets.length; i++) {
+      if (this.cachedHitTargets[i].id === v.id) {
+        this.cachedHitTargets[i].alive = false;
+        break;
+      }
+    }
+
     v.root.setEnabled(true);
     if (v.rotorDisc) v.rotorDisc.setEnabled(false);
     if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(false);
     if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
     if (v.wakeMesh) v.wakeMesh.setEnabled(false);
     for (const ag of v.animations) ag.stop();
-    for (const mat of v.thermalMaterials) {
-      mat.emissiveColor.set(0, 0, 0);
-    }
     for (const [m] of v.savedMaterials) {
       m.material = this.wreckCharMat;
     }
+    if (this.thermalActive) {
+      this.refreshThermalEmissives();
+    }
+
     if (isNavalVehicle(v.type)) {
       v.subDepth = 0;
       v.targetSubDepth = 0;
@@ -1718,28 +1991,121 @@ export class VehicleSystem {
     v.root.rotation.set(0.14, v.yaw, -0.11);
 
     this.tmpFxPos.set(v.position.x, v.position.y + 1.4, v.position.z);
-    v.wreckSmoke = this.vfx.spawnPersistentSmokePlume(this.tmpFxPos, 0.72);
-    this.tmpFxPos.y = v.position.y + 1.5;
-    this.vfx.spawnExplosion(this.tmpFxPos, 2.4);
-    this.terrain.addBlastScorch(v.position.x, v.position.z, 9.0);
-    const camPos = this.scene.activeCamera?.globalPosition;
-    const dist = camPos ? Vector3.Distance(v.position, camPos) : 0;
-    this.audio.playExplosion(dist, 1.45);
+    v.wreckSmoke = this.vfx.spawnPersistentSmokePlume(this.tmpFxPos, 0.95);
+
+    // Massive per-class ammo-rack & fuel-tank detonation on EVERY vehicle death!
+    const blastRadius =
+      v.type === 'warship'
+        ? 38
+        : v.type === 'submarine'
+        ? 34
+        : v.type === 'tank' || v.type === 'jet'
+        ? 32
+        : v.type === 'helicopter'
+        ? 28
+        : v.type === 'patrol_boat'
+        ? 25
+        : 24;
+    const blastDamage =
+      v.type === 'warship'
+        ? 700
+        : v.type === 'submarine'
+        ? 620
+        : v.type === 'tank'
+        ? 580
+        : v.type === 'jet'
+        ? 560
+        : v.type === 'helicopter'
+        ? 500
+        : v.type === 'patrol_boat'
+        ? 450
+        : 420;
+    const vehMult =
+      v.type === 'warship'
+        ? 2.8
+        : v.type === 'submarine' || v.type === 'tank'
+        ? 2.6
+        : v.type === 'jet'
+        ? 2.5
+        : v.type === 'helicopter'
+        ? 2.4
+        : v.type === 'patrol_boat'
+        ? 2.3
+        : 2.2;
+    const fxScale =
+      v.type === 'warship'
+        ? 5.4
+        : v.type === 'submarine'
+        ? 5.0
+        : v.type === 'tank' || v.type === 'jet'
+        ? 4.8
+        : v.type === 'helicopter'
+        ? 4.4
+        : v.type === 'patrol_boat'
+        ? 4.0
+        : 3.8;
+
+    const attackerId = v.lastAttackerId ?? v.lastPilotId ?? 'environment';
+    const attackerTeam: Team =
+      attackerId === 'player' || attackerId.startsWith('us_')
+        ? 'US'
+        : attackerId.startsWith('ru_')
+        ? 'RU'
+        : v.lastPilotTeam ?? (prevTeam === 'US' ? 'RU' : 'US');
+    const blastLabel = v.lastWeaponName ? `${v.name} DETONATION` : `${v.name} EXPLOSION`;
+
+    if (this.explosionDepth < 4) {
+      this.explosionDepth++;
+      try {
+        // Ensure hit target list is current before triggering massive chain-capable detonation!
+        const hitVehs = this.getHitTargets();
+        this.ballistics.applyExplosion(
+          boomPos,
+          blastRadius,
+          blastDamage,
+          vehMult,
+          attackerId,
+          attackerTeam,
+          blastLabel,
+          this.lastSoldiers,
+          hitVehs,
+          this.lastCamPos,
+          this.onPlayerShake ?? (() => {}),
+          fxScale,
+          true
+        );
+      } finally {
+        this.explosionDepth--;
+      }
+    } else {
+      this.vfx.spawnExplosion(boomPos, fxScale);
+      const camPos = this.scene.activeCamera?.globalPosition;
+      const dist = camPos ? Vector3.Distance(boomPos, camPos) : 0;
+      this.audio.playExplosion(dist, Math.min(2.6, fxScale));
+    }
+
+    if (
+      boomPos.y <= this.terrain.waterLevel + 3.5 &&
+      this.terrain.getWaterDepthAt(boomPos.x, boomPos.y, boomPos.z) > 0.6
+    ) {
+      this.vfx.spawnWaterSplash(
+        new Vector3(boomPos.x, this.terrain.waterLevel, boomPos.z),
+        Math.min(4.2, fxScale * 0.72)
+      );
+    }
   }
 
   /**
    * High-speed kinetic crash & ramming detonation handler (piloted OR ghost-riding unmanned vehicles!):
    * - Applies kinetic damage to the crashing vehicle and any struck vehicle.
-   * - Above class crash speed (or when HP drops <= 0), detonates in a full AoE fireball via ballistics.applyExplosion(),
-   *   dealing blast damage to nearby soldiers, vehicles, destructible walls/trees & Levolution tower legs,
-   *   while crediting the active or recently-bailed pilot (`lastPilotId`)!
+   * - Above class crash speed (or when HP drops <= 0), destroys the vehicle -> triggering full mega-explosion AoE!
    */
   private triggerVehicleCrashImpact(
     v: VehicleInstance,
     impactSpeed: number,
     impactPos: Vector3,
     otherVehicle: VehicleInstance | null = null,
-    isGroundOrWater = false
+    _isGroundOrWater = false
   ): boolean {
     if (!v.alive) return true;
     const isJet = v.type === 'jet';
@@ -1755,7 +2121,6 @@ export class VehicleSystem {
     if (impactSpeed < dmgThresh && !heavyRamOnly) return false;
 
     const pilotId = v.driverId ?? v.lastPilotId ?? 'environment';
-    const pilotTeam: Team = (v.driverId ? v.team : v.lastPilotTeam) ?? v.homeTeam;
     const weaponTag = isJet
       ? 'JET CRASH IMPACT'
       : isHeli
@@ -1800,33 +2165,8 @@ export class VehicleSystem {
     v.lastWeaponName = weaponTag;
 
     if (v.hp <= 0) {
-      const blastRadius = isJet ? 19 : isHeli ? 16 : isNaval ? 15 : 13;
-      const blastDmg = isJet ? 320 : isHeli ? 260 : isNaval ? 250 : 210;
-      const vehMult = isJet ? 2.2 : isHeli ? 2.0 : isNaval ? 1.8 : 1.65;
-
-      // Mark `v` destroyed BEFORE applyExplosion so `v` isn't double-destroyed while AoE hits everything nearby!
+      // destroyVehicle(v) automatically unleashes the massive class-scaled mega-explosion & AoE damage!
       this.destroyVehicle(v);
-
-      this.ballistics.applyExplosion(
-        fxPos,
-        blastRadius,
-        blastDmg,
-        vehMult,
-        pilotId,
-        pilotTeam,
-        weaponTag,
-        this.lastSoldiers,
-        this.cachedHitTargets,
-        this.lastCamPos,
-        this.onPlayerShake ?? (() => {})
-      );
-      if (
-        isGroundOrWater &&
-        fxPos.y <= this.terrain.waterLevel + 2.0 &&
-        this.terrain.getWaterDepthAt(fxPos.x, fxPos.y, fxPos.z) > 0.6
-      ) {
-        this.vfx.spawnWaterSplash(new Vector3(fxPos.x, this.terrain.waterLevel, fxPos.z), 2.4);
-      }
       return true;
     }
 
@@ -1957,9 +2297,9 @@ export class VehicleSystem {
         ownerId: attackerId,
         weaponName: `${v.name} ${v.homeTeam === 'RU' || v.name.includes('T-90') ? '125MM' : '120MM'}`,
         kind: 'tank_shell',
-        splashRadius: 11.5,
-        splashDamage: 165,
-        vehicleDamageMult: 1.5,
+        splashRadius: 16.0,
+        splashDamage: 245,
+        vehicleDamageMult: 1.7,
         isPlayerOwned: isPlayer,
       });
 
@@ -2000,9 +2340,9 @@ export class VehicleSystem {
         ownerId: attackerId,
         weaponName: v.homeTeam === 'RU' ? '30MM 2A42 NAVAL' : '25MM MK-38 AUTOCANNON',
         kind: 'bullet',
-        splashRadius: 3.2,
-        splashDamage: 38,
-        vehicleDamageMult: 0.72,
+        splashRadius: 4.5,
+        splashDamage: 52,
+        vehicleDamageMult: 0.78,
         isPlayerOwned: isPlayer,
       });
       this.audio.playGunshot('lmg', this.getWeaponAudioDist(v, isPlayer));
@@ -2030,15 +2370,15 @@ export class VehicleSystem {
         direction: this.tmpFireDir,
         speed: 175,
         gravityScale: 0.42,
-        damage: 240,
+        damage: 280,
         headshotMult: 1.0,
         team,
         ownerId: attackerId,
         weaponName: isRu ? '100MM A-190 NAVAL GUN' : '127MM MK-45 DECK GUN',
         kind: 'tank_shell',
-        splashRadius: 13.5,
-        splashDamage: 195,
-        vehicleDamageMult: 1.75,
+        splashRadius: 19.0,
+        splashDamage: 295,
+        vehicleDamageMult: 1.95,
         isPlayerOwned: isPlayer,
       });
       this.vfx.spawnImpact(this.tmpFireMuzzle, this.tmpFireDir, 'metal');
@@ -2078,15 +2418,15 @@ export class VehicleSystem {
         direction: this.tmpFireDir,
         speed: 48,
         gravityScale: 0,
-        damage: 295,
+        damage: 340,
         headshotMult: 1.0,
         team,
         ownerId: attackerId,
         weaponName: v.homeTeam === 'RU' ? 'UGST HEAVY TORPEDO' : 'MK-48 ADCAP TORPEDO',
         kind: 'torpedo',
-        splashRadius: 14.5,
-        splashDamage: 240,
-        vehicleDamageMult: 2.35,
+        splashRadius: 21.0,
+        splashDamage: 360,
+        vehicleDamageMult: 2.5,
         isPlayerOwned: isPlayer,
       });
       this.audio.playTorpedoLaunch(this.getWeaponAudioDist(v, isPlayer));
@@ -2363,15 +2703,15 @@ export class VehicleSystem {
         direction: this.tmpFireDir,
         speed: 128,
         gravityScale: 0.24,
-        damage: 210,
+        damage: 265,
         headshotMult: 1.0,
         team,
         ownerId: attackerId,
         weaponName: v.homeTeam === 'RU' ? 'KALIBR VLS MISSILE' : 'TOMAHAWK VLS MISSILE',
         kind: 'missile',
-        splashRadius: 13.0,
-        splashDamage: 185,
-        vehicleDamageMult: 1.95,
+        splashRadius: 19.0,
+        splashDamage: 295,
+        vehicleDamageMult: 2.25,
         isPlayerOwned: isPlayer,
       });
       this.audio.playGunshot('rpg', this.getWeaponAudioDist(v, isPlayer));
@@ -2413,7 +2753,7 @@ export class VehicleSystem {
         direction: this.tmpFireDir,
         speed: isJet ? 155 : 118,
         gravityScale: isJet ? 0.14 : 0.22,
-        damage: isJet ? 165 : 130,
+        damage: isJet ? 210 : 165,
         headshotMult: 1.0,
         team,
         ownerId: attackerId,
@@ -2425,9 +2765,9 @@ export class VehicleSystem {
           ? 'S-8 ROCKETS'
           : 'HYDRA ROCKETS',
         kind: isJet ? 'missile' : 'rocket',
-        splashRadius: isJet ? 11.5 : 9.0,
-        splashDamage: isJet ? 150 : 120,
-        vehicleDamageMult: isJet ? 1.85 : 1.65,
+        splashRadius: isJet ? 16.0 : 13.0,
+        splashDamage: isJet ? 235 : 185,
+        vehicleDamageMult: isJet ? 2.15 : 1.9,
         isPlayerOwned: isPlayer,
       });
       this.audio.playGunshot('rpg', this.getWeaponAudioDist(v, isPlayer));
@@ -3610,17 +3950,16 @@ export class VehicleSystem {
       m.material = origMat;
     }
     if (this.thermalActive) {
-      for (let i = 0; i < v.thermalMaterials.length; i++) {
-        const mat = v.thermalMaterials[i];
-        const mName = (mat.name ?? '').toLowerCase();
-        const g = mName.includes('glass') || mName.includes('mirror') ? 0.55 : i % 2 === 0 ? 1.55 : 1.85;
-        mat.emissiveColor.set(g, g * 1.03, g);
-      }
+      this.refreshThermalEmissives();
     }
     if (v.rotorDisc) v.rotorDisc.setEnabled(true);
     if (v.tailRotorDisc) v.tailRotorDisc.setEnabled(true);
     if (v.afterburnerMesh) v.afterburnerMesh.setEnabled(false);
+    if (v.landingGearNode) v.landingGearNode.setEnabled(true);
     if (v.wakeMesh) v.wakeMesh.setEnabled(false);
+    if (v.turretNode) v.turretNode.rotation.y = 0;
+    if (v.barrelNode) v.barrelNode.rotation.x = 0;
+    if (v.periscopeNode && v.type === 'submarine') v.periscopeNode.position.y = 4.72;
     v.root.rotationQuaternion = null;
     v.root.position.copyFrom(v.position);
     v.root.rotation.set(0, v.yaw, 0);
@@ -3632,7 +3971,64 @@ export class VehicleSystem {
     this.lastSoldiers = soldiers;
     if (camPos) this.lastCamPos.copyFrom(camPos);
 
-    for (const v of this.vehicles) {
+    // 1. Guaranteed 5-Second NON-DELETING Base Pad Respawner (Rendezook-Ready!):
+    // Whenever any base pad is vacated for 5.0s, spawn a fresh replacement on that pad WITHOUT deleting or
+    // teleporting the old vehicle — even if nobody is inside it!
+    let totalAliveCount = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      if (this.vehicles[i].alive) totalAliveCount++;
+    }
+    const MAX_TOTAL_LIVE_VEHICLES = 40;
+
+    for (let pi = 0; pi < this.spawnPads.length; pi++) {
+      const pad = this.spawnPads[pi];
+      let padOccupied = false;
+      let liveForPad = 0;
+      let deadPoolVeh: VehicleInstance | null = null;
+      const clearRadSq = pad.clearRadius * pad.clearRadius;
+
+      for (let vi = 0; vi < this.vehicles.length; vi++) {
+        const veh = this.vehicles[vi];
+        if (veh.alive) {
+          const dx = veh.position.x - pad.spawnPos.x;
+          const dz = veh.position.z - pad.spawnPos.z;
+          const dy = Math.abs(veh.position.y - pad.spawnPos.y);
+          if (dx * dx + dz * dz < clearRadSq && dy < 12.0) {
+            padOccupied = true;
+          }
+          if (veh.padId === pad.padId) liveForPad++;
+        } else if (veh.padId === pad.padId && !deadPoolVeh && veh.wreckTimer <= 0.25) {
+          deadPoolVeh = veh;
+        }
+      }
+
+      if (padOccupied) {
+        pad.respawnTimer = 0;
+        continue;
+      }
+
+      pad.respawnTimer += dt;
+      if (pad.respawnTimer >= 5.0) {
+        if (deadPoolVeh) {
+          this.respawnVehicleNow(deadPoolVeh);
+          totalAliveCount++;
+          pad.respawnTimer = 0;
+        } else {
+          const isAir = pad.template.type === 'jet' || pad.template.type === 'helicopter';
+          const maxForPad = isAir ? 4 : 3;
+          if (liveForPad < maxForPad && totalAliveCount < MAX_TOTAL_LIVE_VEHICLES) {
+            this.cloneVehicleFromTemplate(pad);
+            totalAliveCount++;
+            pad.respawnTimer = 0;
+          } else {
+            pad.respawnTimer = 5.0;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
       if (!v.alive) {
         if (v.wreckTimer > 0) {
           v.wreckTimer -= dt;
@@ -3643,10 +4039,6 @@ export class VehicleSystem {
               v.wreckSmoke = null;
             }
           }
-        }
-        v.respawnTimer -= dt;
-        if (v.respawnTimer <= 0) {
-          this.respawnVehicleNow(v);
         }
         continue;
       }
@@ -3664,17 +4056,8 @@ export class VehicleSystem {
             v.lastPilotTeam = null;
           }
         }
-        // Guaranteed 5-second respawn for ANY unmanned vehicle moved away from its spawn pad, left airborne, or submerged!
-        const distSqFromSpawn = Vector3.DistanceSquared(v.position, v.spawnPos);
-        if (distSqFromSpawn > 10 * 10 || v.hasLiftedOff || v.subDepth > 0.5) {
-          v.abandonedTimer += dt;
-          if (v.abandonedTimer >= 5.0) {
-            this.respawnVehicleNow(v);
-            continue;
-          }
-        } else {
-          v.abandonedTimer = 0;
-        }
+        // Unmanned vehicles are NEVER deleted or recalled — stay in the world for mid-air Rendezooks & field re-entry!
+        v.abandonedTimer += dt;
       }
 
       if (v.primaryCooldown > 0) v.primaryCooldown = Math.max(0, v.primaryCooldown - dt);

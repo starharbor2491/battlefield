@@ -54,16 +54,27 @@ interface PersistentRubble {
   active: boolean;
 }
 
-const DEBRIS_POOL_SIZE = 128;
+interface BurstQueueEntry {
+  x: number;
+  y: number;
+  z: number;
+  remaining: number;
+  boxX: number;
+  boxY: number;
+  boxZ: number;
+}
+
+const DEBRIS_POOL_SIZE = 160;
 const RUBBLE_POOL_SIZE = 48;
 
 /**
  * Hyperrealistic Zero-GC Frostbite-Calibrated Battlefield VFX & Destruction Physics Pipeline:
  * - Procedural turbulent fBM cloud-billow particle texture + soft 2D Gaussian-feathered spark texture!
- * - Pre-allocated pooled ParticleSystems (impacts, explosions, smoke screen, flares, Levolution fire/smoke/sparks) ->
+ * - Pre-allocated pooled ParticleSystems (impacts, explosions, mega-blasts, smoke screen, flares, Levolution fire/smoke/sparks) ->
  *   ZERO mid-combat GPU VBO churn and capped draw calls well below 165!
+ * - Per-particle 3D burst-origin queue so simultaneous multi-vehicle chain detonations each erupt at their exact 3D hull position!
  * - Pre-allocated pooled PointLights (intensity=0 at rest) -> ZERO mid-combat PBR shader recompilations!
- * - Single Thin-Instanced Master Mesh for ALL 128 colored non-uniform rigid-body debris slabs/planks/bricks (1 draw call!)
+ * - Single Thin-Instanced Master Mesh for ALL 160 colored non-uniform rigid-body debris slabs/planks/bricks (1 draw call!)
  * - Single Thin-Instanced Master Mesh for up to 48 persistent grounded rubble mounds (0–1 draw call!)
  */
 export class VFXSystem {
@@ -71,8 +82,9 @@ export class VFXSystem {
   private sparkTex: DynamicTexture;
   private lightPool: PooledLightFlash[] = [];
   private lightCursor = 0;
+  private burstQueues = new Map<ParticleSystem, BurstQueueEntry[]>();
 
-  // Single Thin-Instanced colored rigid-body debris pool (128 slabs/bricks/planks/shrapnel = 1 draw call!)
+  // Single Thin-Instanced colored rigid-body debris pool (160 slabs/bricks/planks/shrapnel = 1 draw call!)
   private debrisMaster: Mesh;
   private debrisMatrices = new Float32Array(DEBRIS_POOL_SIZE * 16);
   private debrisColors = new Float32Array(DEBRIS_POOL_SIZE * 4);
@@ -104,6 +116,10 @@ export class VFXSystem {
   private expFirePS: ParticleSystem;
   private expSmokePS: ParticleSystem;
   private expDustPS: ParticleSystem;
+  private megaShockDustPS: ParticleSystem;
+  private megaSmokePS: ParticleSystem;
+  private megaFirePS: ParticleSystem;
+  private megaCorePS: ParticleSystem;
   private levoFirePS: ParticleSystem;
   private levoFlameCorePS: ParticleSystem;
   private levoSmokePS: ParticleSystem;
@@ -224,6 +240,10 @@ export class VFXSystem {
     this.expDustPS = this.createPooledExplosionDustPS();
     this.expSmokePS = this.createPooledExplosionSmokePS();
     this.expFirePS = this.createPooledExplosionFirePS();
+    this.megaShockDustPS = this.createPooledMegaShockDustPS();
+    this.megaSmokePS = this.createPooledMegaSmokePS();
+    this.megaFirePS = this.createPooledMegaFirePS();
+    this.megaCorePS = this.createPooledMegaCorePS();
     this.levoSmokePS = this.createPooledLevoSmokePS();
     this.levoFirePS = this.createPooledLevoFirePS();
     this.levoFlameCorePS = this.createPooledLevoFlameCorePS();
@@ -419,88 +439,207 @@ export class VFXSystem {
   }
 
   private createPooledExplosionFirePS(): ParticleSystem {
-    const fire = new ParticleSystem('exp_fire_pool', 120, this.scene);
+    const fire = new ParticleSystem('exp_fire_pool', 96, this.scene);
     fire.particleTexture = this.cloudTex;
     fire.emitter = new Vector3(0, -100, 0);
-    fire.minEmitBox = new Vector3(-0.55, 0.05, -0.55);
-    fire.maxEmitBox = new Vector3(0.55, 0.72, 0.55);
+    fire.minEmitBox = new Vector3(-0.95, 0.08, -0.95);
+    fire.maxEmitBox = new Vector3(0.95, 1.35, 0.95);
     // Additive HDR Frostbite blackbody detonation: cohesive blazing golden-amber core -> molten crimson over dark smoke!
-    fire.addColorGradient(0.0, new Color4(1.0, 0.60, 0.12, 0.92));
-    fire.addColorGradient(0.24, new Color4(0.98, 0.24, 0.02, 0.76));
-    fire.addColorGradient(0.58, new Color4(0.46, 0.05, 0.004, 0.34));
+    fire.addColorGradient(0.0, new Color4(1.0, 0.72, 0.22, 0.96));
+    fire.addColorGradient(0.24, new Color4(1.0, 0.30, 0.03, 0.82));
+    fire.addColorGradient(0.58, new Color4(0.52, 0.06, 0.005, 0.38));
     fire.addColorGradient(1.0, new Color4(0.0, 0.0, 0.0, 0.0));
-    fire.addSizeGradient(0.0, 0.85, 1.60);
-    fire.addSizeGradient(0.45, 1.60, 2.55);
-    fire.addSizeGradient(1.0, 2.00, 2.85);
-    fire.minScaleX = 0.72;
-    fire.maxScaleX = 1.05;
-    fire.minScaleY = 0.98;
-    fire.maxScaleY = 1.48;
-    fire.minLifeTime = 0.22;
-    fire.maxLifeTime = 0.44;
+    fire.addSizeGradient(0.0, 1.35, 2.55);
+    fire.addSizeGradient(0.45, 2.75, 4.35);
+    fire.addSizeGradient(1.0, 3.45, 5.10);
+    fire.minScaleX = 0.76;
+    fire.maxScaleX = 1.12;
+    fire.minScaleY = 1.02;
+    fire.maxScaleY = 1.56;
+    fire.minLifeTime = 0.28;
+    fire.maxLifeTime = 0.56;
     fire.emitRate = 0;
-    fire.minEmitPower = 2.0;
-    fire.maxEmitPower = 5.2;
+    fire.minEmitPower = 3.6;
+    fire.maxEmitPower = 9.2;
     fire.minAngularSpeed = -2.4;
     fire.maxAngularSpeed = 2.4;
-    fire.direction1 = new Vector3(-0.75, 0.75, -0.75);
-    fire.direction2 = new Vector3(0.95, 2.1, 0.75);
-    fire.gravity = new Vector3(1.2, 2.4, 0.35);
+    fire.direction1 = new Vector3(-0.9, 0.75, -0.9);
+    fire.direction2 = new Vector3(1.1, 2.3, 0.9);
+    fire.gravity = new Vector3(1.4, 3.0, 0.4);
     fire.blendMode = ParticleSystem.BLENDMODE_ADD;
     fire.start();
     return fire;
   }
 
   private createPooledExplosionSmokePS(): ParticleSystem {
-    const smoke = new ParticleSystem('exp_smoke_pool', 160, this.scene);
+    const smoke = new ParticleSystem('exp_smoke_pool', 110, this.scene);
     smoke.particleTexture = this.cloudTex;
     smoke.emitter = new Vector3(0, -100, 0);
-    smoke.minEmitBox = new Vector3(-1.7, 0.4, -1.7);
-    smoke.maxEmitBox = new Vector3(1.7, 2.2, 1.7);
+    smoke.minEmitBox = new Vector3(-2.4, 0.5, -2.4);
+    smoke.maxEmitBox = new Vector3(2.4, 3.2, 2.4);
     // Dense dark-charcoal billowing blast smoke visible immediately BEHIND & ABOVE the sharp fire core with strong downwind shear!
-    smoke.addColorGradient(0.0, new Color4(0.11, 0.105, 0.10, 0.56));
-    smoke.addColorGradient(0.14, new Color4(0.13, 0.128, 0.126, 0.72));
-    smoke.addColorGradient(0.55, new Color4(0.24, 0.245, 0.255, 0.48));
+    smoke.addColorGradient(0.0, new Color4(0.11, 0.105, 0.10, 0.62));
+    smoke.addColorGradient(0.14, new Color4(0.13, 0.128, 0.126, 0.78));
+    smoke.addColorGradient(0.55, new Color4(0.24, 0.245, 0.255, 0.52));
     smoke.addColorGradient(1.0, new Color4(0.38, 0.40, 0.42, 0.0));
-    smoke.addSizeGradient(0.0, 2.2, 3.8);
-    smoke.addSizeGradient(1.0, 7.6, 11.6);
-    smoke.minLifeTime = 2.0;
-    smoke.maxLifeTime = 3.8;
+    smoke.addSizeGradient(0.0, 3.1, 5.2);
+    smoke.addSizeGradient(1.0, 10.5, 16.0);
+    smoke.minLifeTime = 2.4;
+    smoke.maxLifeTime = 4.4;
     smoke.emitRate = 0;
-    smoke.minEmitPower = 3.4;
-    smoke.maxEmitPower = 8.6;
+    smoke.minEmitPower = 4.8;
+    smoke.maxEmitPower = 12.2;
     smoke.minAngularSpeed = -1.1;
     smoke.maxAngularSpeed = 1.1;
-    smoke.direction1 = new Vector3(-0.6, 1.2, -0.7);
-    smoke.direction2 = new Vector3(1.8, 2.9, 1.1);
-    smoke.gravity = new Vector3(2.8, 1.7, 0.8);
+    smoke.direction1 = new Vector3(-0.7, 1.2, -0.8);
+    smoke.direction2 = new Vector3(1.9, 3.2, 1.2);
+    smoke.gravity = new Vector3(2.9, 2.1, 0.8);
     smoke.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     smoke.start();
     return smoke;
   }
 
   private createPooledExplosionDustPS(): ParticleSystem {
-    const dust = new ParticleSystem('exp_dust_pool', 80, this.scene);
+    const dust = new ParticleSystem('exp_dust_pool', 64, this.scene);
     dust.particleTexture = this.cloudTex;
     dust.emitter = new Vector3(0, -100, 0);
-    dust.color1 = new Color4(0.32, 0.28, 0.22, 0.48);
-    dust.color2 = new Color4(0.24, 0.22, 0.18, 0.36);
+    dust.color1 = new Color4(0.34, 0.30, 0.24, 0.54);
+    dust.color2 = new Color4(0.25, 0.23, 0.19, 0.40);
     dust.colorDead = new Color4(0.22, 0.21, 0.19, 0.0);
-    dust.minSize = 1.8;
-    dust.maxSize = 4.2;
-    dust.minLifeTime = 0.45;
-    dust.maxLifeTime = 0.95;
+    dust.minSize = 2.6;
+    dust.maxSize = 5.8;
+    dust.minLifeTime = 0.55;
+    dust.maxLifeTime = 1.15;
     dust.emitRate = 0;
-    dust.minEmitPower = 8;
-    dust.maxEmitPower = 14;
+    dust.minEmitPower = 11;
+    dust.maxEmitPower = 20;
     dust.minAngularSpeed = -1.2;
     dust.maxAngularSpeed = 1.2;
     dust.direction1 = new Vector3(-1, 0.05, -1);
-    dust.direction2 = new Vector3(1, 0.25, 1);
-    dust.gravity = new Vector3(0, -2.5, 0);
+    dust.direction2 = new Vector3(1, 0.28, 1);
+    dust.gravity = new Vector3(0, -2.4, 0);
     dust.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     dust.start();
     return dust;
+  }
+
+  /** Colossal ground-hugging supersonic dust & pressure shockwave ring for vehicle deaths & heavy ordnance! */
+  private createPooledMegaShockDustPS(): ParticleSystem {
+    const shock = new ParticleSystem('mega_shock_dust_pool', 72, this.scene);
+    shock.particleTexture = this.cloudTex;
+    shock.emitter = new Vector3(0, -100, 0);
+    shock.minEmitBox = new Vector3(-2.6, 0.15, -2.6);
+    shock.maxEmitBox = new Vector3(2.6, 1.5, 2.6);
+    shock.addColorGradient(0.0, new Color4(0.56, 0.46, 0.35, 0.65));
+    shock.addColorGradient(0.35, new Color4(0.34, 0.30, 0.25, 0.48));
+    shock.addColorGradient(1.0, new Color4(0.24, 0.22, 0.20, 0.0));
+    shock.addSizeGradient(0.0, 5.2, 8.2);
+    shock.addSizeGradient(1.0, 13.5, 19.0);
+    shock.minLifeTime = 0.80;
+    shock.maxLifeTime = 1.55;
+    shock.emitRate = 0;
+    shock.minEmitPower = 24;
+    shock.maxEmitPower = 46;
+    shock.minAngularSpeed = -1.4;
+    shock.maxAngularSpeed = 1.4;
+    shock.direction1 = new Vector3(-1.0, 0.04, -1.0);
+    shock.direction2 = new Vector3(1.0, 0.28, 1.0);
+    shock.gravity = new Vector3(0, -4.5, 0);
+    shock.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    shock.start();
+    return shock;
+  }
+
+  /** Towering dark-charcoal mushroom smoke column visible across the entire archipelago when armor/aircraft/warships detonate! */
+  private createPooledMegaSmokePS(): ParticleSystem {
+    const smoke = new ParticleSystem('mega_smoke_pool', 112, this.scene);
+    smoke.particleTexture = this.cloudTex;
+    smoke.emitter = new Vector3(0, -100, 0);
+    smoke.minEmitBox = new Vector3(-3.8, 0.8, -3.8);
+    smoke.maxEmitBox = new Vector3(3.8, 5.5, 3.8);
+    smoke.addColorGradient(0.0, new Color4(0.18, 0.10, 0.06, 0.78));
+    smoke.addColorGradient(0.12, new Color4(0.08, 0.076, 0.074, 0.90));
+    smoke.addColorGradient(0.52, new Color4(0.16, 0.165, 0.175, 0.68));
+    smoke.addColorGradient(1.0, new Color4(0.34, 0.36, 0.39, 0.0));
+    smoke.addSizeGradient(0.0, 7.2, 11.2);
+    smoke.addSizeGradient(0.45, 15.5, 22.5);
+    smoke.addSizeGradient(1.0, 22.0, 32.0);
+    smoke.minLifeTime = 3.8;
+    smoke.maxLifeTime = 6.6;
+    smoke.emitRate = 0;
+    smoke.minEmitPower = 11.5;
+    smoke.maxEmitPower = 27.0;
+    smoke.minAngularSpeed = -0.85;
+    smoke.maxAngularSpeed = 0.85;
+    smoke.direction1 = new Vector3(-0.75, 1.55, -0.75);
+    smoke.direction2 = new Vector3(1.35, 3.8, 0.95);
+    smoke.gravity = new Vector3(3.0, 4.4, 0.85);
+    smoke.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    smoke.start();
+    return smoke;
+  }
+
+  /** Massive billowing HDR orange-gold-crimson fireball erupting on vehicle ammo-rack & fuel-tank cook-offs! */
+  private createPooledMegaFirePS(): ParticleSystem {
+    const fire = new ParticleSystem('mega_fire_pool', 96, this.scene);
+    fire.particleTexture = this.cloudTex;
+    fire.emitter = new Vector3(0, -100, 0);
+    fire.minEmitBox = new Vector3(-3.2, 0.2, -3.2);
+    fire.maxEmitBox = new Vector3(3.2, 4.8, 3.2);
+    // Calibrated blackbody HDR gradient: rich molten orange-gold billows -> deep crimson embers without white-out wash!
+    fire.addColorGradient(0.0, new Color4(1.0, 0.68, 0.16, 0.82));
+    fire.addColorGradient(0.26, new Color4(1.0, 0.28, 0.02, 0.74));
+    fire.addColorGradient(0.58, new Color4(0.58, 0.07, 0.006, 0.42));
+    fire.addColorGradient(1.0, new Color4(0.0, 0.0, 0.0, 0.0));
+    fire.addSizeGradient(0.0, 5.2, 8.4);
+    fire.addSizeGradient(0.40, 9.6, 15.0);
+    fire.addSizeGradient(1.0, 13.0, 19.0);
+    fire.minScaleX = 0.80;
+    fire.maxScaleX = 1.15;
+    fire.minScaleY = 1.08;
+    fire.maxScaleY = 1.65;
+    fire.minLifeTime = 0.60;
+    fire.maxLifeTime = 1.28;
+    fire.emitRate = 0;
+    fire.minEmitPower = 9.5;
+    fire.maxEmitPower = 24.0;
+    fire.minAngularSpeed = -1.8;
+    fire.maxAngularSpeed = 1.8;
+    fire.direction1 = new Vector3(-0.95, 0.85, -0.95);
+    fire.direction2 = new Vector3(1.1, 2.85, 0.95);
+    fire.gravity = new Vector3(1.6, 5.6, 0.45);
+    fire.blendMode = ParticleSystem.BLENDMODE_ADD;
+    fire.start();
+    return fire;
+  }
+
+  /** Blinding white-gold initial detonation core flash for catastrophic vehicle & airstrike blasts! */
+  private createPooledMegaCorePS(): ParticleSystem {
+    const core = new ParticleSystem('mega_core_pool', 36, this.scene);
+    core.particleTexture = this.cloudTex;
+    core.emitter = new Vector3(0, -100, 0);
+    core.minEmitBox = new Vector3(-1.4, 0.2, -1.4);
+    core.maxEmitBox = new Vector3(1.4, 2.2, 1.4);
+    core.addColorGradient(0.0, new Color4(1.0, 0.92, 0.62, 0.78));
+    core.addColorGradient(0.35, new Color4(1.0, 0.46, 0.08, 0.62));
+    core.addColorGradient(0.75, new Color4(0.55, 0.09, 0.008, 0.22));
+    core.addColorGradient(1.0, new Color4(0.0, 0.0, 0.0, 0.0));
+    core.addSizeGradient(0.0, 4.2, 6.8);
+    core.addSizeGradient(0.45, 7.0, 10.4);
+    core.addSizeGradient(1.0, 8.8, 12.2);
+    core.minLifeTime = 0.20;
+    core.maxLifeTime = 0.42;
+    core.emitRate = 0;
+    core.minEmitPower = 3.5;
+    core.maxEmitPower = 10.0;
+    core.minAngularSpeed = -1.8;
+    core.maxAngularSpeed = 1.8;
+    core.direction1 = new Vector3(-0.8, 0.4, -0.8);
+    core.direction2 = new Vector3(0.8, 1.8, 0.8);
+    core.gravity = new Vector3(0.6, 3.2, 0.2);
+    core.blendMode = ParticleSystem.BLENDMODE_ADD;
+    core.start();
+    return core;
   }
 
   private createPooledLevoFirePS(): ParticleSystem {
@@ -593,25 +732,25 @@ export class VFXSystem {
   }
 
   private createPooledLevoSparksPS(): ParticleSystem {
-    const sparks = new ParticleSystem('levo_sparks_pool', 180, this.scene);
+    const sparks = new ParticleSystem('levo_sparks_pool', 280, this.scene);
     sparks.particleTexture = this.sparkTex;
     sparks.emitter = new Vector3(0, -100, 0);
     sparks.color1 = new Color4(1.0, 0.86, 0.42, 0.92);
     sparks.color2 = new Color4(1.0, 0.44, 0.08, 0.82);
     sparks.colorDead = new Color4(0.55, 0.10, 0.02, 0.0);
     // Compact feathered metallic ember streaks (0.06–0.24m, ZERO oversized razor blades!)
-    sparks.minSize = 0.055;
-    sparks.maxSize = 0.125;
+    sparks.minSize = 0.065;
+    sparks.maxSize = 0.155;
     sparks.minScaleX = 0.14;
-    sparks.maxScaleX = 0.24;
-    sparks.minScaleY = 0.95;
-    sparks.maxScaleY = 1.85;
+    sparks.maxScaleX = 0.25;
+    sparks.minScaleY = 1.05;
+    sparks.maxScaleY = 2.05;
     sparks.billboardMode = ParticleSystem.BILLBOARDMODE_STRETCHED;
-    sparks.minLifeTime = 0.24;
-    sparks.maxLifeTime = 0.62;
+    sparks.minLifeTime = 0.28;
+    sparks.maxLifeTime = 0.72;
     sparks.emitRate = 0;
-    sparks.minEmitPower = 8.0;
-    sparks.maxEmitPower = 17.5;
+    sparks.minEmitPower = 9.5;
+    sparks.maxEmitPower = 24.0;
     sparks.direction1 = new Vector3(-1, -0.05, -1);
     sparks.direction2 = new Vector3(1, 1.5, 1);
     sparks.gravity = new Vector3(0, -21, 0);
@@ -672,6 +811,56 @@ export class VFXSystem {
     ps.manualEmitCount = Math.min(cap, Math.max(0, ps.manualEmitCount) + count);
   }
 
+  /**
+   * Queues an exact 3D world burst origin per particle so simultaneous multi-vehicle chain detonations
+   * on the exact same frame EACH erupt at their own exact 3D hull position (NEVER overwriting earlier bursts!).
+   */
+  private emitBurstAt(
+    ps: ParticleSystem,
+    x: number,
+    y: number,
+    z: number,
+    count: number,
+    boxX: number,
+    boxY: number,
+    boxZ: number
+  ): void {
+    const cap = ps.getCapacity();
+    const cur = Math.max(0, ps.manualEmitCount);
+    const add = Math.min(cap - cur, Math.max(0, count));
+    if (add <= 0) return;
+
+    let q = this.burstQueues.get(ps);
+    if (!q) {
+      q = [];
+      this.burstQueues.set(ps, q);
+      ps.startPositionFunction = (_wm, posOut) => {
+        while (q!.length > 0 && q![0].remaining <= 0) q!.shift();
+        if (q!.length > 0) {
+          const b = q![0];
+          b.remaining--;
+          posOut.set(
+            b.x + (Math.random() * 2 - 1) * b.boxX,
+            b.y + Math.random() * b.boxY,
+            b.z + (Math.random() * 2 - 1) * b.boxZ
+          );
+          if (b.remaining <= 0) q!.shift();
+        } else {
+          const em = ps.emitter as Vector3;
+          posOut.set(
+            em.x + (Math.random() * 2 - 1) * boxX,
+            em.y + Math.random() * boxY,
+            em.z + (Math.random() * 2 - 1) * boxZ
+          );
+        }
+      };
+    }
+
+    q.push({ x, y, z, remaining: add, boxX, boxY, boxZ });
+    (ps.emitter as Vector3).set(x, y, z);
+    ps.manualEmitCount = cur + add;
+  }
+
   /** Clears all currently flying debris shards (used on respawn/camera cuts so shards never photobomb 1P optics!) */
   public clearActiveDebris(): void {
     for (let i = 0; i < this.debrisPool.length; i++) {
@@ -714,35 +903,44 @@ export class VFXSystem {
   }
 
   /**
-   * Zero-GC Frostbite Multi-Stage Armored Explosion:
-   * Emits into persistent pooled fire, smoke, dust, spark & PointLight systems + flying dirt & shrapnel slabs!
+   * Zero-GC Frostbite Multi-Stage Armored & Mega-Catastrophe Explosion:
+   * Emits into persistent pooled fire, smoke, dust, spark & PointLight systems + flying dirt & shrapnel slabs.
+   * For heavy ordnance & ALL vehicle death detonations (scale >= 2.0), unleashes towering multi-stage
+   * Mega-Blast fireball, blazing core flash, 35m mushroom cloud & supersonic shockwave dust ring at exact 3D origin!
    */
   public spawnExplosion(pos: Vector3, scale = 1.0): void {
-    (this.expSmokePS.emitter as Vector3).set(pos.x, pos.y + 0.85 * scale, pos.z);
-    this.emitCapped(this.expSmokePS, Math.round(28 * scale));
+    const s = Math.max(0.65, scale);
+    const isMega = s >= 2.0;
 
-    (this.expFirePS.emitter as Vector3).copyFrom(pos);
-    this.emitCapped(this.expFirePS, Math.round(18 * scale));
+    if (isMega) {
+      const megaMul = Math.min(1.45, 0.72 + (s - 2.0) * 0.24);
+      this.emitBurstAt(this.megaShockDustPS, pos.x, pos.y + 0.55, pos.z, Math.round(18 * megaMul), 2.8, 1.4, 2.8);
+      this.emitBurstAt(this.megaSmokePS, pos.x, pos.y + 1.8, pos.z, Math.round(26 * megaMul), 3.8, 5.2, 3.8);
+      this.emitBurstAt(this.megaFirePS, pos.x, pos.y + 0.8, pos.z, Math.round(24 * megaMul), 3.2, 4.8, 3.2);
+      this.emitBurstAt(this.megaCorePS, pos.x, pos.y + 0.8, pos.z, Math.round(9 * megaMul), 1.4, 2.2, 1.4);
+    } else {
+      this.emitBurstAt(this.expSmokePS, pos.x, pos.y + 0.9 * s, pos.z, Math.round(22 * s), 2.2, 2.8, 2.2);
+      this.emitBurstAt(this.expFirePS, pos.x, pos.y + 0.2, pos.z, Math.round(16 * s), 1.0, 1.4, 1.0);
+      this.emitBurstAt(this.expDustPS, pos.x, pos.y + 0.35, pos.z, Math.round(12 * s), 1.2, 0.6, 1.2);
+    }
 
-    (this.expDustPS.emitter as Vector3).set(pos.x, pos.y + 0.35, pos.z);
-    this.emitCapped(this.expDustPS, Math.round(12 * scale));
-
-    (this.levoSparksPS.emitter as Vector3).set(pos.x, pos.y + 0.5, pos.z);
-    this.emitCapped(this.levoSparksPS, Math.round(14 * scale));
+    this.emitBurstAt(this.levoSparksPS, pos.x, pos.y + 0.65, pos.z, Math.min(48, Math.round(14 * s)), 1.5, 1.8, 1.5);
 
     // Activate pooled PointLight (ZERO shader recompile!)
     const slot = this.lightPool[this.lightCursor % this.lightPool.length];
     this.lightCursor++;
-    slot.light.position.set(pos.x, pos.y + 1.8, pos.z);
-    slot.light.range = 32 * scale;
-    slot.initialIntensity = 5.5 * scale;
+    slot.light.position.set(pos.x, pos.y + (isMega ? 4.2 : 1.8), pos.z);
+    slot.light.range = Math.min(180, (isMega ? 44 : 34) * s);
+    slot.initialIntensity = Math.min(24, (isMega ? 6.5 : 5.8) * s);
     slot.light.intensity = slot.initialIntensity;
     slot.age = 0;
-    slot.maxAge = 0.32;
+    slot.maxAge = isMega ? 0.64 : 0.36;
     slot.active = true;
 
-    this.spawnDirectionalDebrisBurst(pos, null, Math.min(18, Math.round(10 * scale)), 'dirt', 12 * scale, 1.0);
-    this.spawnDirectionalDebrisBurst(pos, null, Math.min(10, Math.round(5 * scale)), 'metal', 14 * scale, 0.9);
+    const dirtCount = Math.min(24, Math.round((isMega ? 6 : 8) * s));
+    const metalCount = Math.min(22, Math.round((isMega ? 5 : 4) * s));
+    this.spawnDirectionalDebrisBurst(pos, null, dirtCount, 'dirt', Math.min(34, 13 * s), isMega ? 1.45 : 1.05);
+    this.spawnDirectionalDebrisBurst(pos, null, metalCount, 'metal', Math.min(38, 15 * s), isMega ? 1.35 : 0.95);
   }
 
   /** Continuous high-intensity pyroclastic flame, charcoal smoke & shearing spark pulse during Levolution collapse! */

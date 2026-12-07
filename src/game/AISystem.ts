@@ -775,6 +775,19 @@ export class AISystem {
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
           if (!v.alive || v.homeTeam !== bot.stats.team || v.driverId) continue;
+          // Never hijack an unmanned vehicle the player just bailed out of (preserves Rendezooks!)
+          if (v.lastPilotId === 'player' && v.pilotLingerTimer > 0) continue;
+          // Cap AI to at most 1 crewed hull per spawn pad so non-deleting 5s pad respawns stay open for the player!
+          let padAlreadyAiCrewed = false;
+          for (let oi = 0; oi < vehs.length; oi++) {
+            const ov = vehs[oi];
+            if (ov.alive && ov.padId === v.padId && ov.driverId && ov.driverId !== 'player') {
+              padAlreadyAiCrewed = true;
+              break;
+            }
+          }
+          if (padAlreadyAiCrewed) continue;
+
           if (v.type === 'helicopter') {
             const canPilotHeli =
               (v.homeTeam === 'RU' && bot.id === 'ru_bot_1') ||
@@ -807,7 +820,7 @@ export class AISystem {
               break;
             }
           } else if (v.type === 'tank' || v.type === 'jeep') {
-            if (v.id === 'us_tank_1' && elapsedSec < 45) continue;
+            if (v.padId === 'us_tank_1' && elapsedSec < 45) continue;
             if (Vector3.Distance(bot.position, v.position) < 28) {
               v.driverId = bot.id;
               v.team = bot.stats.team;
