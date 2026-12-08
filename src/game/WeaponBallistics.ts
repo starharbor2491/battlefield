@@ -13,13 +13,74 @@ import {
 } from '@babylonjs/core';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
-import { Team } from './Config';
+import { Team, VehicleType } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 
 export type ProjectileKind = 'bullet' | 'rocket' | 'missile' | 'tank_shell' | 'grenade' | 'bomb' | 'torpedo';
 export type GuidanceMode = 'none' | 'homing_air' | 'top_attack';
+
+export type SoldierHitZone = 'head' | 'chest' | 'abdomen' | 'arm_l' | 'arm_r' | 'leg_l' | 'leg_r';
+
+export type VehicleHitZone =
+  | 'hull_front'
+  | 'hull_side'
+  | 'hull_rear'
+  | 'turret'
+  | 'ammo_rack'
+  | 'engine'
+  | 'cockpit'
+  | 'wing'
+  | 'rotor'
+  | 'tail'
+  | 'bridge'
+  | 'sail'
+  | 'wheel'
+  | 'barrel';
+
+export interface CompoundHitboxPart {
+  name: string;
+  zone: VehicleHitZone;
+  /** Local box center relative to vehicle root (or turretPivot when attach === 'turret') */
+  cx: number;
+  cy: number;
+  cz: number;
+  /** Half-extents along local X (width), Y (height), Z (length) */
+  hx: number;
+  hy: number;
+  hz: number;
+  /** Coordinate frame this sub-box is attached to */
+  attach: 'hull' | 'turret';
+  /** Armor damage multiplier (e.g. 0.72 heavy front glacis, 1.65 rear engine, 1.75 ammo rack) */
+  dmgMult: number;
+  /** Heavy sloped armor plate capable of deflecting grazing small-arms bullets */
+  heavyArmor?: boolean;
+  /** High-value vulnerable component triggering critical hitmarker + tactical HUD callout */
+  critical?: boolean;
+  /** Tactical HUD callout label (e.g. 'REAR ENGINE', 'AMMO RACK', 'TAIL ROTOR') */
+  label: string;
+}
+
+interface SoldierHitResult {
+  hit: boolean;
+  t: number;
+  zone: SoldierHitZone;
+  headshot: boolean;
+  dmgMult: number;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+}
+
+interface VehicleHitResult {
+  hit: boolean;
+  t: number;
+  part: CompoundHitboxPart | null;
+  normalX: number;
+  normalY: number;
+  normalZ: number;
+}
 
 export interface ProjectileSpawn {
   origin: Vector3;
@@ -40,25 +101,43 @@ export interface ProjectileSpawn {
   lockTargetVehicleId?: string;
   cruiseSpeed?: number;
   tracerLengthScale?: number;
+  ricocheted?: boolean;
+  maxAgeOverride?: number;
 }
 
 export interface HitTargetSoldier {
   id: string;
   team: Team;
   position: Vector3; // feet position
+  yaw?: number;
+  isCrouching?: boolean;
+  stridePhase?: number;
   radius: number;
   height: number;
   alive: boolean;
   isPlayer: boolean;
-  onHit: (damage: number, headshot: boolean, attackerId: string, weaponName: string, hitDir: Vector3) => void;
+  onHit: (
+    damage: number,
+    headshot: boolean,
+    attackerId: string,
+    weaponName: string,
+    hitDir: Vector3,
+    hitZone?: SoldierHitZone
+  ) => void;
 }
 
 export interface HitTargetVehicle {
   id: string;
+  type?: VehicleType;
   team: Team | null;
   position: Vector3;
   forward: Vector3;
   yaw: number;
+  pitch?: number;
+  roll?: number;
+  turretYaw?: number;
+  turretPivotY?: number;
+  turretPivotZ?: number;
   radius: number;
   halfWidth?: number;
   halfLength?: number;
@@ -66,7 +145,16 @@ export interface HitTargetVehicle {
   alive: boolean;
   cmActive?: boolean;
   velocity?: Vector3;
-  onHit: (damage: number, attackerId: string, weaponName: string, hitPos: Vector3, isRearHit: boolean) => void;
+  parts?: readonly CompoundHitboxPart[];
+  applyBlastImpulse?: (ix: number, iy: number, iz: number) => void;
+  onHit: (
+    damage: number,
+    attackerId: string,
+    weaponName: string,
+    hitPos: Vector3,
+    isRearHit: boolean,
+    zoneLabel?: string
+  ) => void;
 }
 
 interface ActiveProjectile {
@@ -96,6 +184,7 @@ interface ActiveProjectile {
   spinAngle: number;
   topAttackPhase: 'soft' | 'climb' | 'dive';
   spoofed: boolean;
+  ricocheted: boolean;
 }
 
 export interface ActiveC4Pack {
@@ -113,9 +202,9 @@ const MAX_TRACER_INSTANCES = 160;
  * True Ballistic & Guided Ordnance Engine:
  * - Zero-GC Fixed Pre-Allocated Projectile Pool (ZERO new Vector3 / object allocation / splice() per bullet!)
  * - Exact Orthonormal Velocity-Aligned Orientation (`orientQuatAlongDir`) across ALL bullets, rockets, missiles, shells, bombs & torpedoes!
+ * - Multi-Part Compound Hitboxes: 7-part anatomical soldier hitboxes (head/chest/abdomen/arms/legs with real gaps) & 5–8 part sculpted 3D vehicle armor/weak-spot hitboxes (full yaw/pitch/roll + rotating turrets)!
+ * - Grazing Heavy-Armor Ricochet Physics + Solid-Cover Blast Occlusion + Shockwave Impulse Jostle!
  * - Hardware Thin-Instanced Tapered Ballistic Tracers (ALL 160 US/RU rounds in 2 GPU draw calls!)
- * - Sculpted multi-material APFSDS-T tank shells, RPG/Bazooka rockets, Stinger IR SAMs, Javelin top-attack ATGMs, Mk-82 bombs & Mk-48 torpedoes!
- * - Continuous exhaust contrails, torpedo hydro-wakes, ocean water-column splashes, aerodynamic drag & countermeasure spoofing!
  */
 export class WeaponBallistics {
   private pool: ActiveProjectile[] = [];
@@ -130,20 +219,48 @@ export class WeaponBallistics {
   private ruTracerBuf = new Float32Array(MAX_TRACER_INSTANCES * 16);
   private tmpMat = new Matrix();
   private tmpQuat = new Quaternion();
+  private tmpVehQuat = new Quaternion();
+  private tmpVehInvQuat = new Quaternion();
   private tmpScale = new Vector3(1, 1, 1);
   private tmpDir = new Vector3();
   private tmpHitDir = new Vector3();
   private tmpNegDir = new Vector3();
   private tmpImpactPt = new Vector3();
+  private tmpImpactNormal = new Vector3();
+  private tmpReflectDir = new Vector3();
+  private tmpRicoOrigin = new Vector3();
+  private tmpBlastOrigin = new Vector3();
   private tmpPlayerEye = new Vector3();
   private tmpCenter = new Vector3();
-  private tmpHead = new Vector3();
+  private tmpLocalA = new Vector3();
+  private tmpLocalB = new Vector3();
+  private tmpLocalN = new Vector3();
+  private tmpWorldN = new Vector3();
   private tmpAB = new Vector3();
   private tmpAP = new Vector3();
   private tmpClosest = new Vector3();
   private tmpDesiredDir = new Vector3();
   private tmpTrailPos = new Vector3();
   private tmpColRes = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
+  private tmpSlabOut = { t: -1, nx: 0, ny: 0, nz: 0 };
+  private tmpSoldierHit: SoldierHitResult = {
+    hit: false,
+    t: 2,
+    zone: 'chest',
+    headshot: false,
+    dmgMult: 1,
+    normalX: 0,
+    normalY: 1,
+    normalZ: 0,
+  };
+  private tmpVehHit: VehicleHitResult = {
+    hit: false,
+    t: 2,
+    part: null,
+    normalX: 0,
+    normalY: 1,
+    normalZ: 0,
+  };
 
   private rocketFlameOuterMat: StandardMaterial;
   private rocketFlameCoreMat: StandardMaterial;
@@ -208,6 +325,7 @@ export class WeaponBallistics {
         spinAngle: 0,
         topAttackPhase: 'soft',
         spoofed: false,
+        ricocheted: false,
       });
     }
 
@@ -693,7 +811,8 @@ export class WeaponBallistics {
     slot.gravity = 9.81 * spec.gravityScale;
     slot.age = 0;
     slot.maxAge =
-      spec.kind === 'grenade'
+      spec.maxAgeOverride ??
+      (spec.kind === 'grenade'
         ? 2.4
         : spec.kind === 'bullet'
         ? 2.6
@@ -701,7 +820,7 @@ export class WeaponBallistics {
         ? 11.0
         : spec.kind === 'missile'
         ? 9.5
-        : 6.5;
+        : 6.5);
     slot.damage = spec.damage;
     slot.headshotMult = spec.headshotMult;
     slot.team = spec.team;
@@ -721,6 +840,7 @@ export class WeaponBallistics {
     slot.spinAngle = 0;
     slot.topAttackPhase = spec.guidance === 'top_attack' ? 'soft' : 'dive';
     slot.spoofed = false;
+    slot.ricocheted = spec.ricocheted ?? false;
   }
 
   public throwC4(origin: Vector3, dir: Vector3, ownerId: string, team: Team, vehicles: HitTargetVehicle[]): void {
@@ -728,12 +848,13 @@ export class WeaponBallistics {
     const reachPos = origin.add(dir.scale(reach));
     let targetPos = reachPos.clone();
 
-    // 1. Check if stuck onto a nearby vehicle (classic Battlefield Jihad-Jeep / C4 tank kill!)
+    // 1. Check if stuck onto a nearby vehicle's compound hull (classic Battlefield Jihad-Jeep / C4 tank kill!)
     let attachedVehicleId: string | undefined;
     let attachedLocalOffset: Vector3 | undefined;
     for (const v of vehicles) {
       if (!v.alive) continue;
-      const tVeh = this.segmentIntersectsVehicleOBB(origin, reachPos, v);
+      this.segmentIntersectsVehicleCompound(origin, reachPos, v, this.tmpVehHit);
+      const tVeh = this.tmpVehHit.hit ? this.tmpVehHit.t : -1;
       if (tVeh >= 0 || Vector3.Distance(reachPos, v.position) < v.radius + 2.2) {
         if (tVeh >= 0) {
           targetPos = Vector3.Lerp(origin, reachPos, Math.max(0.15, tVeh - 0.04));
@@ -835,7 +956,8 @@ export class WeaponBallistics {
     onShake: (amt: number) => void,
     fxScaleOverride?: number,
     damageAllTeams = false,
-    isWaterSurface = false
+    isWaterSurface = false,
+    onPlayerSuppressed?: (intensity: number) => void
   ): void {
     const scale = fxScaleOverride ?? Math.max(1.25, radius / 6.0);
     const groundY = this.terrain.getGroundHeightOnly(center.x, center.z);
@@ -863,36 +985,62 @@ export class WeaponBallistics {
     if (distToPlayer < shakeRange) {
       const prox = 1 - distToPlayer / shakeRange;
       onShake(Math.min(2.4, Math.max(0.18, prox * prox * 1.15 * Math.min(3.0, scale))));
+      if (onPlayerSuppressed && distToPlayer < radius * 1.85) {
+        const conc = (1 - distToPlayer / (radius * 1.85)) * Math.min(0.85, 0.38 * scale);
+        if (conc > 0.08) onPlayerSuppressed(conc);
+      }
     }
 
-    // Damage destructible cover, explosive barrels & Comm Tower legs!
+    // Damage destructible cover, explosive barrels & Comm Tower legs FIRST so shattered wooden crates pass shrapnel while surviving concrete buildings shield soldiers!
     this.destruction.applySplashDamage(center, radius * 1.15, maxDamage * 1.65);
 
-    // Damage soldiers in blast radius (zero-GC!)
+    // Damage soldiers in blast radius with REAL solid-cover blast occlusion raycasts (zero-GC!)
     const envBlast = attackerId === 'environment';
+    this.tmpBlastOrigin.set(center.x, center.y + 0.35, center.z);
     for (let si = 0; si < soldiers.length; si++) {
       const s = soldiers[si];
       if (!s.alive) continue;
       if (!envBlast && s.team === attackerTeam && !s.isPlayer) continue;
-      this.tmpCenter.set(s.position.x, s.position.y + 0.9, s.position.z);
+      this.tmpCenter.set(s.position.x, s.position.y + (s.isCrouching ? 0.68 : 1.05), s.position.z);
       const d = Vector3.Distance(center, this.tmpCenter);
       if (d <= radius) {
-        const dmg = maxDamage * (1 - (d / radius) * 0.65);
+        // Real solid-wall blast shielding: intact concrete walls/buildings block lethal shrapnel, leaving 0.22x concussive overpressure!
+        let coverMult = 1.0;
+        if (d > 1.8) {
+          const tCover = this.destruction.raycastColliders(this.tmpBlastOrigin, this.tmpCenter, true, false);
+          if (tCover >= 0 && tCover < 0.96) {
+            coverMult = 0.22;
+          }
+        }
+        // Realistic inverse-pressure dropoff (deadly near core, tapering toward blast rim)
+        const normD = d / Math.max(0.5, radius);
+        const dmg = maxDamage * Math.pow(Math.max(0.08, 1 - normD * 0.78), 1.35) * coverMult;
         this.tmpHitDir.set(this.tmpCenter.x - center.x, this.tmpCenter.y - center.y, this.tmpCenter.z - center.z);
         if (this.tmpHitDir.lengthSquared() < 1e-4) this.tmpHitDir.set(0, 1, 0);
         else this.tmpHitDir.normalize();
-        s.onHit(dmg, false, attackerId, weaponName, this.tmpHitDir);
+        s.onHit(dmg, false, attackerId, weaponName, this.tmpHitDir, 'chest');
       }
     }
 
-    // Damage vehicles in blast radius (when damageAllTeams is true on vehicle-death detonations, adjacent vehicles chain-detonate!)
+    // Damage AND shock-jostle nearby vehicles in blast radius!
     for (let vi = 0; vi < vehicles.length; vi++) {
       const v = vehicles[vi];
       if (!v.alive) continue;
-      if (!damageAllTeams && !envBlast && v.team === attackerTeam) continue;
       const d = Vector3.Distance(center, v.position);
-      if (d <= radius + v.radius) {
-        const falloff = Math.max(0.35, 1 - (d / (radius + v.radius + 1)) * 0.72);
+      const reach = radius + v.radius;
+      if (d <= reach) {
+        const falloff = Math.max(0.32, 1 - (d / (reach + 1)) * 0.74);
+        // Physical shockwave overpressure jostle on ALL nearby vehicles (even friendly jeeps/choppers rock from near blasts!)
+        if (v.applyBlastImpulse && d > 0.5) {
+          const invD = 1 / d;
+          const push = Math.min(10.5, (maxDamage / 68) * falloff);
+          v.applyBlastImpulse(
+            (v.position.x - center.x) * invD * push,
+            Math.min(3.2, push * 0.22),
+            (v.position.z - center.z) * invD * push
+          );
+        }
+        if (!damageAllTeams && !envBlast && v.team === attackerTeam) continue;
         v.onHit(maxDamage * vehicleMult * falloff, attackerId, weaponName, center, false);
       }
     }
@@ -1178,8 +1326,14 @@ export class WeaponBallistics {
       let bestT = 2.0;
       let bestItemIdx = -1;
       let bestVehIdx = -1;
+      let bestVehPart: CompoundHitboxPart | null = null;
+      let bestVehNX = 0;
+      let bestVehNY = 1;
+      let bestVehNZ = 0;
       let bestSoldierIdx = -1;
       let bestHeadshot = false;
+      let bestSoldierZone: SoldierHitZone = 'chest';
+      let bestSoldierMult = 1.0;
 
       // A. Static Buildings, Hangars, Bridge Parapets/Piers, Boulders & Trees (skip destructibles tested in Step B)
       const tStatic = this.destruction.raycastColliders(p.prevPos, p.pos, true, true);
@@ -1254,15 +1408,19 @@ export class WeaponBallistics {
         }
       }
 
-      // D. Oriented Vehicle Hull Hitbox + Stinger AA Proximity Fuse!
+      // D. Multi-Part 3D Compound Vehicle Hitboxes (Hull + Rotating Turret + Weak Spots) + Stinger AA Proximity Fuse!
       for (let vi = 0; vi < vehicles.length; vi++) {
         const v = vehicles[vi];
         if (!v.alive || (v.team !== null && v.team === p.team)) continue;
-        const tVeh = this.segmentIntersectsVehicleOBB(p.prevPos, p.pos, v);
-        if (tVeh >= 0 && tVeh < bestT) {
-          bestT = tVeh;
+        this.segmentIntersectsVehicleCompound(p.prevPos, p.pos, v, this.tmpVehHit);
+        if (this.tmpVehHit.hit && this.tmpVehHit.t < bestT) {
+          bestT = this.tmpVehHit.t;
           bestCat = 'vehicle';
           bestVehIdx = vi;
+          bestVehPart = this.tmpVehHit.part;
+          bestVehNX = this.tmpVehHit.normalX;
+          bestVehNY = this.tmpVehHit.normalY;
+          bestVehNZ = this.tmpVehHit.normalZ;
         } else if (p.guidance === 'homing_air' && v.id === p.lockTargetVehicleId && !p.spoofed) {
           // Real Stinger proximity warhead fuse (4.4m detonation envelope against fast jets & helis!)
           this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.5, v.position.z);
@@ -1270,50 +1428,44 @@ export class WeaponBallistics {
             bestT = 0.5;
             bestCat = 'vehicle';
             bestVehIdx = vi;
+            bestVehPart = null;
+            bestVehNX = 0;
+            bestVehNY = 1;
+            bestVehNZ = 0;
           }
         }
       }
 
-      // E. True Vertical-Capsule Soldier Body + Precision Head-Sphere Hitbox along CLAMPED [prevPos -> earliestCoverPt]!
+      // E. 7-Part Anatomical Compound Soldier Hitbox (Head, Chest, Abdomen, Arms, Legs w/ true gaps) along CLAMPED segment!
       const clampT = bestCat !== 'none' ? bestT : 1.0;
       Vector3.LerpToRef(p.prevPos, p.pos, clampT, this.tmpClosest);
       for (let si = 0; si < soldiers.length; si++) {
         const s = soldiers[si];
         if (!s.alive || s.id === p.ownerId || s.team === p.team) continue;
-        this.tmpHead.set(s.position.x, s.position.y + s.height - 0.16, s.position.z);
-        const distHead = this.pointToSegmentDist(this.tmpHead, p.prevPos, this.tmpClosest);
-        const isHeadshot = distHead <= 0.21;
-        const distBody = isHeadshot
-          ? distHead
-          : this.segmentToVerticalSegmentDist(
-              p.prevPos,
-              this.tmpClosest,
-              s.position.x,
-              s.position.y + 0.18,
-              s.position.y + s.height - 0.22,
-              s.position.z
-            );
-        if (isHeadshot || distBody <= 0.35) {
-          const hitY = isHeadshot ? s.position.y + s.height - 0.16 : s.position.y + s.height * 0.55;
-          const tSol = Math.max(
-            0,
-            Math.min(
-              1,
-              ((s.position.x - p.prevPos.x) * segDx + (hitY - p.prevPos.y) * segDy + (s.position.z - p.prevPos.z) * segDz) /
-                segLenSq
-            )
-          );
+        this.segmentIntersectsSoldierCompound(p.prevPos, this.tmpClosest, s, p.headshotMult, this.tmpSoldierHit);
+        if (this.tmpSoldierHit.hit) {
+          const tSol = this.tmpSoldierHit.t * clampT;
           if (tSol < bestT) {
             bestT = tSol;
             bestCat = 'soldier';
             bestSoldierIdx = si;
-            bestHeadshot = isHeadshot;
+            bestHeadshot = this.tmpSoldierHit.headshot;
+            bestSoldierZone = this.tmpSoldierHit.zone;
+            bestSoldierMult = this.tmpSoldierHit.dmgMult;
           }
         }
       }
 
       // Resolve ONLY the single earliest parametric hit!
       let hit = false;
+      let spawnRico = false;
+      let ricoSpeed = 0;
+      let ricoDmg = 0;
+      let ricoTeam: Team = p.team;
+      let ricoOwnerId = p.ownerId;
+      let ricoWeapon = p.weaponName;
+      let ricoPlayerOwned = p.isPlayerOwned;
+
       if (bestCat !== 'none') {
         hit = true;
         Vector3.LerpToRef(p.prevPos, p.pos, Math.min(1, bestT), this.tmpImpactPt);
@@ -1323,20 +1475,67 @@ export class WeaponBallistics {
 
         if (bestCat === 'soldier' && bestSoldierIdx >= 0) {
           const s = soldiers[bestSoldierIdx];
-          const dmg = p.damage * (bestHeadshot ? p.headshotMult : 1.0);
-          this.tmpCenter.set(
-            s.position.x,
-            bestHeadshot ? s.position.y + s.height - 0.16 : s.position.y + s.height * 0.55,
-            s.position.z
-          );
-          s.onHit(dmg, bestHeadshot, p.ownerId, p.weaponName, this.tmpHitDir);
-          this.vfx.spawnImpact(this.tmpCenter, this.tmpNegDir, 'blood');
+          const dmg = p.damage * bestSoldierMult;
+          s.onHit(dmg, bestHeadshot, p.ownerId, p.weaponName, this.tmpHitDir, bestSoldierZone);
+          this.vfx.spawnImpact(this.tmpImpactPt, this.tmpNegDir, 'blood');
         } else if (bestCat === 'vehicle' && bestVehIdx >= 0) {
           const v = vehicles[bestVehIdx];
-          const isRearOrTop = Vector3.Dot(this.tmpHitDir, v.forward) > 0.45 || (p.guidance === 'top_attack' && this.tmpHitDir.y < -0.45);
-          const dmg = p.damage * p.vehicleDamageMult * (isRearOrTop ? 1.45 : 1.0);
-          v.onHit(dmg, p.ownerId, p.weaponName, p.pos, isRearOrTop);
-          this.vfx.spawnImpact(p.pos, this.tmpNegDir, 'metal');
+          this.tmpImpactNormal.set(bestVehNX, bestVehNY, bestVehNZ);
+          if (this.tmpImpactNormal.lengthSquared() < 1e-4) {
+            this.tmpImpactNormal.copyFrom(this.tmpNegDir);
+          } else {
+            this.tmpImpactNormal.normalize();
+          }
+
+          const cosInc = Math.abs(Vector3.Dot(this.tmpHitDir, this.tmpImpactNormal));
+          const isGrazingRicochet =
+            p.kind === 'bullet' && !p.ricocheted && Boolean(bestVehPart?.heavyArmor) && cosInc < 0.36;
+
+          const partMult = bestVehPart ? bestVehPart.dmgMult : 1.0;
+          const isTopPlunge = p.guidance === 'top_attack' && this.tmpHitDir.y < -0.45;
+          const isCrit =
+            !isGrazingRicochet &&
+            (Boolean(bestVehPart?.critical) ||
+              isTopPlunge ||
+              (!bestVehPart && Vector3.Dot(this.tmpHitDir, v.forward) > 0.45));
+          const zoneLabel = isGrazingRicochet
+            ? 'ARMOR RICOCHET'
+            : isTopPlunge
+            ? 'TOP-ATTACK ROOF HIT'
+            : bestVehPart?.label;
+          const effMult = isGrazingRicochet ? 0.22 : isTopPlunge ? Math.max(1.55, partMult) : partMult;
+          const dmg = p.damage * p.vehicleDamageMult * effMult;
+          v.onHit(dmg, p.ownerId, p.weaponName, p.pos, isCrit, zoneLabel);
+
+          if (isGrazingRicochet) {
+            // Deflect bullet smoothly along surface reflection vector with incandescent spark shower & metallic PING!
+            const dn = Vector3.Dot(this.tmpHitDir, this.tmpImpactNormal);
+            this.tmpReflectDir.set(
+              this.tmpHitDir.x - 2 * dn * this.tmpImpactNormal.x + (Math.random() - 0.5) * 0.08,
+              this.tmpHitDir.y - 2 * dn * this.tmpImpactNormal.y + (Math.random() - 0.5) * 0.06 + 0.04,
+              this.tmpHitDir.z - 2 * dn * this.tmpImpactNormal.z + (Math.random() - 0.5) * 0.08
+            );
+            if (this.tmpReflectDir.lengthSquared() > 1e-5) {
+              this.tmpReflectDir.normalize();
+              this.tmpRicoOrigin.set(
+                this.tmpImpactPt.x + this.tmpImpactNormal.x * 0.14,
+                this.tmpImpactPt.y + this.tmpImpactNormal.y * 0.14,
+                this.tmpImpactPt.z + this.tmpImpactNormal.z * 0.14
+              );
+              this.vfx.spawnRicochetSparks(this.tmpImpactPt, this.tmpReflectDir);
+              this.audio.playRicochet(Vector3.Distance(this.tmpImpactPt, playerPos));
+              spawnRico = true;
+              ricoSpeed = Math.max(45, p.vel.length() * 0.48);
+              ricoDmg = p.damage * 0.28;
+              ricoTeam = p.team;
+              ricoOwnerId = p.ownerId;
+              ricoWeapon = p.weaponName;
+              ricoPlayerOwned = p.isPlayerOwned;
+            }
+          } else {
+            this.vfx.spawnImpact(p.pos, this.tmpImpactNormal, 'metal');
+          }
+
           if (p.kind === 'torpedo') {
             this.vfx.spawnWaterSplash(new Vector3(p.pos.x, this.terrain.waterLevel, p.pos.z), 2.4);
           }
@@ -1380,10 +1579,30 @@ export class WeaponBallistics {
             onShake,
             undefined,
             false,
-            bestCat === 'water'
+            bestCat === 'water',
+            onPlayerSuppressed
           );
         }
         this.despawnAt(i);
+        if (spawnRico) {
+          this.spawn({
+            origin: this.tmpRicoOrigin,
+            direction: this.tmpReflectDir,
+            speed: ricoSpeed,
+            gravityScale: 1.35,
+            damage: ricoDmg,
+            headshotMult: 1.5,
+            team: ricoTeam,
+            ownerId: ricoOwnerId,
+            weaponName: ricoWeapon,
+            kind: 'bullet',
+            vehicleDamageMult: 0.12,
+            isPlayerOwned: ricoPlayerOwned,
+            tracerLengthScale: 0.75,
+            ricocheted: true,
+            maxAgeOverride: 0.42,
+          });
+        }
         continue;
       }
 
@@ -1421,106 +1640,571 @@ export class WeaponBallistics {
     if (hasRu) this.ruTracerMaster.thinInstanceBufferUpdated('matrix');
   }
 
-  /** Exact zero-GC 3D OBB slab test against a vehicle's real hull dimensions & yaw */
-  private segmentIntersectsVehicleOBB(a: Vector3, b: Vector3, v: HitTargetVehicle): number {
-    const hw = v.halfWidth ?? v.radius * 0.58;
-    const hl = v.halfLength ?? v.radius * 0.96;
-    const minY = v.position.y - 0.1;
-    const maxY = v.position.y + v.height + 0.15;
-    if ((a.y < minY && b.y < minY) || (a.y > maxY && b.y > maxY)) return -1;
-
-    const cosY = Math.cos(v.yaw);
-    const sinY = Math.sin(v.yaw);
-    const adx = a.x - v.position.x;
-    const adz = a.z - v.position.z;
-    const lax = adx * cosY - adz * sinY;
-    const laz = adx * sinY + adz * cosY;
-
-    const bdx = b.x - v.position.x;
-    const bdz = b.z - v.position.z;
-    const lbx = bdx * cosY - bdz * sinY;
-    const lbz = bdx * sinY + bdz * cosY;
-
+  /** Exact zero-GC 3D segment vs local AABB slab test returning earliest t in [0, 1] and outward surface normal! */
+  private segmentIntersectsAABBWithNormal(
+    ax: number,
+    ay: number,
+    az: number,
+    bx: number,
+    by: number,
+    bz: number,
+    cx: number,
+    cy: number,
+    cz: number,
+    hx: number,
+    hy: number,
+    hz: number,
+    out: { t: number; nx: number; ny: number; nz: number }
+  ): boolean {
     let tMin = 0;
     let tMax = 1;
-    const dx = lbx - lax;
-    if (Math.abs(dx) < 1e-6) {
-      if (lax < -hw || lax > hw) return -1;
+    let nx = 0;
+    let ny = 0;
+    let nz = 0;
+
+    const minX = cx - hx;
+    const maxX = cx + hx;
+    const dx = bx - ax;
+    if (Math.abs(dx) < 1e-7) {
+      if (ax < minX || ax > maxX) return false;
     } else {
-      let t1 = (-hw - lax) / dx;
-      let t2 = (hw - lax) / dx;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-      if (t1 > tMin) tMin = t1;
+      const inv = 1 / dx;
+      let t1 = (minX - ax) * inv;
+      let t2 = (maxX - ax) * inv;
+      let en = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        en = 1;
+      }
+      if (t1 > tMin) {
+        tMin = t1;
+        nx = en;
+        ny = 0;
+        nz = 0;
+      }
       if (t2 < tMax) tMax = t2;
-      if (tMin > tMax) return -1;
+      if (tMin > tMax) return false;
     }
-    const dy = b.y - a.y;
-    if (Math.abs(dy) < 1e-6) {
-      if (a.y < minY || a.y > maxY) return -1;
+
+    const minY = cy - hy;
+    const maxY = cy + hy;
+    const dy = by - ay;
+    if (Math.abs(dy) < 1e-7) {
+      if (ay < minY || ay > maxY) return false;
     } else {
-      let t1 = (minY - a.y) / dy;
-      let t2 = (maxY - a.y) / dy;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-      if (t1 > tMin) tMin = t1;
+      const inv = 1 / dy;
+      let t1 = (minY - ay) * inv;
+      let t2 = (maxY - ay) * inv;
+      let en = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        en = 1;
+      }
+      if (t1 > tMin) {
+        tMin = t1;
+        nx = 0;
+        ny = en;
+        nz = 0;
+      }
       if (t2 < tMax) tMax = t2;
-      if (tMin > tMax) return -1;
+      if (tMin > tMax) return false;
     }
-    const dz = lbz - laz;
-    if (Math.abs(dz) < 1e-6) {
-      if (laz < -hl || laz > hl) return -1;
+
+    const minZ = cz - hz;
+    const maxZ = cz + hz;
+    const dz = bz - az;
+    if (Math.abs(dz) < 1e-7) {
+      if (az < minZ || az > maxZ) return false;
     } else {
-      let t1 = (-hl - laz) / dz;
-      let t2 = (hl - laz) / dz;
-      if (t1 > t2) { const tmp = t1; t1 = t2; t2 = tmp; }
-      if (t1 > tMin) tMin = t1;
+      const inv = 1 / dz;
+      let t1 = (minZ - az) * inv;
+      let t2 = (maxZ - az) * inv;
+      let en = -1;
+      if (t1 > t2) {
+        const tmp = t1;
+        t1 = t2;
+        t2 = tmp;
+        en = 1;
+      }
+      if (t1 > tMin) {
+        tMin = t1;
+        nx = 0;
+        ny = 0;
+        nz = en;
+      }
       if (t2 < tMax) tMax = t2;
-      if (tMin > tMax) return -1;
+      if (tMin > tMax) return false;
     }
-    return tMin;
+
+    // Segment started inside the sub-box -> face normal opposite to travel direction
+    if (nx === 0 && ny === 0 && nz === 0) {
+      const len = Math.hypot(dx, dy, dz);
+      if (len > 1e-5) {
+        nx = -dx / len;
+        ny = -dy / len;
+        nz = -dz / len;
+      } else {
+        ny = 1;
+      }
+    }
+
+    out.t = tMin;
+    out.nx = nx;
+    out.ny = ny;
+    out.nz = nz;
+    return true;
   }
 
-  /** Zero-GC exact distance between 3D segment [a, b] and a vertical segment [(sx, sy0, sz), (sx, sy1, sz)] */
-  private segmentToVerticalSegmentDist(
+  /**
+   * 7-Part Oriented Anatomical Soldier Compound Hitbox (Zero-GC!):
+   * - Tests Head, Chest, Abdomen, Left/Right Arms & Left/Right Legs rotated into live soldier yaw + stance + stride!
+   * - Preserves true silhouette gaps (between legs, past ears, above shoulders) so narrow misses NEVER falsely magnet-hit!
+   */
+  private segmentIntersectsSoldierCompound(
     a: Vector3,
     b: Vector3,
-    sx: number,
-    sy0: number,
-    sy1: number,
-    sz: number
-  ): number {
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const dz = b.z - a.z;
-    const hLenSq = dx * dx + dz * dz;
-    let t = 0;
-    if (hLenSq > 1e-7) {
-      t = ((sx - a.x) * dx + (sz - a.z) * dz) / hLenSq;
-      if (t < 0) t = 0;
-      else if (t > 1) t = 1;
+    s: HitTargetSoldier,
+    headshotMult: number,
+    out: SoldierHitResult
+  ): void {
+    out.hit = false;
+    out.t = 2.0;
+
+    // Fast world-space AABB broad-phase rejection (6 comparisons!)
+    const sx = s.position.x;
+    const sy = s.position.y;
+    const sz = s.position.z;
+    const h = s.height;
+    const broadR = 0.62;
+    if (
+      (a.x < sx - broadR && b.x < sx - broadR) ||
+      (a.x > sx + broadR && b.x > sx + broadR) ||
+      (a.z < sz - broadR && b.z < sz - broadR) ||
+      (a.z > sz + broadR && b.z > sz + broadR) ||
+      (a.y < sy - 0.06 && b.y < sy - 0.06) ||
+      (a.y > sy + h + 0.12 && b.y > sy + h + 0.12)
+    ) {
+      return;
     }
-    const px = a.x + dx * t;
-    const py = a.y + dy * t;
-    const pz = a.z + dz * t;
-    const cy = py < sy0 ? sy0 : py > sy1 ? sy1 : py;
-    // Also check if segment crosses sy0 or sy1 closer than horizontal closest t
-    let bestSq = (px - sx) * (px - sx) + (py - cy) * (py - cy) + (pz - sz) * (pz - sz);
-    if (Math.abs(dy) > 1e-6) {
-      const t0 = (sy0 - a.y) / dy;
-      if (t0 >= 0 && t0 <= 1) {
-        const qx = a.x + dx * t0 - sx;
-        const qz = a.z + dz * t0 - sz;
-        const dSq = qx * qx + qz * qz;
-        if (dSq < bestSq) bestSq = dSq;
+
+    const yaw = s.yaw ?? 0;
+    const cosY = Math.cos(yaw);
+    const sinY = Math.sin(yaw);
+    const adx = a.x - sx;
+    const adz = a.z - sz;
+    const lax = adx * cosY - adz * sinY;
+    const lay = a.y - sy;
+    const laz = adx * sinY + adz * cosY;
+
+    const bdx = b.x - sx;
+    const bdz = b.z - sz;
+    const lbx = bdx * cosY - bdz * sinY;
+    const lby = b.y - sy;
+    const lbz = bdx * sinY + bdz * cosY;
+
+    const hs = h / 1.84;
+    const crouch = Boolean(s.isCrouching);
+    const stride = s.stridePhase ? Math.sin(s.stridePhase) * (crouch ? 0.05 : 0.13) : 0;
+    const slab = this.tmpSlabOut;
+
+    let bestT = 2.0;
+    let bestZone: SoldierHitZone = 'chest';
+    let bestMult = 1.0;
+    let bestHS = false;
+    let lnx = 0;
+    let lny = 1;
+    let lnz = 0;
+
+    const testPart = (
+      zone: SoldierHitZone,
+      cx: number,
+      cy: number,
+      cz: number,
+      hx: number,
+      hy: number,
+      hz: number,
+      mult: number,
+      isHS: boolean
+    ) => {
+      if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, cx, cy, cz, hx, hy, hz, slab)) {
+        if (slab.t < bestT) {
+          bestT = slab.t;
+          bestZone = zone;
+          bestMult = mult;
+          bestHS = isHS;
+          lnx = slab.nx;
+          lny = slab.ny;
+          lnz = slab.nz;
+        }
       }
-      const t1 = (sy1 - a.y) / dy;
-      if (t1 >= 0 && t1 <= 1) {
-        const qx = a.x + dx * t1 - sx;
-        const qz = a.z + dz * t1 - sz;
-        const dSq = qx * qx + qz * qz;
-        if (dSq < bestSq) bestSq = dSq;
+    };
+
+    // 1. Head & Helmet (tight cranium envelope with genuine side-ear/shoulder clearance)
+    testPart('head', 0, (crouch ? 1.66 : 1.69) * hs, crouch ? 0.09 : 0.02, 0.135, 0.145 * hs, 0.145, headshotMult, true);
+    // 2. Upper Chest / Plate Carrier
+    testPart('chest', 0, (crouch ? 1.25 : 1.30) * hs, crouch ? 0.05 : 0.0, 0.21, 0.215 * hs, 0.15, 1.05, false);
+    // 3. Abdomen & Pelvis
+    testPart('abdomen', 0, (crouch ? 0.88 : 0.94) * hs, 0.0, 0.185, 0.145 * hs, 0.14, 1.0, false);
+    // 4. Left Arm
+    testPart('arm_l', -0.285, (crouch ? 1.20 : 1.24) * hs, crouch ? 0.12 : 0.06, 0.075, 0.24 * hs, 0.10, 0.78, false);
+    // 5. Right Arm (trigger hand slightly forward)
+    testPart('arm_r', 0.285, (crouch ? 1.20 : 1.24) * hs, crouch ? 0.14 : 0.08, 0.075, 0.24 * hs, 0.10, 0.78, false);
+    // 6. Left Leg (x in [-0.225, -0.065] -> genuine 13cm gap between legs!)
+    testPart('leg_l', -0.145, 0.40 * hs, stride, 0.08, 0.40 * hs, crouch ? 0.14 : 0.105, 0.72, false);
+    // 7. Right Leg (x in [+0.065, +0.225])
+    testPart('leg_r', 0.145, 0.40 * hs, -stride, 0.08, 0.40 * hs, crouch ? 0.14 : 0.105, 0.72, false);
+
+    if (bestT <= 1.0) {
+      out.hit = true;
+      out.t = bestT;
+      out.zone = bestZone;
+      out.headshot = bestHS;
+      out.dmgMult = bestMult;
+      // Rotate local hit normal back into world space (+yaw)
+      out.normalX = lnx * cosY + lnz * sinY;
+      out.normalY = lny;
+      out.normalZ = -lnx * sinY + lnz * cosY;
+    }
+  }
+
+  /**
+   * Multi-Part 3D Sculpted Compound Vehicle Hitbox Intersection (Zero-GC!):
+   * - Full 3D Yaw/Pitch/Roll quaternion transformation for banked jets, pitched choppers, rolling ships & tanks!
+   * - Independently rotates turret-mounted parts (turret cheeks, bustle ammo rack, barrel, bow gun) by live `turretYaw`!
+   * - Returns earliest parametric `t`, exact `CompoundHitboxPart`, and exact world-space outward armor normal for ricochets!
+   */
+  private segmentIntersectsVehicleCompound(
+    a: Vector3,
+    b: Vector3,
+    v: HitTargetVehicle,
+    out: VehicleHitResult
+  ): void {
+    out.hit = false;
+    out.t = 2.0;
+    out.part = null;
+
+    const hw = v.halfWidth ?? v.radius * 0.58;
+    const hl = v.halfLength ?? v.radius * 0.96;
+    const h = v.height;
+    const boundR = Math.max(Math.hypot(hw, hl, h) + 2.2, v.type === 'helicopter' ? 8.2 : v.type === 'jet' ? 8.6 : 4.5);
+
+    // Fast world-space AABB broad-phase rejection
+    const vx = v.position.x;
+    const vy = v.position.y;
+    const vz = v.position.z;
+    if (
+      (a.x < vx - boundR && b.x < vx - boundR) ||
+      (a.x > vx + boundR && b.x > vx + boundR) ||
+      (a.z < vz - boundR && b.z < vz - boundR) ||
+      (a.z > vz + boundR && b.z > vz + boundR) ||
+      (a.y < vy - boundR && b.y < vy - boundR) ||
+      (a.y > vy + boundR && b.y > vy + boundR)
+    ) {
+      return;
+    }
+
+    const parts = v.parts;
+    const pitch = v.pitch ?? 0;
+    const roll = v.roll ?? 0;
+    const use3DQuat = Math.abs(pitch) > 1e-4 || Math.abs(roll) > 1e-4;
+    const cosY = Math.cos(v.yaw);
+    const sinY = Math.sin(v.yaw);
+
+    // Transform segment [a, b] into vehicle root-local hull coordinates
+    let lax: number;
+    let lay: number;
+    let laz: number;
+    let lbx: number;
+    let lby: number;
+    let lbz: number;
+
+    if (use3DQuat) {
+      Quaternion.RotationYawPitchRollToRef(v.yaw, pitch, roll, this.tmpVehQuat);
+      this.tmpVehInvQuat.copyFrom(this.tmpVehQuat).conjugateInPlace();
+      this.tmpLocalA.set(a.x - vx, a.y - vy, a.z - vz);
+      this.tmpLocalA.rotateByQuaternionToRef(this.tmpVehInvQuat, this.tmpLocalA);
+      this.tmpLocalB.set(b.x - vx, b.y - vy, b.z - vz);
+      this.tmpLocalB.rotateByQuaternionToRef(this.tmpVehInvQuat, this.tmpLocalB);
+      lax = this.tmpLocalA.x;
+      lay = this.tmpLocalA.y;
+      laz = this.tmpLocalA.z;
+      lbx = this.tmpLocalB.x;
+      lby = this.tmpLocalB.y;
+      lbz = this.tmpLocalB.z;
+    } else {
+      const adx = a.x - vx;
+      const adz = a.z - vz;
+      lax = adx * cosY - adz * sinY;
+      lay = a.y - vy;
+      laz = adx * sinY + adz * cosY;
+      const bdx = b.x - vx;
+      const bdz = b.z - vz;
+      lbx = bdx * cosY - bdz * sinY;
+      lby = b.y - vy;
+      lbz = bdx * sinY + bdz * cosY;
+    }
+
+    const slab = this.tmpSlabOut;
+
+    if (!parts || parts.length === 0) {
+      if (
+        this.segmentIntersectsAABBWithNormal(
+          lax,
+          lay,
+          laz,
+          lbx,
+          lby,
+          lbz,
+          0,
+          h * 0.5,
+          0,
+          hw,
+          h * 0.5 + 0.1,
+          hl,
+          slab
+        )
+      ) {
+        out.hit = true;
+        out.t = slab.t;
+        out.part = null;
+        if (use3DQuat) {
+          this.tmpLocalN.set(slab.nx, slab.ny, slab.nz);
+          this.tmpLocalN.rotateByQuaternionToRef(this.tmpVehQuat, this.tmpWorldN);
+          out.normalX = this.tmpWorldN.x;
+          out.normalY = this.tmpWorldN.y;
+          out.normalZ = this.tmpWorldN.z;
+        } else {
+          out.normalX = slab.nx * cosY + slab.nz * sinY;
+          out.normalY = slab.ny;
+          out.normalZ = -slab.nx * sinY + slab.nz * cosY;
+        }
+      }
+      return;
+    }
+
+    // Lazily compute turret-local segment ONLY if vehicle has turret-attached parts
+    let turretPrepared = false;
+    let tax = 0;
+    let tay = 0;
+    let taz = 0;
+    let tbx = 0;
+    let tby = 0;
+    let tbz = 0;
+    let cT = 1;
+    let sT = 0;
+
+    let bestT = 2.0;
+    let bestPart: CompoundHitboxPart | null = null;
+    let bestHullNX = 0;
+    let bestHullNY = 1;
+    let bestHullNZ = 0;
+
+    for (let pi = 0; pi < parts.length; pi++) {
+      const part = parts[pi];
+      if (part.attach === 'turret') {
+        if (!turretPrepared) {
+          turretPrepared = true;
+          const relYaw = (v.turretYaw ?? v.yaw) - v.yaw;
+          cT = Math.cos(relYaw);
+          sT = Math.sin(relYaw);
+          const pY = v.turretPivotY ?? 0;
+          const pZ = v.turretPivotZ ?? 0;
+          const daX = lax;
+          const daZ = laz - pZ;
+          tax = daX * cT - daZ * sT;
+          tay = lay - pY;
+          taz = daX * sT + daZ * cT;
+          const dbX = lbx;
+          const dbZ = lbz - pZ;
+          tbx = dbX * cT - dbZ * sT;
+          tby = lby - pY;
+          tbz = dbX * sT + dbZ * cT;
+        }
+        if (
+          this.segmentIntersectsAABBWithNormal(
+            tax,
+            tay,
+            taz,
+            tbx,
+            tby,
+            tbz,
+            part.cx,
+            part.cy,
+            part.cz,
+            part.hx,
+            part.hy,
+            part.hz,
+            slab
+          )
+        ) {
+          if (slab.t < bestT) {
+            bestT = slab.t;
+            bestPart = part;
+            // Rotate turret-local normal into hull-local space (+relYaw)
+            bestHullNX = slab.nx * cT + slab.nz * sT;
+            bestHullNY = slab.ny;
+            bestHullNZ = -slab.nx * sT + slab.nz * cT;
+          }
+        }
+      } else {
+        if (
+          this.segmentIntersectsAABBWithNormal(
+            lax,
+            lay,
+            laz,
+            lbx,
+            lby,
+            lbz,
+            part.cx,
+            part.cy,
+            part.cz,
+            part.hx,
+            part.hy,
+            part.hz,
+            slab
+          )
+        ) {
+          if (slab.t < bestT) {
+            bestT = slab.t;
+            bestPart = part;
+            bestHullNX = slab.nx;
+            bestHullNY = slab.ny;
+            bestHullNZ = slab.nz;
+          }
+        }
       }
     }
-    return Math.sqrt(bestSq);
+
+    if (bestT <= 1.0 && bestPart) {
+      out.hit = true;
+      out.t = bestT;
+      out.part = bestPart;
+      if (use3DQuat) {
+        this.tmpLocalN.set(bestHullNX, bestHullNY, bestHullNZ);
+        this.tmpLocalN.rotateByQuaternionToRef(this.tmpVehQuat, this.tmpWorldN);
+        out.normalX = this.tmpWorldN.x;
+        out.normalY = this.tmpWorldN.y;
+        out.normalZ = this.tmpWorldN.z;
+      } else {
+        out.normalX = bestHullNX * cosY + bestHullNZ * sinY;
+        out.normalY = bestHullNY;
+        out.normalZ = -bestHullNX * sinY + bestHullNZ * cosY;
+      }
+    }
+  }
+
+  /**
+   * Side-effect-free diagnostic raycast against ALL live compound soldier & vehicle hitboxes
+   * (used by automated geometric accuracy & silhouette-gap verification tests!).
+   */
+  public raycastCompoundTest(
+    a: Vector3,
+    b: Vector3,
+    soldiers: HitTargetSoldier[],
+    vehicles: HitTargetVehicle[]
+  ): {
+    hit: boolean;
+    category: 'none' | 'soldier' | 'vehicle';
+    targetId: string | null;
+    partName: string | null;
+    zone: string | null;
+    dmgMult: number;
+    headshot: boolean;
+    critical: boolean;
+    heavyArmor: boolean;
+    t: number;
+    impactPoint: [number, number, number] | null;
+    impactNormal: [number, number, number] | null;
+  } {
+    let bestT = 2.0;
+    let cat: 'none' | 'soldier' | 'vehicle' = 'none';
+    let targetId: string | null = null;
+    let partName: string | null = null;
+    let zone: string | null = null;
+    let dmgMult = 1;
+    let headshot = false;
+    let critical = false;
+    let heavyArmor = false;
+    let nx = 0;
+    let ny = 1;
+    let nz = 0;
+
+    for (let vi = 0; vi < vehicles.length; vi++) {
+      const v = vehicles[vi];
+      if (!v.alive) continue;
+      this.segmentIntersectsVehicleCompound(a, b, v, this.tmpVehHit);
+      if (this.tmpVehHit.hit && this.tmpVehHit.t < bestT) {
+        bestT = this.tmpVehHit.t;
+        cat = 'vehicle';
+        targetId = v.id;
+        partName = this.tmpVehHit.part?.name ?? 'hull';
+        zone = this.tmpVehHit.part?.zone ?? 'hull_side';
+        dmgMult = this.tmpVehHit.part?.dmgMult ?? 1;
+        headshot = false;
+        critical = Boolean(this.tmpVehHit.part?.critical);
+        heavyArmor = Boolean(this.tmpVehHit.part?.heavyArmor);
+        nx = this.tmpVehHit.normalX;
+        ny = this.tmpVehHit.normalY;
+        nz = this.tmpVehHit.normalZ;
+      }
+    }
+
+    for (let si = 0; si < soldiers.length; si++) {
+      const s = soldiers[si];
+      if (!s.alive) continue;
+      this.segmentIntersectsSoldierCompound(a, b, s, 2.2, this.tmpSoldierHit);
+      if (this.tmpSoldierHit.hit && this.tmpSoldierHit.t < bestT) {
+        bestT = this.tmpSoldierHit.t;
+        cat = 'soldier';
+        targetId = s.id;
+        partName = this.tmpSoldierHit.zone;
+        zone = this.tmpSoldierHit.zone;
+        dmgMult = this.tmpSoldierHit.dmgMult;
+        headshot = this.tmpSoldierHit.headshot;
+        critical = this.tmpSoldierHit.headshot;
+        heavyArmor = false;
+        nx = this.tmpSoldierHit.normalX;
+        ny = this.tmpSoldierHit.normalY;
+        nz = this.tmpSoldierHit.normalZ;
+      }
+    }
+
+    if (cat === 'none') {
+      return {
+        hit: false,
+        category: 'none',
+        targetId: null,
+        partName: null,
+        zone: null,
+        dmgMult: 0,
+        headshot: false,
+        critical: false,
+        heavyArmor: false,
+        t: -1,
+        impactPoint: null,
+        impactNormal: null,
+      };
+    }
+
+    const pt = Vector3.Lerp(a, b, bestT);
+    return {
+      hit: true,
+      category: cat,
+      targetId,
+      partName,
+      zone,
+      dmgMult: Number(dmgMult.toFixed(2)),
+      headshot,
+      critical,
+      heavyArmor,
+      t: Number(bestT.toFixed(4)),
+      impactPoint: [Number(pt.x.toFixed(3)), Number(pt.y.toFixed(3)), Number(pt.z.toFixed(3))],
+      impactNormal: [Number(nx.toFixed(3)), Number(ny.toFixed(3)), Number(nz.toFixed(3))],
+    };
   }
 
   /** Returns a read-only diagnostic snapshot of active in-flight projectiles (orientation & guidance audit). */

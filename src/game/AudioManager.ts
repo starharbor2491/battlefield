@@ -276,46 +276,118 @@ export class AudioManager {
     const safeDist = Number.isFinite(distance) ? Math.max(0, distance) : 0;
     const safeScale = Number.isFinite(scale) ? Math.max(0.2, Math.min(4.0, scale)) : 1.0;
     const safePan = Number.isFinite(pan) ? Math.max(-1, Math.min(1, pan)) : 0;
-    const isNear = safeDist <= 16;
-    if (!this.canEmitVoice(isNear ? 'p_boom' : 'ai_boom', isNear ? 55 : 110, isNear)) return;
+    const isNear = safeDist <= 18;
+    if (!this.canEmitVoice(isNear ? 'p_boom' : 'ai_boom', isNear ? 55 : 105, isNear)) return;
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
-    const durScale = Math.min(2.35, Math.max(0.55, safeScale * 0.65 + 0.35));
-    const loudScale = Math.min(2.2, Math.max(0.6, safeScale * 0.65 + 0.35));
-    const atten = Math.min(1, (safeDist <= 12 ? 1.0 : 1 / (1 + safeDist * 0.011)) * loudScale);
-    if (atten < 0.035) return;
-    // Realistic speed-of-sound delay for distant explosions
-    const delay = Math.min(0.55, safeDist / 340);
+    const durScale = Math.min(2.45, Math.max(0.58, safeScale * 0.68 + 0.35));
+    const loudScale = Math.min(2.25, Math.max(0.6, safeScale * 0.65 + 0.35));
+    const atten = Math.min(1, (safeDist <= 14 ? 1.0 : 1 / (1 + safeDist * 0.0105)) * loudScale);
+    if (atten < 0.032) return;
+
+    // Authentic speed-of-sound propagation delay (343 m/s, capped cleanly for crisp combat feedback)
+    const delay = Math.min(0.85, safeDist / 343);
     const now = this.ctx.currentTime + delay;
 
+    const p = this.ctx.createStereoPanner();
+    p.pan.value = safePan;
+    p.connect(this.masterGain);
+
+    // 1. Sub-bass concussive pressure chest-thump (120Hz -> 14Hz)
     const osc = this.ctx.createOscillator();
     const og = this.ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(safeScale >= 2.5 ? 112 : 92, now);
-    osc.frequency.exponentialRampToValueAtTime(16, now + 0.95 * durScale);
+    osc.frequency.setValueAtTime(safeScale >= 2.2 ? 122 : 96, now);
+    osc.frequency.exponentialRampToValueAtTime(14, now + 0.95 * durScale);
     og.gain.setValueAtTime(Math.min(1.0, atten * 0.98), now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + 1.05 * durScale);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 1.1 * durScale);
     osc.connect(og);
-    og.connect(this.masterGain);
+    og.connect(p);
     osc.start(now);
-    osc.stop(now + 1.1 * durScale);
+    osc.stop(now + 1.15 * durScale);
 
+    // 2. Sharp supersonic shockwave transient crack (decays with distance atmospheric absorption)
+    if (safeDist < 190) {
+      const crackAtten = atten * Math.max(0.18, 1 - safeDist / 190) * 0.85;
+      const crack = this.ctx.createBufferSource();
+      crack.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(Math.max(700, 2900 - safeDist * 11), now);
+      bp.Q.value = 0.85;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(Math.min(0.95, crackAtten), now);
+      cg.gain.exponentialRampToValueAtTime(0.001, now + 0.16 * Math.min(1.6, durScale));
+      crack.connect(bp);
+      bp.connect(cg);
+      cg.connect(p);
+      crack.start(now);
+      crack.stop(now + 0.19 * Math.min(1.6, durScale));
+    }
+
+    // 3. Rolling archipelago low-pass detonation roar & reverberant rumble tail
     const n = this.ctx.createBufferSource();
     n.buffer = this.noiseBuffer;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass';
-    lp.frequency.setValueAtTime(safeScale >= 2.5 ? 2400 : 1800, now);
-    lp.frequency.exponentialRampToValueAtTime(95, now + 1.45 * durScale);
+    const startCutoff = Math.max(480, (safeScale >= 2.2 ? 2600 : 1950) - safeDist * 6.5);
+    lp.frequency.setValueAtTime(startCutoff, now);
+    lp.frequency.exponentialRampToValueAtTime(85, now + 1.55 * durScale);
     const ng = this.ctx.createGain();
-    ng.gain.setValueAtTime(Math.min(0.98, atten * 0.92), now);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.55 * durScale);
-    const p = this.ctx.createStereoPanner();
-    p.pan.value = safePan;
+    ng.gain.setValueAtTime(Math.min(0.96, atten * 0.90), now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 1.65 * durScale);
     n.connect(lp);
     lp.connect(ng);
     ng.connect(p);
-    p.connect(this.masterGain);
     n.start(now);
-    n.stop(now + 1.6 * durScale);
+    n.stop(now + 1.72 * durScale);
+
+    // 4. Heavy blast shrapnel & secondary cook-off debris crackle tail
+    if (safeScale >= 1.85 && safeDist < 140) {
+      const tailStart = now + 0.24;
+      const tail = this.ctx.createBufferSource();
+      tail.buffer = this.noiseBuffer;
+      const hp = this.ctx.createBiquadFilter();
+      hp.type = 'bandpass';
+      hp.frequency.setValueAtTime(1650, tailStart);
+      hp.frequency.exponentialRampToValueAtTime(420, tailStart + 0.95);
+      hp.Q.value = 1.6;
+      const tg = this.ctx.createGain();
+      tg.gain.setValueAtTime(0.001, tailStart);
+      tg.gain.linearRampToValueAtTime(Math.min(0.36, atten * 0.34), tailStart + 0.10);
+      tg.gain.exponentialRampToValueAtTime(0.001, tailStart + 1.05);
+      tail.connect(hp);
+      hp.connect(tg);
+      tg.connect(p);
+      tail.start(tailStart);
+      tail.stop(tailStart + 1.1);
+    }
+  }
+
+  /** Metallic sloped-armor deflection ricochet ZING-PING! */
+  public playRicochet(distance = 0, pan = 0): void {
+    const safeDist = Number.isFinite(distance) ? Math.max(0, distance) : 0;
+    if (safeDist > 120) return;
+    if (!this.canEmitVoice('rico', 75, safeDist < 22)) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const atten = Math.min(0.55, 0.45 / (1 + safeDist * 0.03));
+    if (atten < 0.03) return;
+    const now = this.ctx.currentTime + Math.min(0.35, safeDist / 343);
+
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    const p = this.ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, Number.isFinite(pan) ? pan : 0));
+    osc.type = 'triangle';
+    const baseF = 2400 + Math.random() * 1400;
+    osc.frequency.setValueAtTime(baseF, now);
+    osc.frequency.exponentialRampToValueAtTime(620 + Math.random() * 240, now + 0.24);
+    g.gain.setValueAtTime(atten, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
+    osc.connect(g);
+    g.connect(p);
+    p.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.27);
   }
 
   /** Iconic crisp Battlefield hitmarker tick + metallic headshot ping + addictive kill chime */
@@ -337,7 +409,7 @@ export class AudioManager {
     osc.stop(now + 0.06);
 
     if (headshot) {
-      // Metallic helmet dink
+      // Metallic helmet / critical weak-spot dink
       const dink = this.ctx.createOscillator();
       const dg = this.ctx.createGain();
       dink.type = 'sine';

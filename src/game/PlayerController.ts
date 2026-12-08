@@ -647,9 +647,14 @@ export class PlayerController {
     });
 
     const onPointerLockChange = () => {
-      const docAny = document as Document & { webkitPointerLockElement?: Element | null };
+      const docAny = document as Document & {
+        webkitPointerLockElement?: Element | null;
+        mozPointerLockElement?: Element | null;
+      };
       const locked =
-        document.pointerLockElement === this.canvas || docAny.webkitPointerLockElement === this.canvas;
+        document.pointerLockElement === this.canvas ||
+        docAny.webkitPointerLockElement === this.canvas ||
+        docAny.mozPointerLockElement === this.canvas;
       // Guard against async requestPointerLock() resolving after Pause, Death, Deploy, or Menu transition!
       if (locked && (!this.alive || !this.canAcceptInput())) {
         this.pointerLocked = false;
@@ -673,8 +678,15 @@ export class PlayerController {
         this.semiAutoLock = false;
       }
     };
+    const onPointerLockError = () => {
+      this.pointerLocked = false;
+      this.dropInitialLockWarp = false;
+    };
     document.addEventListener('pointerlockchange', onPointerLockChange);
     document.addEventListener('webkitpointerlockchange', onPointerLockChange);
+    document.addEventListener('mozpointerlockchange', onPointerLockChange);
+    document.addEventListener('pointerlockerror', onPointerLockError);
+    document.addEventListener('webkitpointerlockerror', onPointerLockError);
 
     window.addEventListener('blur', () => this.clearInputs());
     document.addEventListener('visibilitychange', () => {
@@ -688,6 +700,7 @@ export class PlayerController {
       const canvasAny = this.canvas as HTMLCanvasElement & {
         requestPointerLock?: () => Promise<void> | void;
         webkitRequestPointerLock?: () => void;
+        mozRequestPointerLock?: () => void;
       };
       // IMPORTANT: Never pass `{ unadjustedMovement: true }` — on macOS Chrome/Arc it disables trackpad acceleration
       // and drops look sensitivity by 4x–6x! Standard requestPointerLock preserves crisp native macOS movement.
@@ -699,11 +712,13 @@ export class PlayerController {
               if (!this.alive || !this.canAcceptInput()) this.releasePointerLock();
             })
             .catch(() => {
-              // Headless or browser-blocked pointer lock safely ignored
+              // Chrome ESC cooldown / headless / browser-blocked pointer lock safely falls back to drag-aim
             });
         }
+      } else if (canvasAny.webkitRequestPointerLock) {
+        canvasAny.webkitRequestPointerLock();
       } else {
-        canvasAny.webkitRequestPointerLock?.();
+        canvasAny.mozRequestPointerLock?.();
       }
     } catch {
       // Headless or browser-blocked pointer lock safely ignored
@@ -715,10 +730,13 @@ export class PlayerController {
     try {
       const docAny = document as Document & {
         webkitPointerLockElement?: Element | null;
+        mozPointerLockElement?: Element | null;
         webkitExitPointerLock?: () => void;
+        mozExitPointerLock?: () => void;
       };
       if (document.pointerLockElement) document.exitPointerLock?.();
       else if (docAny.webkitPointerLockElement) docAny.webkitExitPointerLock?.();
+      else if (docAny.mozPointerLockElement) docAny.mozExitPointerLock?.();
     } catch {
       // Ignore
     }
@@ -1456,6 +1474,8 @@ export class PlayerController {
   }
 
   public getHitTarget(): HitTargetSoldier {
+    this.cachedHitTarget.yaw = this.yaw;
+    this.cachedHitTarget.isCrouching = this.isCrouching;
     this.cachedHitTarget.height = this.isCrouching ? 1.25 : 1.82;
     this.cachedHitTarget.alive = this.alive && !this.currentVehicle;
     return this.cachedHitTarget;

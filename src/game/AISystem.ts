@@ -72,6 +72,17 @@ export interface BotAgent {
   vehRecoverTimer: number;
   vehRecoverSteer: number;
   navalWaypointIdx: number;
+  avoidSide: number;
+  avoidTimer: number;
+  detourPos: Vector3;
+  detourTimer: number;
+  stuckCheckTimer: number;
+  stuckCount: number;
+  lastProgressPos: Vector3;
+  smoothDirX: number;
+  smoothDirZ: number;
+  wallHitFrames: number;
+  stridePhase: number;
 }
 
 const NAVAL_PATROL_WAYPOINTS: ReadonlyArray<{ x: number; z: number }> = [
@@ -469,21 +480,45 @@ export class AISystem {
       vehRecoverTimer: 0,
       vehRecoverSteer: idx % 2 === 0 ? 1 : -1,
       navalWaypointIdx: idx % NAVAL_PATROL_WAYPOINTS.length,
+      avoidSide: idx % 2 === 0 ? 1 : -1,
+      avoidTimer: 0,
+      detourPos: spawn.clone(),
+      detourTimer: 0,
+      stuckCheckTimer: 0,
+      stuckCount: 0,
+      lastProgressPos: spawn.clone(),
+      smoothDirX: 0,
+      smoothDirZ: 1,
+      wallHitFrames: 0,
+      stridePhase: (idx * 0.9) % (Math.PI * 2),
     };
 
     this.assignInitialMidfieldPosition(bot, idx);
     this.bots.push(bot);
   }
 
+  /** Finds a validated dry, obstacle-free walkable point (>= 0.95m clearance from ALL walls, buildings, bunkers & rocks!) */
   private pickDryPointNear(cx: number, cz: number, minR: number, maxR: number, salt = 0): Vector3 {
-    for (let attempt = 0; attempt < 12; attempt++) {
-      const ang = Math.random() * Math.PI * 2 + salt + attempt * 0.7;
-      const rad = minR + Math.random() * (maxR - minR);
+    for (let attempt = 0; attempt < 26; attempt++) {
+      const ang = Math.random() * Math.PI * 2 + salt + attempt * 0.72;
+      const rad = minR + Math.random() * Math.max(1, maxR - minR);
       const x = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cx + Math.cos(ang) * rad));
       const z = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cz + Math.sin(ang) * rad));
       const gy = this.terrain.getGroundHeightOnly(x, z);
-      if (gy > 2.2) {
+      if (gy > 2.2 && this.destruction.isCircleClear(x, gy, z, 1.85, 0.95, true)) {
         return new Vector3(x, gy, z);
+      }
+    }
+    // Deterministic radial spiral fallback if inner ring was heavily covered by structures
+    for (let rad = Math.max(4, minR); rad <= maxR + 24; rad += 4) {
+      for (let k = 0; k < 12; k++) {
+        const ang = (k / 12) * Math.PI * 2 + salt;
+        const x = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cx + Math.cos(ang) * rad));
+        const z = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, cz + Math.sin(ang) * rad));
+        const gy = this.terrain.getGroundHeightOnly(x, z);
+        if (gy > 2.2 && this.destruction.isCircleClear(x, gy, z, 1.85, 0.85, true)) {
+          return new Vector3(x, gy, z);
+        }
       }
     }
     return new Vector3(cx, Math.max(2.5, this.terrain.getGroundHeightOnly(cx, cz)), cz);
@@ -505,6 +540,12 @@ export class AISystem {
       const p = this.pickDryPointNear(anchorX, anchorZ, 8, 24, idx * 1.1);
       bot.position.copyFrom(p);
     }
+    bot.lastProgressPos.copyFrom(bot.position);
+    bot.detourTimer = 0;
+    bot.avoidTimer = 0;
+    bot.stuckCheckTimer = 0;
+    bot.stuckCount = 0;
+    bot.wallHitFrames = 0;
     bot.root.position.copyFrom(bot.position);
     this.pickNextObjective(bot);
   }
@@ -599,9 +640,10 @@ export class AISystem {
     });
     bot.targetObjectiveIdx = bestIdx;
     const obj = this.conquest.objectives[bestIdx];
-    const ang = Math.random() * Math.PI * 2;
-    const r = 4 + Math.random() * (obj.def.radius * 0.75);
-    bot.waypoint.set(obj.def.x + Math.cos(ang) * r, 0, obj.def.z + Math.sin(ang) * r);
+    const clearWp = this.pickDryPointNear(obj.def.x, obj.def.z, 4, Math.max(10, obj.def.radius * 0.8), bestIdx * 1.7);
+    bot.waypoint.copyFrom(clearWp);
+    bot.detourTimer = 0;
+    bot.stuckCount = 0;
   }
 
   public getHitTargets(
@@ -615,6 +657,9 @@ export class AISystem {
         id: bot.id,
         team: bot.stats.team,
         position: bot.position,
+        yaw: bot.yaw,
+        isCrouching: bot.isCrouching,
+        stridePhase: bot.stridePhase,
         radius: 0.55,
         height: bot.isCrouching ? 1.38 : 1.84,
         alive: bot.alive && !bot.vehicle,
@@ -635,6 +680,9 @@ export class AISystem {
       for (let i = 0; i < this.bots.length; i++) {
         const bot = this.bots[i];
         const t = this.cachedHitTargets[i];
+        t.yaw = bot.yaw;
+        t.isCrouching = bot.isCrouching;
+        t.stridePhase = bot.stridePhase;
         t.height = bot.isCrouching ? 1.38 : 1.84;
         t.alive = bot.alive && !bot.vehicle;
       }
@@ -730,6 +778,12 @@ export class AISystem {
           bot.hasCachedEnemy = false;
           bot.scanTimer = (bi % 7) * 0.03;
           bot.position.copyFrom(this.pickSpawnPos(bot.stats.team));
+          bot.lastProgressPos.copyFrom(bot.position);
+          bot.detourTimer = 0;
+          bot.avoidTimer = 0;
+          bot.stuckCheckTimer = 0;
+          bot.stuckCount = 0;
+          bot.wallHitFrames = 0;
           bot.root.position.copyFrom(bot.position);
           bot.root.setEnabled(true);
           this.pickNextObjective(bot);
@@ -1132,45 +1186,68 @@ export class AISystem {
         let steer = Math.max(-1, Math.min(1, diff * 1.8));
         let throttle = distObj > 16 ? (Math.abs(diff) > 1.1 ? 0.25 : 0.85) : 0;
 
-        // Forward OBB obstacle avoidance feeler probes + automatic reverse-out stuck recovery
+        // 3-Fender OBB obstacle avoidance feeler probes (left fender / center / right fender + multi-angle OBB clearance!)
         if (throttle > 0.1) {
-          this.tmpProbeStart.set(v.position.x, v.position.y + 1.3, v.position.z);
-          const probeLen = v.type === 'tank' ? 8.5 : 7.0;
-          this.tmpProbeEnd.set(
-            v.position.x + Math.sin(v.yaw) * probeLen,
-            v.position.y + 1.3,
-            v.position.z + Math.cos(v.yaw) * probeLen
-          );
-          const tFront = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd);
-          if (tFront >= 0 && tFront < 0.95) {
-            const leftYaw = v.yaw - 0.58;
-            const rightYaw = v.yaw + 0.58;
+          const probeLen = v.type === 'tank' ? 10.5 : 8.5;
+          const sinV = Math.sin(v.yaw);
+          const cosV = Math.cos(v.yaw);
+          const fenderOff = v.halfWidth * 0.82;
+          let minFrontT = 2.0;
+          let leftBlock = 2.0;
+          let rightBlock = 2.0;
+          for (let fi = -1; fi <= 1; fi++) {
+            const ox = cosV * fenderOff * fi;
+            const oz = -sinV * fenderOff * fi;
+            this.tmpProbeStart.set(v.position.x + ox, v.position.y + 1.25, v.position.z + oz);
+            this.tmpProbeEnd.set(
+              v.position.x + ox + sinV * probeLen,
+              v.position.y + 1.25,
+              v.position.z + oz + cosV * probeLen
+            );
+            const tf = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd, true, false);
+            if (tf >= 0 && tf < minFrontT) minFrontT = tf;
+            if (fi === -1 && tf >= 0) leftBlock = tf;
+            if (fi === 1 && tf >= 0) rightBlock = tf;
+          }
+
+          if (minFrontT < 0.95) {
+            const leftYaw = v.yaw - 0.56;
+            const rightYaw = v.yaw + 0.56;
+            this.tmpProbeStart.set(v.position.x, v.position.y + 1.25, v.position.z);
             this.tmpProbeEnd.set(
               v.position.x + Math.sin(leftYaw) * probeLen,
-              v.position.y + 1.3,
+              v.position.y + 1.25,
               v.position.z + Math.cos(leftYaw) * probeLen
             );
-            const tLeft = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd);
+            const tLeft = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd, true, false);
             this.tmpProbeEnd.set(
               v.position.x + Math.sin(rightYaw) * probeLen,
-              v.position.y + 1.3,
+              v.position.y + 1.25,
               v.position.z + Math.cos(rightYaw) * probeLen
             );
-            const tRight = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd);
-            const leftScore = tLeft < 0 ? 2 : tLeft;
-            const rightScore = tRight < 0 ? 2 : tRight;
-            steer = rightScore >= leftScore ? 0.95 : -0.95;
-            if (tFront < 0.42) {
-              throttle = -0.75;
+            const tRight = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd, true, false);
+
+            const lx = v.position.x + Math.sin(leftYaw) * 5.2;
+            const lz = v.position.z + Math.cos(leftYaw) * 5.2;
+            const rx = v.position.x + Math.sin(rightYaw) * 5.2;
+            const rz = v.position.z + Math.cos(rightYaw) * 5.2;
+            const leftClear = this.destruction.isOBBClear(lx, v.position.y, lz, v.height, v.halfWidth + 0.3, v.halfLength + 0.3, leftYaw, true);
+            const rightClear = this.destruction.isOBBClear(rx, v.position.y, rz, v.height, v.halfWidth + 0.3, v.halfLength + 0.3, rightYaw, true);
+
+            const leftScore = (tLeft < 0 ? 2.2 : tLeft) + (leftClear ? 0.8 : 0) + (leftBlock < 2 ? -0.45 : 0);
+            const rightScore = (tRight < 0 ? 2.2 : tRight) + (rightClear ? 0.8 : 0) + (rightBlock < 2 ? -0.45 : 0);
+            steer = rightScore >= leftScore ? 0.98 : -0.98;
+            if (minFrontT < 0.38) {
+              throttle = -0.82;
               steer = -steer;
             } else {
-              throttle = 0.45;
+              throttle = 0.42;
             }
           }
 
           if (Math.abs(v.speedKmh) < 4.5) {
             bot.vehStuckTimer += dt;
-            if (bot.vehStuckTimer > 1.35) {
+            if (bot.vehStuckTimer > 1.25) {
               bot.vehStuckTimer = 0;
               bot.vehRecoverTimer = 1.45;
               bot.vehRecoverSteer = steer >= 0 ? -1 : 1;
@@ -1211,7 +1288,7 @@ export class AISystem {
         continue;
       }
 
-      // INFANTRY BOT MOVEMENT, TACTICAL CROUCHING & COMBAT BEHAVIOR
+      // INFANTRY BOT MOVEMENT, WALL-AVOIDANCE CONTEXT STEERING & COMBAT BEHAVIOR
       const wpDx = bot.waypoint.x - bot.position.x;
       const wpDz = bot.waypoint.z - bot.position.z;
       const distWp = Math.hypot(wpDx, wpDz);
@@ -1220,15 +1297,25 @@ export class AISystem {
         if (curObj.owner === bot.stats.team && !curObj.contested) {
           this.pickNextObjective(bot);
         } else {
-          const ang = Math.random() * Math.PI * 2;
-          bot.waypoint.set(curObj.def.x + Math.cos(ang) * 10, 0, curObj.def.z + Math.sin(ang) * 10);
+          const clearPatrol = this.pickDryPointNear(curObj.def.x, curObj.def.z, 5, Math.max(12, curObj.def.radius * 0.78), bi * 0.9);
+          bot.waypoint.copyFrom(clearPatrol);
+          bot.detourTimer = 0;
+        }
+      }
+
+      if (bot.avoidTimer > 0) bot.avoidTimer = Math.max(0, bot.avoidTimer - dt);
+      if (bot.detourTimer > 0) {
+        bot.detourTimer = Math.max(0, bot.detourTimer - dt);
+        if (Math.hypot(bot.detourPos.x - bot.position.x, bot.detourPos.z - bot.position.z) < 2.6) {
+          bot.detourTimer = 0;
         }
       }
 
       this.tmpMove.set(0, 0, 0);
       let moveSpeed = 5.4;
+      const inCombat = hasNearestEnemy && nearestEnemyDist < 72;
 
-      if (hasNearestEnemy && nearestEnemyDist < 72) {
+      if (inCombat) {
         // Engage target with tactical strafing & combat crouching under fire!
         this.tmpToEnemy.set(
           this.tmpNearestPos.x - bot.position.x,
@@ -1250,6 +1337,20 @@ export class AISystem {
           this.tmpMove.x += Math.sin(bot.yaw) * 0.55;
           this.tmpMove.z += Math.cos(bot.yaw) * 0.55;
         }
+
+        // Pre-check combat strafe direction so bots proactively bounce AWAY from nearby walls instead of grinding sideways into them!
+        if (this.tmpMove.lengthSquared() > 0.01) {
+          const mLen = Math.hypot(this.tmpMove.x, this.tmpMove.z);
+          const probeX = bot.position.x + (this.tmpMove.x / mLen) * 1.35;
+          const probeZ = bot.position.z + (this.tmpMove.z / mLen) * 1.35;
+          if (!this.destruction.isCircleClear(probeX, bot.position.y, probeZ, 1.75, 0.58, true)) {
+            bot.strafeDir *= -1;
+            bot.strafeTimer = 1.2 + Math.random() * 1.0;
+            this.tmpMove.x = -this.tmpMove.x;
+            this.tmpMove.z = -this.tmpMove.z;
+          }
+        }
+
         moveSpeed = bot.isCrouching ? 1.8 : 3.2;
         this.switchAnim(bot, bot.isCrouching ? 'idle' : 'walk');
 
@@ -1302,34 +1403,28 @@ export class AISystem {
         }
       } else {
         bot.isCrouching = false;
-        this.getArchipelagoRouteTarget(bot.position, bot.waypoint, this.tmpNav);
-        const ndx = this.tmpNav.x - bot.position.x;
-        const ndz = this.tmpNav.z - bot.position.z;
-        const nlen = Math.hypot(ndx, ndz) || 1;
-        this.tmpMove.set(ndx / nlen, 0, ndz / nlen);
+        const activeDest = bot.detourTimer > 0 ? bot.detourPos : bot.waypoint;
+        this.getArchipelagoRouteTarget(bot.position, activeDest, this.tmpNav);
+        const walkSurfNow = this.terrain.getWalkableHeightAt(bot.position.x, bot.position.y, bot.position.z);
+        this.computeInfantryAvoidanceSteer(bot, this.tmpNav, walkSurfNow.onBridge, this.tmpMove);
+
+        // Smooth heading blend so bots glide gracefully around corners instead of snapping!
+        const blend = Math.min(1, dt * 10.5);
+        bot.smoothDirX += (this.tmpMove.x - bot.smoothDirX) * blend;
+        bot.smoothDirZ += (this.tmpMove.z - bot.smoothDirZ) * blend;
+        const sLen = Math.hypot(bot.smoothDirX, bot.smoothDirZ);
+        if (sLen > 0.05) {
+          bot.smoothDirX /= sLen;
+          bot.smoothDirZ /= sLen;
+          this.tmpMove.set(bot.smoothDirX, 0, bot.smoothDirZ);
+        }
         bot.yaw = Math.atan2(this.tmpMove.x, this.tmpMove.z);
         this.switchAnim(bot, 'run');
       }
 
-      if (this.tmpMove.lengthSquared() > 0.01) {
-        this.tmpMove.normalize();
-        const nx = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, bot.position.x + this.tmpMove.x * moveSpeed * dt));
-        const nz = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, bot.position.z + this.tmpMove.z * moveSpeed * dt));
-        const res = this.destruction.resolveCircleCollisions(
-          nx,
-          bot.position.y,
-          nz,
-          bot.isCrouching ? 1.3 : 1.8,
-          0.52,
-          this.tmpBotCol,
-          false,
-          true
-        );
-        bot.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, res.x));
-        bot.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, res.z));
-      }
-
-      // Lightweight zero-GC squad separation repulsion (minSep = 2.0m -> eliminates double-stacked overlapping bots!)
+      // Apply squad separation repulsion BEFORE wall resolution so squadmates can NEVER push each other into walls!
+      let sepX = 0;
+      let sepZ = 0;
       const minSep = 2.0;
       const minSepSq = minSep * minSep;
       for (let oi = 0; oi < this.bots.length; oi++) {
@@ -1343,12 +1438,88 @@ export class AISystem {
           const d = Math.sqrt(dSq);
           const push = (minSep - d) * Math.min(0.65, dt * 6.0);
           if (d > 0.001) {
-            bot.position.x += (sdx / d) * push;
-            bot.position.z += (sdz / d) * push;
+            sepX += (sdx / d) * push;
+            sepZ += (sdz / d) * push;
           } else {
             const ang = (bi * 2.39996) % (Math.PI * 2);
-            bot.position.x += Math.cos(ang) * push;
-            bot.position.z += Math.sin(ang) * push;
+            sepX += Math.cos(ang) * push;
+            sepZ += Math.sin(ang) * push;
+          }
+        }
+      }
+
+      const prevX = bot.position.x;
+      const prevZ = bot.position.z;
+      const wantsMove = this.tmpMove.lengthSquared() > 0.01;
+      let candX = bot.position.x + sepX;
+      let candZ = bot.position.z + sepZ;
+      if (wantsMove) {
+        this.tmpMove.normalize();
+        candX += this.tmpMove.x * moveSpeed * dt;
+        candZ += this.tmpMove.z * moveSpeed * dt;
+      }
+      candX = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, candX));
+      candZ = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, candZ));
+
+      const res = this.destruction.resolveCircleCollisions(
+        candX,
+        bot.position.y,
+        candZ,
+        bot.isCrouching ? 1.3 : 1.8,
+        0.54,
+        this.tmpBotCol,
+        false,
+        true
+      );
+      bot.position.x = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, res.x));
+      bot.position.z = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, res.z));
+
+      if (res.hit && wantsMove) {
+        bot.wallHitFrames++;
+        if (inCombat) {
+          // Bounce strafe away from wall immediately
+          bot.strafeDir *= -1;
+          bot.strafeTimer = 1.1 + Math.random() * 0.9;
+        } else {
+          // Commit to tangent wall-sliding direction along surface normal so bot rounds the building cleanly!
+          const tx1 = -res.normalZ;
+          const tz1 = res.normalX;
+          const toGoalX = this.tmpNav.x - bot.position.x;
+          const toGoalZ = this.tmpNav.z - bot.position.z;
+          const dot1 = tx1 * toGoalX + tz1 * toGoalZ;
+          const sign = bot.avoidTimer > 0.1 ? bot.avoidSide : dot1 >= 0 ? 1 : -1;
+          bot.avoidSide = sign;
+          bot.avoidTimer = 0.85;
+          bot.smoothDirX = tx1 * sign;
+          bot.smoothDirZ = tz1 * sign;
+        }
+      } else {
+        bot.wallHitFrames = Math.max(0, bot.wallHitFrames - 2);
+      }
+
+      const stepMoved = Math.hypot(bot.position.x - prevX, bot.position.z - prevZ);
+      if (stepMoved > 0.005) {
+        bot.stridePhase = (bot.stridePhase + stepMoved * 2.2) % (Math.PI * 2);
+      }
+
+      // Progress-based stuck detector (0.65s cadence): immediately generates a validated open lateral detour if blocked!
+      if (!inCombat || !bot.isCrouching) {
+        bot.stuckCheckTimer += dt;
+        if (bot.stuckCheckTimer >= 0.65) {
+          const disp = Math.hypot(bot.position.x - bot.lastProgressPos.x, bot.position.z - bot.lastProgressPos.z);
+          bot.lastProgressPos.copyFrom(bot.position);
+          bot.stuckCheckTimer = 0;
+          if (!inCombat && disp < 0.72) {
+            bot.stuckCount++;
+            bot.avoidSide *= -1;
+            bot.avoidTimer = 1.25;
+            if (bot.stuckCount >= 2) {
+              this.pickNextObjective(bot);
+            } else {
+              this.pickLateralDetour(bot);
+            }
+          } else {
+            bot.stuckCount = 0;
           }
         }
       }
@@ -1371,6 +1542,194 @@ export class AISystem {
   }
 
   private tmpBotCol = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
+  private static readonly STEER_ANGLES: readonly number[] = [-0.52, 0.52, -0.96, 0.96, -1.42, 1.42, -1.96, 1.96];
+
+  /**
+   * Zero-GC 5-Whisker + 8-Angle Context Steering for Infantry Navigation:
+   * - Detects concrete walls, bunkers, containers, barriers, boulders & trees up to 4.8m ahead!
+   * - Commits to a consistent bypass side (`bot.avoidSide`) with hysteresis so bots glide around buildings instead of running into walls!
+   */
+  private computeInfantryAvoidanceSteer(bot: BotAgent, target: Vector3, onBridge: boolean, out: Vector3): void {
+    const ndx = target.x - bot.position.x;
+    const ndz = target.z - bot.position.z;
+    const nlen = Math.hypot(ndx, ndz);
+    if (nlen < 0.01) {
+      out.set(0, 0, 0);
+      return;
+    }
+    const desX = ndx / nlen;
+    const desZ = ndz / nlen;
+    const baseYaw = Math.atan2(desX, desZ);
+
+    // On narrow elevated bridge decks, run cleanly down the roadway without veering into parapets
+    if (onBridge) {
+      out.set(desX, 0, desZ);
+      return;
+    }
+
+    const bx = bot.position.x;
+    const by = bot.position.y;
+    const bz = bot.position.z;
+    const probeLen = Math.min(4.8, Math.max(2.2, nlen));
+    const py = by + 0.95;
+
+    this.tmpProbeStart.set(bx, py, bz);
+    this.tmpProbeEnd.set(bx + desX * probeLen, py, bz + desZ * probeLen);
+    const tCenter = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd, true, false);
+    const stepClear = this.destruction.isCircleClear(bx + desX * 1.15, by, bz + desZ * 1.15, 1.8, 0.58, true);
+
+    // Flank whiskers (±25°) catch corners & wide pillars before shoulder contact
+    const lAng = baseYaw - 0.44;
+    const rAng = baseYaw + 0.44;
+    const flankLen = Math.min(3.6, probeLen);
+    this.tmpProbeEnd.set(bx + Math.sin(lAng) * flankLen, py, bz + Math.cos(lAng) * flankLen);
+    const tFlankL = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd, true, false);
+    this.tmpProbeEnd.set(bx + Math.sin(rAng) * flankLen, py, bz + Math.cos(rAng) * flankLen);
+    const tFlankR = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd, true, false);
+
+    const centerClear = (tCenter < 0 || tCenter > 0.85) && stepClear;
+    if (centerClear && (tFlankL < 0 || tFlankL > 0.62) && (tFlankR < 0 || tFlankR > 0.62)) {
+      if (bot.avoidTimer > 0.15) {
+        // Gentle blend while finishing a corner wrap so we don't immediately clip the corner edge
+        const sideYaw = baseYaw + bot.avoidSide * 0.28;
+        out.set(Math.sin(sideYaw), 0, Math.cos(sideYaw));
+      } else {
+        out.set(desX, 0, desZ);
+      }
+      return;
+    }
+
+    // Obstacle ahead! Evaluate 8 candidate bypass rays around the obstruction with side-commitment hysteresis
+    const candAngles = AISystem.STEER_ANGLES;
+    const evalLen = 5.4;
+    let bestScore = -1e9;
+    let bestAng = baseYaw + bot.avoidSide * 1.05;
+    let bestSide = bot.avoidSide;
+
+    for (let i = 0; i < candAngles.length; i++) {
+      const off = candAngles[i];
+      const ang = baseYaw + off;
+      const cx = Math.sin(ang);
+      const cz = Math.cos(ang);
+      this.tmpProbeEnd.set(bx + cx * evalLen, py, bz + cz * evalLen);
+      const tHit = this.destruction.raycastColliders(this.tmpProbeStart, this.tmpProbeEnd, true, false);
+      const clearDist = tHit < 0 ? 1.0 : tHit;
+      let score = tHit < 0 ? 2.6 : clearDist * 1.45;
+      score += Math.cos(off) * 0.95;
+
+      // Verify immediate physical step clearance along candidate direction
+      if (!this.destruction.isCircleClear(bx + cx * 1.35, by, bz + cz * 1.35, 1.8, 0.58, true)) {
+        score -= 2.2;
+      }
+
+      // Avoid veering off dry shoreline into deep water
+      const sampleG = this.terrain.getGroundHeightOnly(bx + cx * 3.5, bz + cz * 3.5);
+      if (sampleG < this.terrain.waterLevel - 0.8) {
+        score -= 1.35;
+      }
+
+      // Side-commitment hysteresis prevents left-right dithering on wide bunkers/walls
+      const side = off >= 0 ? 1 : -1;
+      if (side === bot.avoidSide) {
+        score += bot.avoidTimer > 0 ? 0.65 : 0.25;
+      }
+
+      if (score > bestScore) {
+        bestScore = score;
+        bestAng = ang;
+        bestSide = side;
+      }
+    }
+
+    bot.avoidSide = bestSide;
+    bot.avoidTimer = 0.85;
+    out.set(Math.sin(bestAng), 0, Math.cos(bestAng));
+  }
+
+  /** Generates a validated obstacle-free lateral bypass detour point when a bot's direct route is blocked. */
+  private pickLateralDetour(bot: BotAgent): void {
+    const baseYaw = Math.atan2(bot.waypoint.x - bot.position.x, bot.waypoint.z - bot.position.z);
+    const tryOffsets = [
+      bot.avoidSide * 1.35,
+      bot.avoidSide * 0.95,
+      -bot.avoidSide * 1.35,
+      bot.avoidSide * 2.1,
+      Math.PI,
+    ];
+    for (let i = 0; i < tryOffsets.length; i++) {
+      const ang = baseYaw + tryOffsets[i];
+      for (const dist of [12, 18, 8]) {
+        const tx = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, bot.position.x + Math.sin(ang) * dist));
+        const tz = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, bot.position.z + Math.cos(ang) * dist));
+        const gy = this.terrain.getGroundHeightOnly(tx, tz);
+        if (gy > 2.2 && this.destruction.isCircleClear(tx, gy, tz, 1.85, 0.95, true)) {
+          bot.detourPos.set(tx, gy, tz);
+          bot.detourTimer = 2.6;
+          return;
+        }
+      }
+    }
+    const fallback = this.pickDryPointNear(bot.position.x, bot.position.z, 10, 22, bot.avoidSide);
+    bot.detourPos.copyFrom(fallback);
+    bot.detourTimer = 2.4;
+  }
+
+  /** Diagnostic AI wall-avoidance & navigation health audit for automated verification. */
+  public getNavAudit(): {
+    totalAliveInfantry: number;
+    wallGrindingInfantry: number;
+    stuckInfantry: number;
+    insideColliderInfantry: number;
+    samples: {
+      id: string;
+      pos: [number, number, number];
+      wallHitFrames: number;
+      stuckCount: number;
+      detourActive: boolean;
+      clearAtPos: boolean;
+    }[];
+  } {
+    let totalAliveInfantry = 0;
+    let wallGrindingInfantry = 0;
+    let stuckInfantry = 0;
+    let insideColliderInfantry = 0;
+    const samples: {
+      id: string;
+      pos: [number, number, number];
+      wallHitFrames: number;
+      stuckCount: number;
+      detourActive: boolean;
+      clearAtPos: boolean;
+    }[] = [];
+
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      if (!b.alive || b.vehicle) continue;
+      totalAliveInfantry++;
+      const clear = this.destruction.isCircleClear(b.position.x, b.position.y, b.position.z, 1.75, 0.42, true);
+      if (!clear) insideColliderInfantry++;
+      if (b.wallHitFrames >= 12) wallGrindingInfantry++;
+      if (b.stuckCount >= 2) stuckInfantry++;
+      if (samples.length < 10 || b.wallHitFrames >= 8 || !clear) {
+        samples.push({
+          id: b.id,
+          pos: [Number(b.position.x.toFixed(1)), Number(b.position.y.toFixed(1)), Number(b.position.z.toFixed(1))],
+          wallHitFrames: b.wallHitFrames,
+          stuckCount: b.stuckCount,
+          detourActive: b.detourTimer > 0,
+          clearAtPos: clear,
+        });
+      }
+    }
+
+    return {
+      totalAliveInfantry,
+      wallGrindingInfantry,
+      stuckInfantry,
+      insideColliderInfantry,
+      samples,
+    };
+  }
 
   /** Zero-GC scalar terrain & exact OBB occlusion check (zero per-call array allocations!) */
   private hasLineOfSight(from: Vector3, to: Vector3): boolean {

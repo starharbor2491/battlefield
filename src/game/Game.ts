@@ -88,13 +88,16 @@ export class BattlefieldGame {
   private lastUnderwaterState = false;
 
   constructor(private canvas: HTMLCanvasElement) {
-    this.engine = new Engine(canvas, true, {
-      preserveDrawingBuffer: false,
-      stencil: true,
-      antialias: true,
-      powerPreference: 'high-performance',
-    });
+    this.engine = this.createCompatibleEngine(canvas);
     this.engine.enableOfflineSupport = false;
+
+    // Graceful WebGL context-lost / context-restored recovery (Chrome GPU resets, laptop sleep/wake, tab switches)
+    this.engine.onContextLostObservable.add(() => {
+      console.warn('[Game] WebGL context lost — pausing render loop until restored.');
+    });
+    this.engine.onContextRestoredObservable.add(() => {
+      this.engine.resize();
+    });
 
     this.scene = new Scene(this.engine);
     // CRITICAL: Detach Babylon's built-in InputManager from renderCanvas so it NEVER calls evt.preventDefault()
@@ -187,6 +190,60 @@ export class BattlefieldGame {
     });
   }
 
+  /**
+   * Universal 3-tier WebGL engine bootstrapper:
+   * Works reliably on Chrome (with or without hardware acceleration), Edge, Safari, Firefox, Brave, Arc, and Chromebooks!
+   */
+  private createCompatibleEngine(canvas: HTMLCanvasElement): Engine {
+    const attempts: { antialias: boolean; opts: ConstructorParameters<typeof Engine>[2] }[] = [
+      {
+        antialias: true,
+        opts: {
+          preserveDrawingBuffer: false,
+          stencil: true,
+          antialias: true,
+          powerPreference: 'high-performance',
+          failIfMajorPerformanceCaveat: false,
+          doNotHandleContextLost: false,
+        },
+      },
+      {
+        antialias: false,
+        opts: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: false,
+          powerPreference: 'default',
+          failIfMajorPerformanceCaveat: false,
+          doNotHandleContextLost: false,
+        },
+      },
+      {
+        antialias: false,
+        opts: {
+          preserveDrawingBuffer: false,
+          stencil: false,
+          antialias: false,
+          disableWebGL2Support: true,
+          failIfMajorPerformanceCaveat: false,
+          doNotHandleContextLost: false,
+        },
+      },
+    ];
+
+    let lastErr: unknown = null;
+    for (const cfg of attempts) {
+      try {
+        return new Engine(canvas, cfg.antialias, cfg.opts);
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    throw lastErr instanceof Error
+      ? lastErr
+      : new Error('WebGL could not be initialized. Please enable WebGL / Hardware Acceleration in your browser settings.');
+  }
+
   public async init(): Promise<void> {
     this.hud.setPhase('LOADING');
     this.hud.setLoadingProgress(5, 'CONFIGURING HYPERREALISTIC PBR & HDRI LIGHTING...');
@@ -196,7 +253,10 @@ export class BattlefieldGame {
     this.assets = new AssetManager(this.scene);
     await this.assets.loadAll((pct, label) => this.hud.setLoadingProgress(pct, label));
 
-    this.hud.setLoadingProgress(96, 'BUILDING IRON ARCHIPELAGO & COMBINED-ARMS FLEET...');
+    const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
+
+    this.hud.setLoadingProgress(90, 'SCULPTING IRON ARCHIPELAGO TERRAIN & SEAS...');
+    await yieldFrame();
 
     this.terrain = new TerrainSystem(this.scene, this.assets);
     this.vfx = new VFXSystem(this.scene);
@@ -204,6 +264,9 @@ export class BattlefieldGame {
 
     this.world = new WorldBuilder(this.scene, this.assets, this.terrain, this.destruction, this.vfx);
     this.world.build();
+
+    this.hud.setLoadingProgress(93, 'STAGING COMBINED-ARMS ARMOR, AIR & NAVAL FLEET...');
+    await yieldFrame();
 
     this.conquest = new ConquestMode(this.scene, this.terrain, this.world.shadowCasters, this.destruction);
     this.ballistics = new WeaponBallistics(this.scene, this.assets, this.terrain, this.destruction, this.vfx, this.audio);
@@ -218,6 +281,9 @@ export class BattlefieldGame {
       this.ballistics,
       this.world.shadowCasters
     );
+
+    this.hud.setLoadingProgress(95, 'DEPLOYING 32-COMBATANT TACTICAL SQUADS...');
+    await yieldFrame();
 
     this.ai = new AISystem(
       this.scene,
@@ -299,26 +365,15 @@ export class BattlefieldGame {
     this.setupCascadedShadowsAndPostFX();
     this.applyGraphicsQuality();
 
-    // Preload ALL 6 first-person weapons + optics and force synchronous WebGL shader compilation
-    // including ALL instanced RPG-7 / M67 / Torpedo projectile pool meshes so Frame 1 NEVER misses!
-    this.hud.setLoadingProgress(98, 'PRECOMPILING PBR WEAPON, NAVAL & ARMOR SHADERS...');
+    // Non-blocking time-sliced shader warm-up (ZERO Chrome ANGLE/D3D11/Metal GPU lockups!)
+    this.hud.setLoadingProgress(97, 'WARMING UP WEAPON, NAVAL & ARMOR SHADERS...');
+    await yieldFrame();
     await this.viewModel.preloadAll();
     this.viewModel.setVisible(true);
     this.viewModel.equip(WEAPONS.m416);
-    this.scene.render();
-    for (const v of this.vehicles.vehicles) {
-      for (const m of v.meshes) {
-        if (m.isEnabled()) m.alwaysSelectAsActiveMesh = true;
-      }
-    }
-    await this.assets.precompileMeshes([...this.scene.meshes, ...this.ballistics.getPoolMeshes()]);
+    await this.assets.precompileMeshes([...this.scene.meshes, ...this.ballistics.getPoolMeshes()], 2400);
     this.scene.render();
     this.viewModel.setVisible(false);
-    for (const v of this.vehicles.vehicles) {
-      for (const m of v.meshes) {
-        m.alwaysSelectAsActiveMesh = false;
-      }
-    }
 
     this.exposeDebugHarness();
 
@@ -329,12 +384,32 @@ export class BattlefieldGame {
   }
 
   private setupLightingAndIBL(): void {
-    try {
-      const hdrTex = new HDRCubeTexture('./textures/env_sky.hdr', this.scene, 64, false, true, false, true);
-      this.scene.environmentTexture = hdrTex;
-      this.scene.environmentIntensity = 0.82;
-    } catch (e) {
-      console.warn('[Game] HDRI fallback active:', e);
+    const isWebGL2 = this.engine.webGLVersion >= 2;
+    const caps = this.engine.getCaps();
+    const supportsHdrEnv = isWebGL2 && Boolean(caps.textureHalfFloatLinearFiltering || caps.textureFloatLinearFiltering);
+
+    if (supportsHdrEnv) {
+      try {
+        const hdrTex = new HDRCubeTexture(
+          './textures/env_sky.hdr',
+          this.scene,
+          64,
+          false,
+          true,
+          false,
+          true,
+          undefined,
+          () => {
+            // Graceful fallback if HDR decode fails in any browser
+            this.scene.environmentTexture = null;
+            if (this.hemiLight) this.hemiLight.intensity = 0.85;
+          }
+        );
+        this.scene.environmentTexture = hdrTex;
+        this.scene.environmentIntensity = 0.82;
+      } catch (e) {
+        console.warn('[Game] HDRI fallback active:', e);
+      }
     }
 
     this.sunLight = new DirectionalLight('sun_light', new Vector3(-0.56, -0.23, -0.79).normalize(), this.scene);
@@ -346,71 +421,91 @@ export class BattlefieldGame {
     this.hemiLight = new HemisphericLight('hemi_fill', new Vector3(0, 1, 0), this.scene);
     this.hemiLight.diffuse = new Color3(0.48, 0.66, 0.92);
     this.hemiLight.groundColor = new Color3(0.32, 0.28, 0.21);
-    this.hemiLight.intensity = 0.58;
+    this.hemiLight.intensity = supportsHdrEnv ? 0.58 : 0.86;
   }
 
   private setupCascadedShadowsAndPostFX(): void {
+    const isWebGL2 = this.engine.webGLVersion >= 2;
+    const caps = this.engine.getCaps();
+    const maxTex = caps.maxTextureSize || 2048;
+
     this.sunLight.shadowFrustumSize = 190;
     this.sunLight.shadowMinZ = 10;
     this.sunLight.shadowMaxZ = 340;
     this.sunLight.autoCalcShadowZBounds = false;
     this.sunLight.autoUpdateExtends = false;
 
-    this.csm = new ShadowGenerator(2048, this.sunLight);
-    this.csm.usePercentageCloserFiltering = true;
-    this.csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
-    this.csm.bias = 0.0006;
-    this.csm.normalBias = 0.018;
-    this.csm.darkness = 0.28;
-
-    this.globalShadowCasters.length = 0;
-    this.localShadowCasters.length = 0;
-    for (const m of this.world.shadowCasters) {
-      const mn = m.name.toLowerCase();
-      const isGlobal =
-        m.hasThinInstances ||
-        mn.includes('world_compounds') ||
-        mn.includes('archipelago_bridges') ||
-        mn.includes('naval_piers') ||
-        mn.includes('warzone_wrecks');
-      if (isGlobal) {
-        this.globalShadowCasters.push(m);
+    try {
+      const shadowRes = isWebGL2 && maxTex >= 4096 ? 2048 : 1024;
+      this.csm = new ShadowGenerator(shadowRes, this.sunLight);
+      if (isWebGL2) {
+        this.csm.usePercentageCloserFiltering = true;
+        this.csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
       } else {
-        this.localShadowCasters.push(m);
+        this.csm.useBlurExponentialShadowMap = false;
       }
-      this.csm.addShadowCaster(m, false);
+      this.csm.bias = 0.0006;
+      this.csm.normalBias = 0.018;
+      this.csm.darkness = 0.28;
+
+      this.globalShadowCasters.length = 0;
+      this.localShadowCasters.length = 0;
+      for (const m of this.world.shadowCasters) {
+        const mn = m.name.toLowerCase();
+        const isGlobal =
+          m.hasThinInstances ||
+          mn.includes('world_compounds') ||
+          mn.includes('archipelago_bridges') ||
+          mn.includes('naval_piers') ||
+          mn.includes('warzone_wrecks');
+        if (isGlobal) {
+          this.globalShadowCasters.push(m);
+        } else {
+          this.localShadowCasters.push(m);
+        }
+        this.csm.addShadowCaster(m, false);
+      }
+    } catch (err) {
+      console.warn('[Game] ShadowGenerator disabled for GPU compatibility:', err);
+      this.csm = null;
     }
 
-    const pipe = new DefaultRenderingPipeline('bf_cinematic_pipe', true, this.scene, [this.camera]);
-    pipe.fxaaEnabled = true;
-    pipe.samples = 2;
+    try {
+      const useHdrPipe = isWebGL2 && Boolean(caps.textureHalfFloatRender && caps.textureHalfFloatLinearFiltering);
+      const pipe = new DefaultRenderingPipeline('bf_cinematic_pipe', useHdrPipe, this.scene, [this.camera]);
+      pipe.fxaaEnabled = true;
+      pipe.samples = isWebGL2 && (caps.maxMSAASamples || 1) >= 2 ? 2 : 1;
 
-    pipe.imageProcessingEnabled = true;
-    pipe.imageProcessing.toneMappingEnabled = true;
-    pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-    pipe.imageProcessing.exposure = 1.08;
-    pipe.imageProcessing.contrast = 1.18;
+      pipe.imageProcessingEnabled = true;
+      pipe.imageProcessing.toneMappingEnabled = true;
+      pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+      pipe.imageProcessing.exposure = 1.08;
+      pipe.imageProcessing.contrast = 1.18;
 
-    const curves = new ColorCurves();
-    curves.shadowsHue = 216;
-    curves.shadowsDensity = 24;
-    curves.highlightsHue = 34;
-    curves.highlightsDensity = 24;
-    curves.globalSaturation = 12;
-    pipe.imageProcessing.colorCurvesEnabled = true;
-    pipe.imageProcessing.colorCurves = curves;
+      const curves = new ColorCurves();
+      curves.shadowsHue = 216;
+      curves.shadowsDensity = 24;
+      curves.highlightsHue = 34;
+      curves.highlightsDensity = 24;
+      curves.globalSaturation = 12;
+      pipe.imageProcessing.colorCurvesEnabled = true;
+      pipe.imageProcessing.colorCurves = curves;
 
-    pipe.bloomEnabled = true;
-    pipe.bloomThreshold = 0.88;
-    pipe.bloomWeight = 0.30;
-    pipe.bloomKernel = 48;
-    pipe.bloomScale = 0.5;
+      pipe.bloomEnabled = useHdrPipe;
+      pipe.bloomThreshold = 0.88;
+      pipe.bloomWeight = 0.30;
+      pipe.bloomKernel = 48;
+      pipe.bloomScale = 0.5;
 
-    pipe.sharpenEnabled = true;
-    pipe.sharpen.edgeAmount = 0.22;
-    pipe.sharpen.colorAmount = 1.0;
+      pipe.sharpenEnabled = isWebGL2;
+      pipe.sharpen.edgeAmount = 0.22;
+      pipe.sharpen.colorAmount = 1.0;
 
-    this.pipeline = pipe;
+      this.pipeline = pipe;
+    } catch (err) {
+      console.warn('[Game] Post-processing pipeline fallback active:', err);
+      this.pipeline = null;
+    }
   }
 
   private applyDaylightAtmosphere(): void {
@@ -502,6 +597,10 @@ export class BattlefieldGame {
   public applyGraphicsQuality(): void {
     const q = this.settings.quality;
     const dpr = window.devicePixelRatio || 1;
+    const isWebGL2 = this.engine.webGLVersion >= 2;
+    const caps = this.engine.getCaps();
+    const maxMsaa = isWebGL2 && (caps.maxMSAASamples || 1) >= 2 ? 2 : 1;
+    const supportsHdr = isWebGL2 && Boolean(caps.textureHalfFloatRender && caps.textureHalfFloatLinearFiltering);
     if (q === 'low') {
       this.engine.setHardwareScalingLevel(1.25);
       if (this.pipeline) {
@@ -513,17 +612,17 @@ export class BattlefieldGame {
     } else if (q === 'medium') {
       this.engine.setHardwareScalingLevel(1.0);
       if (this.pipeline) {
-        this.pipeline.bloomEnabled = true;
+        this.pipeline.bloomEnabled = supportsHdr;
         this.pipeline.sharpenEnabled = false;
-        this.pipeline.samples = 2;
+        this.pipeline.samples = maxMsaa;
       }
       if (this.csm) this.csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
     } else {
       this.engine.setHardwareScalingLevel(1 / Math.min(dpr, 1.5));
       if (this.pipeline) {
-        this.pipeline.bloomEnabled = true;
-        this.pipeline.sharpenEnabled = true;
-        this.pipeline.samples = 2;
+        this.pipeline.bloomEnabled = supportsHdr;
+        this.pipeline.sharpenEnabled = isWebGL2;
+        this.pipeline.samples = maxMsaa;
       }
       if (this.csm) this.csm.filteringQuality = ShadowGenerator.QUALITY_MEDIUM;
     }
@@ -704,19 +803,26 @@ export class BattlefieldGame {
     this.hud.showHitmarker(headshot, killed);
     this.audio.playHitmarker(headshot, killed);
   };
-  private readonly onVehicleDamagedCb = (veh: any, _dmg: number, attackerId: string, weaponName: string, isRear: boolean) => {
+  private readonly onVehicleDamagedCb = (
+    veh: any,
+    _dmg: number,
+    attackerId: string,
+    weaponName: string,
+    isCrit: boolean,
+    zoneLabel?: string
+  ) => {
     if (attackerId === 'player') {
       const isFriendlyVeh = veh.team === 'US' || (!veh.team && veh.homeTeam === 'US');
       if (isFriendlyVeh) return;
       const killed = veh.hp <= 0;
-      this.hud.showHitmarker(isRear, killed);
-      this.audio.playHitmarker(isRear, killed);
+      this.hud.showHitmarker(isCrit, killed);
+      this.audio.playHitmarker(isCrit, killed);
       if (killed) {
         this.player.addScore(350);
         this.hud.pushScoreEvent(`VEHICLE DESTROYED (${veh.name})`, 350, true);
         this.hud.pushKillFeed(this.player.stats.name, 'US', veh.name, veh.team ?? veh.homeTeam, weaponName, false);
-      } else if (isRear) {
-        this.hud.pushScoreEvent('REAR ARMOR CRITICAL HIT', 50);
+      } else if (isCrit) {
+        this.hud.pushScoreEvent(zoneLabel ? `CRITICAL HIT — ${zoneLabel}` : 'ARMOR CRITICAL HIT', 50);
       }
     }
   };
@@ -1330,6 +1436,81 @@ export class BattlefieldGame {
             pos: [Number(t.pos.x.toFixed(1)), Number(t.pos.y.toFixed(1)), Number(t.pos.z.toFixed(1))],
           })),
         };
+      },
+      getEngineCaps: () => {
+        const caps = this.engine.getCaps();
+        const glInfo = this.engine.getGlInfo();
+        return {
+          webGLVersion: this.engine.webGLVersion,
+          renderer: glInfo.renderer,
+          vendor: glInfo.vendor,
+          maxTextureSize: caps.maxTextureSize,
+          maxAnisotropy: caps.maxAnisotropy,
+          textureHalfFloatRender: caps.textureHalfFloatRender,
+          maxMSAASamples: caps.maxMSAASamples,
+          shadowsEnabled: Boolean(this.csm),
+          postFXEnabled: Boolean(this.pipeline),
+        };
+      },
+      getCompoundHitboxAudit: () => {
+        const byType: Record<string, { count: number; parts: string[] }> = {};
+        for (const v of this.vehicles.vehicles) {
+          if (!byType[v.type]) {
+            byType[v.type] = {
+              count: v.hitboxParts.length,
+              parts: v.hitboxParts.map((p) => `${p.name}(${p.zone}:${p.dmgMult}x${p.attach === 'turret' ? ':T' : ''})`),
+            };
+          }
+        }
+        return {
+          soldierZones: ['head', 'chest', 'abdomen', 'arm_l', 'arm_r', 'leg_l', 'leg_r'],
+          vehiclesByType: byType,
+        };
+      },
+      testCompoundRay: (ax: number, ay: number, az: number, bx: number, by: number, bz: number) => {
+        const { allSoldiers, vehTargets } = this.buildCombatTargets();
+        return this.ballistics.raycastCompoundTest(
+          new Vector3(ax, ay, az),
+          new Vector3(bx, by, bz),
+          allSoldiers,
+          vehTargets
+        );
+      },
+      setVehicleTurretYaw: (vehicleId: string, turretYaw: number) => {
+        const v = this.vehicles.vehicles.find((x) => x.id === vehicleId);
+        if (!v) return false;
+        v.turretYaw = turretYaw;
+        if (v.turretNode) v.turretNode.rotation.y = v.turretYaw - v.yaw;
+        return true;
+      },
+      getAINavAudit: () => this.ai.getNavAudit(),
+      triggerTestExplosion: (
+        x: number,
+        y: number,
+        z: number,
+        radius = 18,
+        maxDmg = 280,
+        fxScale = 3.2,
+        attackerTeam: 'US' | 'RU' = 'US'
+      ) => {
+        const { allSoldiers, vehTargets } = this.buildCombatTargets();
+        this.ballistics.applyExplosion(
+          new Vector3(x, y, z),
+          radius,
+          maxDmg,
+          2.2,
+          'environment',
+          attackerTeam,
+          'TEST DETONATION',
+          allSoldiers,
+          vehTargets,
+          this.player.position,
+          this.onPlayerShakeCb,
+          fxScale,
+          false,
+          false,
+          this.onPlayerSuppressCb
+        );
       },
       resetMatch: () => this.resetMatch(),
       setCamera: (x: number, y: number, z: number, tx: number, ty: number, tz: number) => {

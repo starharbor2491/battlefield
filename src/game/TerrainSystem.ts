@@ -80,26 +80,40 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
   }
 
   public override getUniforms(): {
-    ubo: { name: string; size: number; type: string }[];
+    ubo: { name: string; size: number; type: string; arraySize?: number }[];
+    fragment?: string;
   } {
     return {
       ubo: [
         { name: 'bfMapSize', size: 1, type: 'float' },
         { name: 'bfCraterCount', size: 1, type: 'float' },
+        { name: 'bfCraters', size: 4, type: 'vec4', arraySize: 16 },
       ],
+      fragment: `
+        #ifdef BF_TERRAIN_SPLAT
+          uniform float bfMapSize;
+          uniform float bfCraterCount;
+          uniform vec4 bfCraters[16];
+        #endif
+      `,
     };
   }
 
   public override bindForSubMesh(uniformBuffer: UniformBuffer, _scene: Scene, _engine: unknown): void {
     uniformBuffer.updateFloat('bfMapSize', MAP_SIZE);
     uniformBuffer.updateFloat('bfCraterCount', Math.min(16, this.craterIdx));
+    if (uniformBuffer.useUbo) {
+      uniformBuffer.updateFloatArray('bfCraters', this.craters);
+    }
     const eff = this._material.getEffect();
     if (eff) {
       eff.setTexture('bfMudSampler', this.mudTex);
       eff.setTexture('bfAsphaltSampler', this.asphaltTex);
       eff.setTexture('bfRockSampler', this.rockTex);
       eff.setTexture('bfSplatMaskSampler', this.splatMaskTex);
-      eff.setFloatArray4('bfCraters', this.craters);
+      if (!uniformBuffer.useUbo) {
+        eff.setFloatArray4('bfCraters', this.craters);
+      }
     }
   }
 
@@ -125,7 +139,6 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           uniform sampler2D bfAsphaltSampler;
           uniform sampler2D bfRockSampler;
           uniform sampler2D bfSplatMaskSampler;
-          uniform vec4 bfCraters[16];
 
           vec3 bfToLinear(vec3 srgb) {
             return pow(max(srgb, vec3(0.0001)), vec3(2.2));

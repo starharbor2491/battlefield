@@ -41,7 +41,7 @@ import { CircleResolveResult, DestructionSystem, SATResult } from './Destruction
 import { NavalMeshBuilder } from './NavalMeshBuilder';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
-import { HitTargetSoldier, HitTargetVehicle, WeaponBallistics } from './WeaponBallistics';
+import { CompoundHitboxPart, HitTargetSoldier, HitTargetVehicle, WeaponBallistics } from './WeaponBallistics';
 
 export interface VehicleInstance {
   id: string;
@@ -87,6 +87,7 @@ export interface VehicleInstance {
   halfWidth: number;
   halfLength: number;
   height: number;
+  hitboxParts: CompoundHitboxPart[];
   driverId: string | null; // 'player' | botId | null
   primaryCooldown: number;
   primaryReloadTime: number;
@@ -457,6 +458,85 @@ export class VehicleSystem {
     if (type === 'warship') return { hw: 3.20, hl: 14.80, h: 8.60 };
     if (type === 'submarine') return { hw: 2.10, hl: 12.60, h: 5.40 };
     return { hw: 1.45, hl: 5.20, h: 3.30 };
+  }
+
+  /**
+   * Builds silhouette-matched multi-part 3D compound hitboxes for each vehicle class:
+   * - Real empty-space silhouette cutouts (above tank glacis, under heli tail boom, above jet wingtips & sub bow!)
+   * - Independently rotating turret-attached zones (tank turret cheeks, rear bustle ammo rack, 120mm barrel, naval bow turrets)
+   * - Realistic directional armor multipliers (heavy sloped front glacis ricochets vs rear turbine/engine & ammo-rack crits!)
+   */
+  public buildCompoundHitboxes(type: VehicleType, turretPivotY = 0): CompoundHitboxPart[] {
+    if (type === 'tank') {
+      return [
+        { name: 'hull_glacis', zone: 'hull_front', cx: 0, cy: 0.86, cz: 2.05, hx: 1.56, hy: 0.62, hz: 1.25, attach: 'hull', dmgMult: 0.72, heavyArmor: true, label: 'FRONT GLACIS' },
+        { name: 'hull_center', zone: 'hull_side', cx: 0, cy: 0.90, cz: -0.05, hx: 1.48, hy: 0.66, hz: 1.05, attach: 'hull', dmgMult: 1.0, heavyArmor: true, label: 'SIDE ARMOR' },
+        { name: 'hull_engine', zone: 'engine', cx: 0, cy: 0.92, cz: -2.20, hx: 1.52, hy: 0.64, hz: 1.15, attach: 'hull', dmgMult: 1.65, critical: true, label: 'REAR ENGINE DECK' },
+        { name: 'track_left', zone: 'wheel', cx: -1.58, cy: 0.56, cz: 0.0, hx: 0.30, hy: 0.54, hz: 3.15, attach: 'hull', dmgMult: 0.92, label: 'PORT TRACK' },
+        { name: 'track_right', zone: 'wheel', cx: 1.58, cy: 0.56, cz: 0.0, hx: 0.30, hy: 0.54, hz: 3.15, attach: 'hull', dmgMult: 0.92, label: 'STARBOARD TRACK' },
+        { name: 'turret_front', zone: 'turret', cx: 0, cy: 2.04 - turretPivotY, cz: 0.65, hx: 1.24, hy: 0.44, hz: 0.95, attach: 'turret', dmgMult: 0.78, heavyArmor: true, label: 'TURRET ARMOR' },
+        { name: 'turret_ammo_rack', zone: 'ammo_rack', cx: 0, cy: 2.08 - turretPivotY, cz: -1.10, hx: 1.16, hy: 0.42, hz: 0.85, attach: 'turret', dmgMult: 1.75, critical: true, label: 'AMMO RACK' },
+        { name: 'main_barrel', zone: 'barrel', cx: 0, cy: 2.02 - turretPivotY, cz: 3.25, hx: 0.18, hy: 0.18, hz: 1.75, attach: 'turret', dmgMult: 0.65, label: 'MAIN CANNON' },
+      ];
+    }
+    if (type === 'jeep') {
+      return [
+        { name: 'hood_engine', zone: 'engine', cx: 0, cy: 0.92, cz: 1.52, hx: 0.96, hy: 0.46, hz: 0.82, attach: 'hull', dmgMult: 1.35, critical: true, label: 'ENGINE BLOCK' },
+        { name: 'crew_cabin', zone: 'cockpit', cx: 0, cy: 1.35, cz: -0.10, hx: 1.02, hy: 0.68, hz: 1.02, attach: 'hull', dmgMult: 1.15, label: 'CREW CABIN' },
+        { name: 'rear_cargo', zone: 'hull_rear', cx: 0, cy: 1.02, cz: -1.62, hx: 1.00, hy: 0.56, hz: 0.72, attach: 'hull', dmgMult: 1.25, label: 'REAR FUEL TANK' },
+        { name: 'wheels_left', zone: 'wheel', cx: -1.04, cy: 0.48, cz: 0.0, hx: 0.22, hy: 0.46, hz: 2.10, attach: 'hull', dmgMult: 0.85, label: 'LEFT WHEELS' },
+        { name: 'wheels_right', zone: 'wheel', cx: 1.04, cy: 0.48, cz: 0.0, hx: 0.22, hy: 0.46, hz: 2.10, attach: 'hull', dmgMult: 0.85, label: 'RIGHT WHEELS' },
+        { name: 'roof_gun', zone: 'turret', cx: 0, cy: 2.38 - turretPivotY, cz: 0.22, hx: 0.40, hy: 0.36, hz: 0.68, attach: 'turret', dmgMult: 1.10, label: 'ROOF TURRET' },
+      ];
+    }
+    if (type === 'helicopter') {
+      return [
+        { name: 'cockpit_nose', zone: 'cockpit', cx: 0, cy: 1.55, cz: 3.15, hx: 0.82, hy: 0.78, hz: 1.45, attach: 'hull', dmgMult: 1.45, critical: true, label: 'COCKPIT' },
+        { name: 'fuselage_engines', zone: 'engine', cx: 0, cy: 1.85, cz: 0.45, hx: 1.05, hy: 0.88, hz: 1.65, attach: 'hull', dmgMult: 1.40, critical: true, label: 'TURBINE ENGINES' },
+        { name: 'stub_wings', zone: 'wing', cx: 0, cy: 1.48, cz: 0.65, hx: 2.55, hy: 0.34, hz: 0.65, attach: 'hull', dmgMult: 1.0, label: 'WEAPON PYLONS' },
+        { name: 'tail_boom', zone: 'tail', cx: 0, cy: 1.92, cz: -3.20, hx: 0.42, hy: 0.46, hz: 2.15, attach: 'hull', dmgMult: 1.20, label: 'TAIL BOOM' },
+        { name: 'tail_rotor', zone: 'rotor', cx: 0, cy: 2.45, cz: -5.55, hx: 0.55, hy: 0.95, hz: 0.75, attach: 'hull', dmgMult: 1.65, critical: true, label: 'TAIL ROTOR' },
+        { name: 'main_rotor_hub', zone: 'rotor', cx: 0, cy: 3.25, cz: 0.95, hx: 1.15, hy: 0.36, hz: 1.15, attach: 'hull', dmgMult: 1.35, critical: true, label: 'ROTOR MAST' },
+      ];
+    }
+    if (type === 'jet') {
+      return [
+        { name: 'nose_cockpit', zone: 'cockpit', cx: 0, cy: 1.65, cz: 4.15, hx: 0.82, hy: 0.68, hz: 2.45, attach: 'hull', dmgMult: 1.45, critical: true, label: 'COCKPIT' },
+        { name: 'center_fuselage', zone: 'hull_side', cx: 0, cy: 1.52, cz: 0.35, hx: 1.18, hy: 0.66, hz: 2.25, attach: 'hull', dmgMult: 1.05, label: 'FUSELAGE' },
+        { name: 'afterburner_engine', zone: 'engine', cx: 0, cy: 1.48, cz: -3.85, hx: 1.02, hy: 0.64, hz: 2.15, attach: 'hull', dmgMult: 1.65, critical: true, label: 'JET TURBINE' },
+        { name: 'wing_left', zone: 'wing', cx: -3.35, cy: 1.42, cz: -0.65, hx: 2.25, hy: 0.24, hz: 1.85, attach: 'hull', dmgMult: 1.15, label: 'PORT WING' },
+        { name: 'wing_right', zone: 'wing', cx: 3.35, cy: 1.42, cz: -0.65, hx: 2.25, hy: 0.24, hz: 1.85, attach: 'hull', dmgMult: 1.15, label: 'STARBOARD WING' },
+        { name: 'vertical_tail', zone: 'tail', cx: 0, cy: 2.95, cz: -4.45, hx: 0.85, hy: 1.05, hz: 1.25, attach: 'hull', dmgMult: 1.15, label: 'TAIL FIN' },
+        { name: 'horizontal_stabs', zone: 'tail', cx: 0, cy: 1.45, cz: -4.85, hx: 2.55, hy: 0.22, hz: 0.95, attach: 'hull', dmgMult: 1.0, label: 'ELEVATORS' },
+      ];
+    }
+    if (type === 'patrol_boat') {
+      return [
+        { name: 'bow_hull', zone: 'hull_front', cx: 0, cy: 0.72, cz: 3.45, hx: 1.35, hy: 0.72, hz: 2.55, attach: 'hull', dmgMult: 0.90, label: 'BOW HULL' },
+        { name: 'stern_engines', zone: 'engine', cx: 0, cy: 0.72, cz: -3.35, hx: 1.72, hy: 0.72, hz: 2.85, attach: 'hull', dmgMult: 1.50, critical: true, label: 'WATERJET ENGINES' },
+        { name: 'armored_cabin', zone: 'bridge', cx: 0, cy: 1.98, cz: -0.35, hx: 1.22, hy: 0.68, hz: 1.95, attach: 'hull', dmgMult: 1.30, critical: true, label: 'BRIDGE CABIN' },
+        { name: 'bow_turret', zone: 'turret', cx: 0, cy: 0.45, cz: 0.35, hx: 0.55, hy: 0.45, hz: 0.95, attach: 'turret', dmgMult: 1.20, label: 'BOW AUTOCANNON' },
+      ];
+    }
+    if (type === 'warship') {
+      return [
+        { name: 'hull_bow', zone: 'hull_front', cx: 0, cy: 1.40, cz: 10.2, hx: 2.25, hy: 1.55, hz: 5.2, attach: 'hull', dmgMult: 0.82, heavyArmor: true, label: 'BOW ARMOR' },
+        { name: 'hull_mid', zone: 'hull_side', cx: 0, cy: 1.40, cz: 0.0, hx: 3.15, hy: 1.55, hz: 6.2, attach: 'hull', dmgMult: 1.0, heavyArmor: true, label: 'BELT ARMOR' },
+        { name: 'hull_stern_eng', zone: 'engine', cx: 0, cy: 1.35, cz: -10.5, hx: 2.75, hy: 1.45, hz: 4.8, attach: 'hull', dmgMult: 1.45, critical: true, label: 'PROPULSION BAY' },
+        { name: 'deckhouse_hangar', zone: 'hull_side', cx: 0, cy: 3.55, cz: -1.6, hx: 2.35, hy: 1.15, hz: 6.8, attach: 'hull', dmgMult: 1.15, label: 'SUPERSTRUCTURE' },
+        { name: 'aegis_bridge', zone: 'bridge', cx: 0, cy: 5.60, cz: 1.50, hx: 2.25, hy: 1.15, hz: 2.65, attach: 'hull', dmgMult: 1.55, critical: true, label: 'COMMAND BRIDGE' },
+        { name: 'radar_mast', zone: 'bridge', cx: 0, cy: 7.45, cz: 0.65, hx: 0.85, hy: 0.95, hz: 0.85, attach: 'hull', dmgMult: 1.25, label: 'RADAR MAST' },
+        { name: 'bow_gun_turret', zone: 'turret', cx: 0, cy: 0.95, cz: 0.95, hx: 1.05, hy: 0.92, hz: 2.35, attach: 'turret', dmgMult: 1.20, heavyArmor: true, label: 'NAVAL GUN TURRET' },
+      ];
+    }
+    // Submarine (Virginia / Yasen SSN)
+    return [
+      { name: 'pressure_hull_bow', zone: 'hull_front', cx: 0, cy: 0.15, cz: 8.6, hx: 1.85, hy: 1.55, hz: 4.8, attach: 'hull', dmgMult: 0.85, heavyArmor: true, label: 'BOW SONAR DOME' },
+      { name: 'pressure_hull_mid', zone: 'hull_side', cx: 0, cy: 0.25, cz: -0.6, hx: 2.05, hy: 1.65, hz: 6.2, attach: 'hull', dmgMult: 1.0, heavyArmor: true, label: 'PRESSURE HULL' },
+      { name: 'conning_sail', zone: 'sail', cx: 0, cy: 3.15, cz: 2.8, hx: 0.95, hy: 1.68, hz: 2.95, attach: 'hull', dmgMult: 1.35, critical: true, label: 'CONNING SAIL' },
+      { name: 'stern_propulsor', zone: 'engine', cx: 0, cy: -0.25, cz: -11.4, hx: 1.65, hy: 1.45, hz: 4.2, attach: 'hull', dmgMult: 1.60, critical: true, label: 'STERN PROPULSOR' },
+      { name: 'fairwater_planes', zone: 'wing', cx: 0, cy: 3.35, cz: 3.45, hx: 2.55, hy: 0.20, hz: 0.68, attach: 'hull', dmgMult: 1.05, label: 'DIVING PLANES' },
+    ];
   }
 
   private getCollisionRadius(type: VehicleType): number {
@@ -1412,6 +1492,7 @@ export class VehicleSystem {
       halfWidth: hullExt.hw,
       halfLength: hullExt.hl,
       height: hullExt.h,
+      hitboxParts: this.buildCompoundHitboxes(type, turretNode ? turretNode.position.y : 0),
       driverId: null,
       primaryCooldown: 0,
       primaryReloadTime: type === 'tank' ? 3.2 : type === 'jet' ? 0.055 : type === 'jeep' ? 0.095 : 0.11,
@@ -1580,6 +1661,7 @@ export class VehicleSystem {
       halfWidth: hullExt.hw,
       halfLength: hullExt.hl,
       height: hullExt.h,
+      hitboxParts: this.buildCompoundHitboxes(type, turretNode ? turretNode.position.y : 0),
       driverId: null,
       primaryCooldown: 0,
       primaryReloadTime: primaryReload,
@@ -1777,6 +1859,7 @@ export class VehicleSystem {
       halfWidth: t.halfWidth,
       halfLength: t.halfLength,
       height: t.height,
+      hitboxParts: t.hitboxParts,
       driverId: null,
       primaryCooldown: 0,
       primaryReloadTime: t.primaryReloadTime,
@@ -1969,38 +2052,77 @@ export class VehicleSystem {
 
   private cachedHitTargets: HitTargetVehicle[] = [];
   private activeDamageCb:
-    | ((veh: VehicleInstance, dmg: number, attackerId: string, weaponName: string, isRear: boolean) => void)
+    | ((
+        veh: VehicleInstance,
+        dmg: number,
+        attackerId: string,
+        weaponName: string,
+        isRear: boolean,
+        zoneLabel?: string
+      ) => void)
     | null = null;
 
   public getHitTargets(
-    onVehicleDamaged?: (veh: VehicleInstance, dmg: number, attackerId: string, weaponName: string, isRear: boolean) => void
+    onVehicleDamaged?: (
+      veh: VehicleInstance,
+      dmg: number,
+      attackerId: string,
+      weaponName: string,
+      isRear: boolean,
+      zoneLabel?: string
+    ) => void
   ): HitTargetVehicle[] {
     if (onVehicleDamaged) this.activeDamageCb = onVehicleDamaged;
     if (this.cachedHitTargets.length !== this.vehicles.length) {
-      this.cachedHitTargets = this.vehicles.map((v) => ({
-        id: v.id,
-        team: v.team,
-        position: v.position,
-        forward: new Vector3(Math.sin(v.yaw), 0, Math.cos(v.yaw)),
-        yaw: v.yaw,
-        radius: v.radius,
-        halfWidth: v.halfWidth,
-        halfLength: v.halfLength,
-        height: v.height,
-        alive: v.alive,
-        cmActive: v.cmActiveTimer > 0,
-        velocity: v.velocity,
-        onHit: (damage, attackerId, weaponName, _hitPos, isRearHit) => {
-          if (!v.alive) return;
-          v.hp -= damage;
-          v.lastAttackerId = attackerId;
-          v.lastWeaponName = weaponName;
-          this.activeDamageCb?.(v, damage, attackerId, weaponName, isRearHit);
-          if (v.hp <= 0) {
-            this.destroyVehicle(v);
-          }
-        },
-      }));
+      this.cachedHitTargets = this.vehicles.map((v) => {
+        const invMassScale = Math.min(1.8, 12.0 / Math.max(4.5, this.getVehicleMass(v.type)));
+        return {
+          id: v.id,
+          type: v.type,
+          team: v.team,
+          position: v.position,
+          forward: new Vector3(Math.sin(v.yaw), 0, Math.cos(v.yaw)),
+          yaw: v.yaw,
+          pitch: v.pitch,
+          roll: v.roll,
+          turretYaw: v.turretYaw,
+          turretPivotY: v.turretNode ? v.turretNode.position.y : 0,
+          turretPivotZ: v.turretNode ? v.turretNode.position.z : 0,
+          radius: v.radius,
+          halfWidth: v.halfWidth,
+          halfLength: v.halfLength,
+          height: v.height,
+          alive: v.alive,
+          cmActive: v.cmActiveTimer > 0,
+          velocity: v.velocity,
+          parts: v.hitboxParts,
+          applyBlastImpulse: (ix, iy, iz) => {
+            if (!v.alive) return;
+            const k = invMassScale;
+            v.velocity.x += Math.max(-14, Math.min(14, ix * k));
+            v.velocity.z += Math.max(-14, Math.min(14, iz * k));
+            if (v.type === 'helicopter' || v.type === 'jet') {
+              if (v.hasLiftedOff) {
+                v.velocity.y += Math.max(-6, Math.min(6, iy * k));
+                v.roll = Math.max(-0.85, Math.min(0.85, v.roll + (ix - iz) * 0.012 * k));
+              }
+            } else if (!isNavalVehicle(v.type)) {
+              // Subtle suspension shock rock on ground armor & jeeps
+              v.pitch = Math.max(-0.22, Math.min(0.22, v.pitch + iy * 0.018 * k));
+            }
+          },
+          onHit: (damage, attackerId, weaponName, _hitPos, isRearHit, zoneLabel) => {
+            if (!v.alive) return;
+            v.hp -= damage;
+            v.lastAttackerId = attackerId;
+            v.lastWeaponName = weaponName;
+            this.activeDamageCb?.(v, damage, attackerId, weaponName, isRearHit, zoneLabel);
+            if (v.hp <= 0) {
+              this.destroyVehicle(v);
+            }
+          },
+        };
+      });
     } else {
       for (let i = 0; i < this.vehicles.length; i++) {
         const v = this.vehicles[i];
@@ -2008,6 +2130,9 @@ export class VehicleSystem {
         t.team = v.team;
         t.alive = v.alive;
         t.yaw = v.yaw;
+        t.pitch = v.pitch;
+        t.roll = v.roll;
+        t.turretYaw = v.turretYaw;
         t.halfWidth = v.halfWidth;
         t.halfLength = v.halfLength;
         t.cmActive = v.cmActiveTimer > 0;

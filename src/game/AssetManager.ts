@@ -192,7 +192,7 @@ export class AssetManager {
     const entries = Object.entries(MODEL_MANIFEST);
     let done = 0;
 
-    const batchSize = 6;
+    const batchSize = 12;
     for (let i = 0; i < entries.length; i += batchSize) {
       const batch = entries.slice(i, i + batchSize);
       await Promise.all(
@@ -225,7 +225,8 @@ export class AssetManager {
     const tex = new Texture(url, this.scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
     tex.wrapU = Texture.WRAP_ADDRESSMODE;
     tex.wrapV = Texture.WRAP_ADDRESSMODE;
-    tex.anisotropicFilteringLevel = 8;
+    const maxAniso = this.scene.getEngine().getCaps().maxAnisotropy || 1;
+    tex.anisotropicFilteringLevel = Math.min(8, maxAniso);
     return tex;
   }
 
@@ -383,12 +384,13 @@ export class AssetManager {
   }
 
   /**
-   * Forces synchronous WebGL shader compilation for all materials on the provided meshes
-   * BEFORE exiting the loading screen so newly equipped weapons/vehicles NEVER render invisible!
+   * Time-sliced, browser-safe WebGL shader precompilation:
+   * Compiles unique material/mesh permutations in small batches of 4 with event-loop yields
+   * and a strict time budget so Chrome/ANGLE/Metal/Safari NEVER trigger GPU TDR or freeze at 98%!
    */
-  public async precompileMeshes(meshes: AbstractMesh[]): Promise<void> {
+  public async precompileMeshes(meshes: AbstractMesh[], maxMs = 3000): Promise<void> {
     const seen = new Set<string>();
-    const tasks: Promise<void>[] = [];
+    const queue: Mesh[] = [];
     for (const raw of meshes) {
       const m = raw instanceof InstancedMesh ? raw.sourceMesh : raw;
       if (!(m instanceof Mesh) || m.getTotalVertices() === 0 || !m.material) continue;
@@ -398,14 +400,22 @@ export class AssetManager {
       const key = `${m.material.uniqueId}_${m.skeleton ? 1 : 0}_${m.hasThinInstances ? 1 : 0}_${m.receiveShadows ? 1 : 0}_${nonUniform}_${m.isVerticesDataPresent(VertexBuffer.UVKind) ? 1 : 0}_${m.isVerticesDataPresent(VertexBuffer.ColorKind) ? 1 : 0}_${m.isVerticesDataPresent(VertexBuffer.TangentKind) ? 1 : 0}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      tasks.push(
-        m.material.forceCompilationAsync(m).catch(() => {
-          /* Non-fatal fallback */
-        })
-      );
+      queue.push(m);
     }
-    if (tasks.length > 0) {
-      await Promise.all(tasks);
+
+    const start = performance.now();
+    const BATCH = 4;
+    for (let i = 0; i < queue.length; i += BATCH) {
+      if (performance.now() - start > maxMs) break;
+      const slice = queue.slice(i, i + BATCH);
+      await Promise.all(
+        slice.map((m) =>
+          m.material!.forceCompilationAsync(m).catch(() => {
+            /* Non-fatal fallback */
+          })
+        )
+      );
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
   }
 
