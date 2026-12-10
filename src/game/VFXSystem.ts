@@ -13,7 +13,7 @@ import {
   Scene,
   StandardMaterial,
   Vector3,
-} from '@babylonjs/core';
+} from './babylon';
 
 interface PooledLightFlash {
   light: PointLight;
@@ -256,14 +256,14 @@ export class VFXSystem {
       });
     }
 
-    // Pre-allocate 2 pooled explosion PointLights held at intensity=0 (ZERO shader recompiles mid-combat!)
-    for (let i = 0; i < 2; i++) {
+    // Pre-allocate 1 pooled explosion PointLight held at intensity=0 (ZERO mid-combat shader recompile + cuts PBR light count!)
+    for (let i = 0; i < 1; i++) {
       const light = new PointLight(`exp_pool_light_${i}`, new Vector3(0, -100, 0), this.scene);
       light.diffuse = new Color3(1.0, 0.52, 0.14);
       light.specular = new Color3(1.0, 0.65, 0.25);
-      light.range = 34;
+      light.range = 36;
       light.intensity = 0;
-      this.lightPool.push({ light, age: 0, maxAge: 0.32, initialIntensity: 0, active: false });
+      this.lightPool.push({ light, age: 0, maxAge: 0.34, initialIntensity: 0, active: false });
     }
 
     // Pre-allocate 4 pooled supersonic blast shockwave domes (rim-only Fresnel Mach halo!) + ground Mach-stem rings (0 draw calls when idle!)
@@ -1050,6 +1050,50 @@ export class VFXSystem {
     this.rubbleLastCount = 0;
     this.rubbleMaster.thinInstanceCount = 0;
     this.rubbleMaster.setEnabled(false);
+  }
+
+  /** Full match-reset cleanup: kills all active blast sequences, shockwaves, pooled lights, burst queues & debris (ZERO cross-match leaks!) */
+  public reset(): void {
+    this.clearActiveDebris();
+    this.clearRubble();
+    for (let i = 0; i < this.blastSeqs.length; i++) {
+      this.blastSeqs[i].active = false;
+      this.blastSeqs[i].age = 0;
+      this.blastSeqs[i].stageMask = 0;
+    }
+    this.blastSeqCursor = 0;
+    for (let i = 0; i < this.shockPool.length; i++) {
+      const s = this.shockPool[i];
+      s.active = false;
+      s.age = 0;
+      s.domeMat.alpha = 0;
+      s.ringMat.alpha = 0;
+      s.dome.setEnabled(false);
+      s.ring.setEnabled(false);
+    }
+    this.shockCursor = 0;
+    for (let i = 0; i < this.lightPool.length; i++) {
+      const lf = this.lightPool[i];
+      lf.active = false;
+      lf.age = 0;
+      lf.light.intensity = 0;
+      lf.light.position.set(0, -100, 0);
+    }
+    this.lightCursor = 0;
+    for (const q of this.burstQueues.values()) {
+      q.length = 0;
+    }
+    const allPs = [
+      this.impactDirtPS, this.impactConcretePS, this.impactMetalPS, this.impactBloodPS,
+      this.expFirePS, this.expSmokePS, this.expDustPS, this.expEmbersPS,
+      this.megaShockDustPS, this.megaSmokePS, this.megaFirePS, this.megaCorePS,
+      this.levoFirePS, this.levoFlameCorePS, this.levoSmokePS, this.levoSparksPS,
+      this.smokeScreenPS, this.flaresPS, this.rocketTrailPS, this.waterSplashPS,
+    ];
+    for (let i = 0; i < allPs.length; i++) {
+      allPs[i].manualEmitCount = 0;
+      allPs[i].reset();
+    }
   }
 
   public getActiveDebrisCount(): number {

@@ -16,7 +16,7 @@ import {
   Vector3,
   VertexBuffer,
   VertexData,
-} from '@babylonjs/core';
+} from './babylon';
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
@@ -1205,6 +1205,7 @@ export class VehicleSystem {
       // Keep ALL exterior airframe, forward nose/radome (cock.0), chin intake & real sculpted landing gear (Object_7 & Object_9 on cock_2.0)!
       // Strip ONLY interior cockpit dials/seat clutter (Object_8, cock_2.1..4, ins.*, poly_34), stray -0.99m wheel.0 outlier,
       // and USAF single tail.0 on RU Su-35S so twin canted Flanker tails stand out!
+      const strippedMats = new Set<any>();
       const cleanJetMeshes = inst.meshes.filter((m) => {
         const mn = (m.material?.name ?? m.name).toLowerCase();
         if (
@@ -1214,13 +1215,20 @@ export class VehicleSystem {
           mn.includes('cock_2.4') ||
           mn.includes('ins.') ||
           mn.includes('poly_34') ||
-          mn.includes('wheel.0')
+          mn.includes('wheel.0') ||
+          (homeTeam === 'RU' && mn.includes('tail.0'))
         ) {
+          if (m.material) strippedMats.add(m.material);
+          m.dispose(false, false);
           return false;
         }
-        if (homeTeam === 'RU' && mn.includes('tail.0')) return false;
         return true;
       });
+      for (const sm of strippedMats) {
+        if (sm && !cleanJetMeshes.some((cm) => cm.material === sm)) {
+          sm.dispose(false, false);
+        }
+      }
 
       // Authentic Russian Air Force Flanker shark-blue/arctic-slate splinter camo applied BEFORE baking
       // so body.1/body.2/body.3/cft/cock.0/extra collapse into 1 single GPU draw call (zero USAF roundels!)
@@ -1269,6 +1277,7 @@ export class VehicleSystem {
         ruAirframeMat.roughness = 0.46;
         ruAirframeMat.backFaceCulling = false;
 
+        const replacedRuMats = new Set<any>();
         for (const jm of cleanJetMeshes) {
           const matName = (jm.material?.name ?? '').toLowerCase();
           if (matName.includes('glass')) continue;
@@ -1278,10 +1287,16 @@ export class VehicleSystem {
             matName.includes('cock.0') ||
             matName.includes('extra')
           ) {
+            if (jm.material && jm.material !== ruAirframeMat) replacedRuMats.add(jm.material);
             jm.material = ruAirframeMat;
           } else if (jm.material instanceof PBRMaterial) {
             const c = jm.material.albedoColor;
             jm.material.albedoColor = new Color3(c.r * 0.64, c.g * 0.78, c.b * 0.96);
+          }
+        }
+        for (const rm of replacedRuMats) {
+          if (rm && !cleanJetMeshes.some((cm) => cm.material === rm)) {
+            rm.dispose(false, false);
           }
         }
       }
@@ -2191,7 +2206,7 @@ export class VehicleSystem {
       v.targetSubDepth = 0;
       v.position.y = this.terrain.waterLevel - (v.type === 'warship' ? 1.6 : 1.0);
     } else {
-      const gY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+      const gY = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
       v.position.y = Math.max(this.terrain.waterLevel - 0.5, gY);
     }
     v.root.rotationQuaternion = null;
@@ -2497,7 +2512,7 @@ export class VehicleSystem {
         origin.z + dir.z * safeDist
       );
     }
-    const groundY = this.terrain.getWalkableHeightAt(this.tmpFireMuzzle.x, refY, this.tmpFireMuzzle.z).y;
+    const groundY = this.terrain.getWalkableY(this.tmpFireMuzzle.x, refY, this.tmpFireMuzzle.z);
     if (this.tmpFireMuzzle.y < groundY + 0.32) {
       this.tmpFireMuzzle.y = groundY + 0.32;
     }
@@ -3448,7 +3463,7 @@ export class VehicleSystem {
       }
     }
 
-    const candY = this.terrain.getWalkableHeightAt(nextX, v.position.y, nextZ).y;
+    const candY = this.terrain.getWalkableY(nextX, v.position.y, nextZ);
 
     // Exact 2D OBB-vs-OBB SAT + OBB-vs-Cylinder with realistic 0.42m chassis clearance & tiered destructible crushing!
     // Tanks crush walls, barriers, crates, barrels & trees at ANY moving/throttling speed; Humvees smash through crates & barrels!
@@ -3474,7 +3489,7 @@ export class VehicleSystem {
 
     v.position.x = Math.max(-borderLimit, Math.min(borderLimit, colRes.x));
     v.position.z = Math.max(-borderLimit, Math.min(borderLimit, colRes.z));
-    v.position.y = this.terrain.getWalkableHeightAt(v.position.x, candY, v.position.z).y;
+    v.position.y = this.terrain.getWalkableY(v.position.x, candY, v.position.z);
 
     if (colRes.hit) {
       // Smooth wall-tangent sliding (NEVER reverse-bounce into a trap!) + high-speed crash damage/explosion!
@@ -3568,7 +3583,7 @@ export class VehicleSystem {
           o.position.x = oPrevX;
           o.position.z = oPrevZ;
         }
-        o.position.y = this.terrain.getWalkableHeightAt(o.position.x, o.position.y, o.position.z).y;
+        o.position.y = this.terrain.getWalkableY(o.position.x, o.position.y, o.position.z);
       }
 
       const relVx = v.velocity.x - o.velocity.x;
@@ -3630,7 +3645,7 @@ export class VehicleSystem {
       );
       v.position.x = Math.max(-borderLimit, Math.min(borderLimit, postCol.x));
       v.position.z = Math.max(-borderLimit, Math.min(borderLimit, postCol.z));
-      v.position.y = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+      v.position.y = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
       norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
     }
 
@@ -3639,7 +3654,7 @@ export class VehicleSystem {
     if (wasSafeStart && postDepth > 1.85 && postDepth >= prevDepth) {
       v.position.x = prevX;
       v.position.z = prevZ;
-      v.position.y = this.terrain.getWalkableHeightAt(prevX, v.position.y, prevZ).y;
+      v.position.y = this.terrain.getWalkableY(prevX, v.position.y, prevZ);
       v.velocity.x *= -0.10;
       v.velocity.z *= -0.10;
       norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
@@ -3705,7 +3720,7 @@ export class VehicleSystem {
     }
     v.turretYaw = v.yaw;
 
-    const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+    const walkY = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
     const groundY = Math.max(this.terrain.waterLevel + 0.35, walkY);
     const grounded = v.position.y <= groundY + 0.08;
     if (v.position.y > groundY + 2.2) v.hasLiftedOff = true;
@@ -3773,7 +3788,7 @@ export class VehicleSystem {
     const nextZ = zz.next;
     let nextY = zy.next;
 
-    const nextWalkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
+    const nextWalkY = this.terrain.getWalkableY(nextX, nextY, nextZ);
     const minY = Math.max(this.terrain.waterLevel + 0.35, nextWalkY);
     if (nextY <= minY + 0.04) {
       const flipped = v.hasLiftedOff && (Math.abs(v.roll) > 0.88 || Math.abs(v.pitch) > 0.88);
@@ -3812,7 +3827,7 @@ export class VehicleSystem {
     );
     v.position.x = Math.max(-airLimit, Math.min(airLimit, colRes.x));
     v.position.z = Math.max(-airLimit, Math.min(airLimit, colRes.z));
-    const finalWalkY = this.terrain.getWalkableHeightAt(v.position.x, nextY, v.position.z).y;
+    const finalWalkY = this.terrain.getWalkableY(v.position.x, nextY, v.position.z);
     v.position.y = Math.max(Math.max(this.terrain.waterLevel + 0.35, finalWalkY), nextY);
 
     if (colRes.hit) {
@@ -3876,7 +3891,7 @@ export class VehicleSystem {
     const zy = stepZenoCeiling(prevY, v.velocity.y, dt, AI_HELI_CEILING_START, AI_HELI_CEILING_LIMIT);
     v.ceilingSlowFactor = zy.factor;
     let nextY = zy.next;
-    const walkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
+    const walkY = this.terrain.getWalkableY(nextX, nextY, nextZ);
     const minY = Math.max(this.terrain.waterLevel + 0.35, walkY);
     if (nextY < minY) {
       nextY = minY;
@@ -3922,7 +3937,7 @@ export class VehicleSystem {
     }
     const airbrake = v.flightThrottle <= 0.02 && throttleAdjust < -0.1;
 
-    const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+    const walkY = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
     const groundY = Math.max(this.terrain.waterLevel + 0.45, walkY);
     if (v.position.y > groundY + 3.2) v.hasLiftedOff = true;
 
@@ -4101,7 +4116,7 @@ export class VehicleSystem {
     const nextZ = zz.next;
     let nextY = zy.next;
 
-    const nextWalkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
+    const nextWalkY = this.terrain.getWalkableY(nextX, nextY, nextZ);
     const minY = Math.max(this.terrain.waterLevel + 0.45, nextWalkY);
     if (nextY <= minY + 0.08) {
       const hardImpact =
@@ -4518,7 +4533,7 @@ export class VehicleSystem {
             let nextZ = zz.next;
             let nextY = zy.next;
 
-            const walkY = this.terrain.getWalkableHeightAt(nextX, nextY, nextZ).y;
+            const walkY = this.terrain.getWalkableY(nextX, nextY, nextZ);
             const overOpenWater = walkY < this.terrain.waterLevel - 0.5;
             const floorY = overOpenWater ? this.terrain.waterLevel - 0.15 : walkY;
 
@@ -4574,7 +4589,7 @@ export class VehicleSystem {
             v.verticalSpeed = (v.position.y - prevY) / safeDt;
           } else {
             // Parked idle aircraft on base pad/runway
-            const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+            const walkY = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
             v.position.y = Math.max(this.terrain.waterLevel + 0.35, walkY);
             v.velocity.set(0, 0, 0);
             const levelDecay = Math.pow(0.04, dt);
@@ -4597,7 +4612,7 @@ export class VehicleSystem {
             const borderLimit = MAP_HALF - 8;
             const candX = Math.max(-borderLimit, Math.min(borderLimit, prevX + v.velocity.x * dt));
             const candZ = Math.max(-borderLimit, Math.min(borderLimit, prevZ + v.velocity.z * dt));
-            const candY = this.terrain.getWalkableHeightAt(candX, v.position.y, candZ).y;
+            const candY = this.terrain.getWalkableY(candX, v.position.y, candZ);
             const crushLevel: 0 | 1 | 2 = v.type === 'tank' ? 2 : hSpdSq > 16 ? 1 : 0;
             const colRes = this.destruction.resolveOBBCollisions(
               candX,
@@ -4614,7 +4629,7 @@ export class VehicleSystem {
             );
             v.position.x = Math.max(-borderLimit, Math.min(borderLimit, colRes.x));
             v.position.z = Math.max(-borderLimit, Math.min(borderLimit, colRes.z));
-            v.position.y = this.terrain.getWalkableHeightAt(v.position.x, candY, v.position.z).y;
+            v.position.y = this.terrain.getWalkableY(v.position.x, candY, v.position.z);
             if (colRes.hit) {
               const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
               if (vn < 0) {
@@ -4629,7 +4644,7 @@ export class VehicleSystem {
             }
             if (this.checkAirVehicleRamming(v)) continue;
           } else {
-            const walkY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+            const walkY = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
             v.position.y = walkY;
             v.velocity.set(0, 0, 0);
           }
@@ -4689,7 +4704,7 @@ export class VehicleSystem {
           v.landingGearNode.setEnabled(gearDown);
         }
       }
-      if (showRoot) {
+      if (showRoot && v.driverId === 'player') {
         v.root.computeWorldMatrix(true);
         if (v.turretNode) v.turretNode.computeWorldMatrix(true);
         if (v.barrelNode) v.barrelNode.computeWorldMatrix(true);

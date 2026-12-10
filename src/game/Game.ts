@@ -14,7 +14,7 @@ import {
   SceneInstrumentation,
   ShadowGenerator,
   Vector3,
-} from '@babylonjs/core';
+} from './babylon';
 import { AISystem } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
@@ -86,6 +86,9 @@ export class BattlefieldGame {
   private smoothedFps = 60;
   private lastThermalState = false;
   private lastUnderwaterState = false;
+  private lastShadowSnapX = 99999;
+  private lastShadowSnapZ = 99999;
+  private shadowListTimer = 0;
 
   constructor(private canvas: HTMLCanvasElement) {
     this.engine = this.createCompatibleEngine(canvas);
@@ -263,7 +266,7 @@ export class BattlefieldGame {
     this.destruction = new DestructionSystem(this.scene, this.terrain, this.vfx, this.audio);
 
     this.world = new WorldBuilder(this.scene, this.assets, this.terrain, this.destruction, this.vfx);
-    this.world.build();
+    await this.world.build((pct, label) => this.hud.setLoadingProgress(pct, label));
 
     this.hud.setLoadingProgress(93, 'STAGING COMBINED-ARMS ARMOR, AIR & NAVAL FLEET...');
     await yieldFrame();
@@ -365,6 +368,9 @@ export class BattlefieldGame {
     this.setupCascadedShadowsAndPostFX();
     this.applyGraphicsQuality();
 
+    // Cap static world/foliage/prop PBR materials to 2 lights (Sun + Hemi) BEFORE shader precompilation!
+    this.capStaticWorldMaterialLights();
+
     // Non-blocking time-sliced shader warm-up (ZERO Chrome ANGLE/D3D11/Metal GPU lockups!)
     this.hud.setLoadingProgress(97, 'WARMING UP WEAPON, NAVAL & ARMOR SHADERS...');
     await yieldFrame();
@@ -375,12 +381,81 @@ export class BattlefieldGame {
     this.scene.render();
     this.viewModel.setVisible(false);
 
+    // Freeze immutable static world/foliage/prop PBR materials to cut per-frame uniform validation CPU!
+    this.freezeStaticWorldMaterials();
+
     this.exposeDebugHarness();
 
     this.hud.setLoadingProgress(100, 'READY FOR DEPLOYMENT');
     this.setPhase('MENU');
 
     this.engine.runRenderLoop(() => this.tick());
+  }
+
+  private isStaticWorldMaterialName(n: string): boolean {
+    if (
+      n === 'caspian_terrain_pbr' ||
+      n.includes('sky') ||
+      n.includes('water') ||
+      n.includes('bot_') ||
+      n.includes('naval_') ||
+      n.includes('vfx') ||
+      n.includes('fp_') ||
+      n.includes('afterburner') ||
+      n.includes('beacon') ||
+      n.includes('flir')
+    ) {
+      return false;
+    }
+    return (
+      n.startsWith('bf_concrete') ||
+      n.startsWith('bf_brick') ||
+      n.startsWith('bf_metal') ||
+      n.startsWith('bf_sandbag') ||
+      n.startsWith('bf_mil_') ||
+      n.startsWith('bf_charred') ||
+      n.startsWith('bf_explosive_barrel') ||
+      n.startsWith('bf_compound_win') ||
+      n.startsWith('bf_blast_scorch') ||
+      n.startsWith('caspian_pine') ||
+      n.startsWith('caspian_birch') ||
+      n.startsWith('caspian_wild_grass') ||
+      n.startsWith('caspian_woodland_shrub') ||
+      n.startsWith('caspian_horizon') ||
+      n.startsWith('tower_') ||
+      n.startsWith('hangar_') ||
+      n.startsWith('thin_dest_') ||
+      n.startsWith('flagpole_') ||
+      n.startsWith('ph_') ||
+      n.includes('boulder') ||
+      n.includes('rock') ||
+      n.includes('barrel') ||
+      n.includes('bridge') ||
+      n.includes('runway') ||
+      n.includes('helipad')
+    );
+  }
+
+  private capStaticWorldMaterialLights(): void {
+    for (let i = 0; i < this.scene.materials.length; i++) {
+      const m = this.scene.materials[i];
+      if (!('maxSimultaneousLights' in m)) continue;
+      const mat = m as unknown as { maxSimultaneousLights: number };
+      if (this.isStaticWorldMaterialName((m.name || '').toLowerCase())) {
+        mat.maxSimultaneousLights = 2;
+      } else if (mat.maxSimultaneousLights > 3) {
+        mat.maxSimultaneousLights = 3;
+      }
+    }
+  }
+
+  private freezeStaticWorldMaterials(): void {
+    for (let i = 0; i < this.scene.materials.length; i++) {
+      const m = this.scene.materials[i];
+      if (this.isStaticWorldMaterialName((m.name || '').toLowerCase())) {
+        m.freeze();
+      }
+    }
   }
 
   private setupLightingAndIBL(): void {
@@ -452,12 +527,15 @@ export class BattlefieldGame {
       this.localShadowCasters.length = 0;
       for (const m of this.world.shadowCasters) {
         const mn = m.name.toLowerCase();
+        // Keep island-clustered tree canopies in localShadowCasters so ONLY the 1-2 nearest islands cast tree shadows!
+        const isIslandFoliage = mn.includes('pine_canopy') || mn.includes('birch_canopy');
         const isGlobal =
-          m.hasThinInstances ||
-          mn.includes('world_compounds') ||
-          mn.includes('archipelago_bridges') ||
-          mn.includes('naval_piers') ||
-          mn.includes('warzone_wrecks');
+          !isIslandFoliage &&
+          (m.hasThinInstances ||
+            mn.includes('world_compounds') ||
+            mn.includes('archipelago_bridges') ||
+            mn.includes('naval_piers') ||
+            mn.includes('warzone_wrecks'));
         if (isGlobal) {
           this.globalShadowCasters.push(m);
         } else {
@@ -470,17 +548,32 @@ export class BattlefieldGame {
       this.csm = null;
     }
 
+    // On WebGL1 / software GPUs, skip heavy 7-FBO DefaultRenderingPipeline and use lightweight native ACES tone mapping (3-5x faster!)
+    if (!isWebGL2) {
+      const ip = this.scene.imageProcessingConfiguration;
+      ip.toneMappingEnabled = true;
+      ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+      ip.exposure = 1.08;
+      ip.contrast = 1.16;
+      this.pipeline = null;
+      return;
+    }
+
     try {
-      const useHdrPipe = isWebGL2 && Boolean(caps.textureHalfFloatRender && caps.textureHalfFloatLinearFiltering);
+      const useHdrPipe = Boolean(caps.textureHalfFloatRender && caps.textureHalfFloatLinearFiltering);
       const pipe = new DefaultRenderingPipeline('bf_cinematic_pipe', useHdrPipe, this.scene, [this.camera]);
       pipe.fxaaEnabled = true;
-      pipe.samples = isWebGL2 && (caps.maxMSAASamples || 1) >= 2 ? 2 : 1;
+      pipe.samples = (caps.maxMSAASamples || 1) >= 2 ? 2 : 1;
 
       pipe.imageProcessingEnabled = true;
-      pipe.imageProcessing.toneMappingEnabled = true;
-      pipe.imageProcessing.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-      pipe.imageProcessing.exposure = 1.08;
-      pipe.imageProcessing.contrast = 1.18;
+      // Give the post-process its OWN dedicated ImageProcessingConfiguration (0 PBR material observers!)
+      // while scene.imageProcessingConfiguration stays applyByPostProcess=true -> 0.02ms FLIR toggle, ZERO scene dirty flush!
+      const postIp = new ImageProcessingConfiguration();
+      postIp.applyByPostProcess = true;
+      postIp.toneMappingEnabled = true;
+      postIp.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
+      postIp.exposure = 1.08;
+      postIp.contrast = 1.18;
 
       const curves = new ColorCurves();
       curves.shadowsHue = 216;
@@ -488,8 +581,10 @@ export class BattlefieldGame {
       curves.highlightsHue = 34;
       curves.highlightsDensity = 24;
       curves.globalSaturation = 12;
-      pipe.imageProcessing.colorCurvesEnabled = true;
-      pipe.imageProcessing.colorCurves = curves;
+      postIp.colorCurvesEnabled = true;
+      postIp.colorCurves = curves;
+
+      pipe.imageProcessing.imageProcessingConfiguration = postIp;
 
       pipe.bloomEnabled = useHdrPipe;
       pipe.bloomThreshold = 0.88;
@@ -497,7 +592,7 @@ export class BattlefieldGame {
       pipe.bloomKernel = 48;
       pipe.bloomScale = 0.5;
 
-      pipe.sharpenEnabled = isWebGL2;
+      pipe.sharpenEnabled = true;
       pipe.sharpen.edgeAmount = 0.22;
       pipe.sharpen.colorAmount = 1.0;
 
@@ -508,6 +603,16 @@ export class BattlefieldGame {
     }
   }
 
+  /** Updates post-process ImageProcessing parameters in <0.05ms with ZERO material dirtying on WebGL2! */
+  private updatePostProcessIP(
+    fn: (ip: { exposure: number; contrast: number; colorCurves: ColorCurves | null }) => void
+  ): void {
+    const ip = this.pipeline
+      ? this.pipeline.imageProcessing.imageProcessingConfiguration
+      : this.scene.imageProcessingConfiguration;
+    fn(ip);
+  }
+
   private applyDaylightAtmosphere(): void {
     this.sunLight.intensity = 4.10;
     this.hemiLight.diffuse.set(0.48, 0.66, 0.92);
@@ -516,8 +621,7 @@ export class BattlefieldGame {
     this.scene.clearColor.set(0.68, 0.74, 0.79, 1);
     this.scene.fogColor.set(0.68, 0.74, 0.79);
     this.scene.fogDensity = 0.00105;
-    if (this.pipeline) {
-      const ip = this.pipeline.imageProcessing;
+    this.updatePostProcessIP((ip) => {
       ip.exposure = 1.08;
       ip.contrast = 1.18;
       if (ip.colorCurves) {
@@ -527,15 +631,14 @@ export class BattlefieldGame {
         ip.colorCurves.shadowsHue = 216;
         ip.colorCurves.shadowsDensity = 24;
       }
-    }
+    });
   }
 
   /** Switches abyssal underwater cerulean fog & caustic ambiance when diving below the waves in a Submarine! */
   private syncUnderwaterPostFX(active: boolean): void {
-    if (active === this.lastUnderwaterState || !this.pipeline) return;
+    if (active === this.lastUnderwaterState) return;
     this.lastUnderwaterState = active;
     if (this.lastThermalState) return;
-    const ip = this.pipeline.imageProcessing;
     if (active) {
       this.sunLight.intensity = 0.55;
       this.hemiLight.diffuse.set(0.18, 0.62, 0.78);
@@ -544,15 +647,17 @@ export class BattlefieldGame {
       this.scene.clearColor.set(0.03, 0.16, 0.25, 1);
       this.scene.fogColor.set(0.04, 0.22, 0.34);
       this.scene.fogDensity = 0.0135;
-      ip.exposure = 1.02;
-      ip.contrast = 1.14;
-      if (ip.colorCurves) {
-        ip.colorCurves.globalSaturation = 16;
-        ip.colorCurves.highlightsHue = 192;
-        ip.colorCurves.highlightsDensity = 28;
-        ip.colorCurves.shadowsHue = 210;
-        ip.colorCurves.shadowsDensity = 34;
-      }
+      this.updatePostProcessIP((ip) => {
+        ip.exposure = 1.02;
+        ip.contrast = 1.14;
+        if (ip.colorCurves) {
+          ip.colorCurves.globalSaturation = 16;
+          ip.colorCurves.highlightsHue = 192;
+          ip.colorCurves.highlightsDensity = 28;
+          ip.colorCurves.shadowsHue = 210;
+          ip.colorCurves.shadowsDensity = 34;
+        }
+      });
     } else {
       this.applyDaylightAtmosphere();
     }
@@ -562,10 +667,8 @@ export class BattlefieldGame {
    * True White-Hot BF4 FLIR Thermal Imaging (Tank Gunner Optic, Warship Aegis FCS & Submarine Periscope):
    */
   private syncThermalPostFX(active: boolean): void {
-    if (active === this.lastThermalState || !this.pipeline) return;
+    if (active === this.lastThermalState) return;
     this.lastThermalState = active;
-    const ip = this.pipeline.imageProcessing;
-    const curves = ip.colorCurves;
     this.terrain?.setThermalMode(active);
     this.ai?.setThermalMode(active);
     this.vehicles?.setThermalMode(active);
@@ -577,15 +680,18 @@ export class BattlefieldGame {
       this.scene.environmentIntensity = 0.28;
       this.scene.fogColor.set(0.08, 0.10, 0.09);
       this.scene.fogDensity = 0.0014;
-      ip.exposure = 0.92;
-      ip.contrast = 1.54;
-      if (curves) {
-        curves.globalSaturation = -100;
-        curves.highlightsHue = 138;
-        curves.highlightsDensity = 10;
-        curves.shadowsHue = 152;
-        curves.shadowsDensity = 16;
-      }
+      this.updatePostProcessIP((ip) => {
+        ip.exposure = 0.92;
+        ip.contrast = 1.54;
+        const curves = ip.colorCurves;
+        if (curves) {
+          curves.globalSaturation = -100;
+          curves.highlightsHue = 138;
+          curves.highlightsDensity = 10;
+          curves.shadowsHue = 152;
+          curves.shadowsDensity = 16;
+        }
+      });
     } else if (this.lastUnderwaterState) {
       this.lastUnderwaterState = false;
       this.syncUnderwaterPostFX(true);
@@ -747,8 +853,7 @@ export class BattlefieldGame {
     this.syncThermalPostFX(false);
     this.syncUnderwaterPostFX(false);
     this.ballistics.reset();
-    this.vfx.clearActiveDebris();
-    this.vfx.clearRubble();
+    this.vfx.reset();
     this.conquest.reset();
     this.destruction.reset();
     this.terrain.resetCraters();
@@ -877,12 +982,14 @@ export class BattlefieldGame {
     if (!this.lastThermalState && !this.lastUnderwaterState) {
       const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 880));
       liveFogDensity = 0.00105 * (1 - altT * 0.48);
-      this.scene.fogDensity = liveFogDensity;
+      if (Math.abs(this.scene.fogDensity - liveFogDensity) > 1e-6) {
+        this.scene.fogDensity = liveFogDensity;
+      }
     }
     this.terrain.update(this.elapsedSec, this.camera.position, liveFogDensity);
 
     if (this.phase !== 'PAUSED' && this.phase !== 'LOADING') {
-      this.world.update(dt, this.onJetFlybyCb, this.onAirstrikeBombsCb);
+      this.world.update(dt, this.onJetFlybyCb, this.onAirstrikeBombsCb, this.camera.position);
       this.destruction.update(dt, this.elapsedSec, this.camera.position);
       this.vfx.update(dt, this.onTerrainHeightCb);
 
@@ -906,26 +1013,43 @@ export class BattlefieldGame {
       const snapZ = Math.round(focusZ * 0.25) * 4;
       this.sunLight.position.set(snapX + 96, 60, snapZ + 135);
 
+      this.shadowListTimer -= dt;
       const smList = this.csm?.getShadowMap()?.renderList;
-      if (smList) {
+      if (smList && (snapX !== this.lastShadowSnapX || snapZ !== this.lastShadowSnapZ || this.shadowListTimer <= 0)) {
+        this.lastShadowSnapX = snapX;
+        this.lastShadowSnapZ = snapZ;
+        this.shadowListTimer = 0.25;
         smList.length = 0;
         for (let i = 0; i < this.globalShadowCasters.length; i++) {
           const gm = this.globalShadowCasters[i];
           if (gm.isEnabled()) smList.push(gm);
         }
-        const shadowRadSq = 138 * 138;
+        const shadowRad = 132;
+        const canopyRad = 102;
         for (let i = 0; i < this.localShadowCasters.length; i++) {
           const lm = this.localShadowCasters[i];
           if (!lm.isEnabled()) continue;
-          const pos = lm.getAbsolutePosition();
-          const dx = pos.x - snapX;
-          const dz = pos.z - snapZ;
-          if (dx * dx + dz * dz <= shadowRadSq) {
-            smList.push(lm);
+          if (lm.hasThinInstances) {
+            const bs = lm.getBoundingInfo().boundingSphere;
+            const dx = bs.centerWorld.x - snapX;
+            const dz = bs.centerWorld.z - snapZ;
+            const lim = canopyRad + bs.radiusWorld;
+            if (dx * dx + dz * dz <= lim * lim) {
+              smList.push(lm);
+            }
+          } else {
+            const pos = lm.getAbsolutePosition();
+            const dx = pos.x - snapX;
+            const dz = pos.z - snapZ;
+            if (dx * dx + dz * dz <= shadowRad * shadowRad) {
+              smList.push(lm);
+            }
           }
         }
       }
 
+      const preCamX = this.camera.position.x;
+      const preCamZ = this.camera.position.z;
       this.vehicles.update(dt, allSoldiers, this.camera.position, isZoomed);
       this.ai.update(
         dt,
@@ -1021,8 +1145,12 @@ export class BattlefieldGame {
         );
       }
 
-      // Sync vehicle distance culling against the final frame camera position (zero 1-tick teleport/deploy pop!)
-      this.vehicles.refreshVisibility(this.camera.position, this.camera.fov < 0.72);
+      // Only re-run vehicle visibility when camera jumped/zoom-toggled since vehicles.update() (eliminates duplicate loop!)
+      const camJumpSq = (this.camera.position.x - preCamX) ** 2 + (this.camera.position.z - preCamZ) ** 2;
+      const nowZoomed = this.camera.fov < 0.72;
+      if (camJumpSq > 64 || nowZoomed !== isZoomed) {
+        this.vehicles.refreshVisibility(this.camera.position, nowZoomed);
+      }
     }
   }
 

@@ -17,7 +17,7 @@ import {
   TransformNode,
   Vector3,
   VertexBuffer,
-} from '@babylonjs/core';
+} from './babylon';
 import '@babylonjs/loaders/glTF';
 
 export interface InstantiatedAsset {
@@ -29,7 +29,6 @@ export interface InstantiatedAsset {
 export interface LoadedPBRTextures {
   grassDiff: Texture;
   grassNor: Texture;
-  grassRough: Texture;
   mudDiff: Texture;
   mudNor: Texture;
   asphaltDiff: Texture;
@@ -48,7 +47,6 @@ export interface LoadedPBRTextures {
   barkNor: Texture;
   cliffDiff: Texture;
   cliffNor: Texture;
-  fabricDiff: Texture;
   fabricNor: Texture;
 }
 
@@ -74,13 +72,11 @@ const MODEL_MANIFEST: Record<string, string> = {
   prop_ammo_box: './models/prop_ammo_box.glb',
   prop_medkit: './models/prop_medkit.glb',
   prop_radio: './models/prop_radio.glb',
-  prop_crate: './models/prop_crate.glb',
   ph_barrier: './models/ph/concrete_road_barrier/concrete_road_barrier_1k.gltf',
   ph_crate: './models/ph/wooden_military_crate/wooden_military_crate_1k.gltf',
   ph_barrel: './models/ph/Barrel_01/Barrel_01_1k.gltf',
   ph_boulder: './models/ph/rock_09/rock_09_1k.gltf',
   ph_rock: './models/ph/rock_07/rock_07_1k.gltf',
-  ph_shrub: './models/ph/shrub_03/shrub_03_1k.gltf',
 };
 
 /** Exact verified rotY aligning each Sketchfab weapon/vehicle nose/muzzle cleanly down +Z */
@@ -166,7 +162,6 @@ export class AssetManager {
     this.textures = {
       grassDiff: this.loadTex('./textures/grass_diff.jpg'),
       grassNor: this.loadTex('./textures/grass_nor.jpg'),
-      grassRough: this.loadTex('./textures/grass_rough.jpg'),
       mudDiff: this.loadTex('./textures/mud_diff.jpg'),
       mudNor: this.loadTex('./textures/mud_nor.jpg'),
       asphaltDiff: this.loadTex('./textures/asphalt_diff.jpg'),
@@ -185,7 +180,6 @@ export class AssetManager {
       barkNor: this.loadTex('./textures/bark_nor.jpg'),
       cliffDiff: this.loadTex('./textures/cliff_diff.jpg'),
       cliffNor: this.loadTex('./textures/cliff_nor.jpg'),
-      fabricDiff: this.loadTex('./textures/fabric_diff.jpg'),
       fabricNor: this.loadTex('./textures/fabric_nor.jpg'),
     };
 
@@ -331,27 +325,23 @@ export class AssetManager {
             }
             mat.metallic = Math.min(mat.metallic ?? 0.28, 0.48);
             mat.roughness = Math.max(mat.roughness ?? 0.64, 0.46);
-            mat.environmentIntensity = key === 'heli_ru' ? 1.15 : 0.86;
-            if (key === 'heli_ru' && mat.albedoColor) {
-              // Lift Mi-28N dark charcoal hull slightly so panel lines read crisply against golden sky
+            mat.environmentIntensity = key === 'heli_ru' || key === 'heli_us' || key === 'truck' ? 1.15 : 0.90;
+            if ((key === 'heli_ru' || key === 'heli_us' || key === 'truck') && mat.albedoColor) {
+              // Lift crushed charcoal/olive hulls (Apache, Mi-28N, Supply Truck) so panel lines & camouflage read crisply!
+              const boost = key === 'truck' ? 1.55 : 1.48;
+              const floor = key === 'truck' ? 0.14 : 0.10;
               mat.albedoColor = new Color3(
-                Math.min(1, mat.albedoColor.r * 1.45 + 0.08),
-                Math.min(1, mat.albedoColor.g * 1.48 + 0.09),
-                Math.min(1, mat.albedoColor.b * 1.42 + 0.07)
+                Math.min(1, Math.max(floor, mat.albedoColor.r * boost + 0.06)),
+                Math.min(1, Math.max(floor, mat.albedoColor.g * boost + 0.07)),
+                Math.min(1, Math.max(floor * 0.92, mat.albedoColor.b * boost + 0.05))
               );
+              mat.roughness = Math.max(0.48, Math.min(0.68, mat.roughness));
             }
           }
-        } else if (key === 'ph_shrub') {
-          mat.metallicTexture = null;
-          mat.microSurfaceTexture = null;
-          mat.albedoColor = new Color3(0.52, 0.60, 0.42);
-          mat.metallic = 0.0;
-          mat.roughness = 0.96;
-          mat.specularIntensity = 0.06;
-          mat.backFaceCulling = false;
-          mat.transparencyMode = PBRMaterial.PBRMATERIAL_OPAQUE;
-          mat.environmentIntensity = 0.40;
         } else if (key === 'ph_boulder' || key === 'ph_rock') {
+          if (mat.albedoTexture && mat.albedoTexture !== this.graniteRockTex) mat.albedoTexture.dispose();
+          if (mat.metallicTexture) mat.metallicTexture.dispose();
+          if (mat.microSurfaceTexture) mat.microSurfaceTexture.dispose();
           mat.metallicTexture = null;
           mat.microSurfaceTexture = null;
           mat.albedoTexture = this.getGraniteRockTexture();
@@ -360,6 +350,15 @@ export class AssetManager {
           mat.roughness = 0.96;
           mat.specularIntensity = 0.05;
           mat.environmentIntensity = 0.44;
+          mat.maxSimultaneousLights = 2;
+        } else if (key === 'ph_barrel') {
+          if (mat.albedoTexture) mat.albedoTexture.dispose();
+          if (mat.metallicTexture) mat.metallicTexture.dispose();
+          if (mat.microSurfaceTexture) mat.microSurfaceTexture.dispose();
+          mat.albedoTexture = null;
+          mat.metallicTexture = null;
+          mat.microSurfaceTexture = null;
+          mat.maxSimultaneousLights = 2;
         } else if (key.startsWith('env_tree')) {
           const c = mat.albedoColor ?? Color3.White();
           mat.albedoColor = new Color3(c.r * 0.72, c.g * 0.76, c.b * 0.66);
@@ -602,7 +601,8 @@ export class AssetManager {
     key: string,
     transforms: { pos: Vector3; rotY: number; scale: number; pitch?: number; roll?: number }[],
     targetHeight: number,
-    shadowCasters?: Mesh[]
+    shadowCasters?: Mesh[],
+    clusterByIslandFn?: (x: number, z: number) => string
   ): Mesh[] {
     const container = this.containers.get(key);
     if (!container || transforms.length === 0) return [];
@@ -614,8 +614,29 @@ export class AssetManager {
     this.normalizeTransform(inst.root, { targetHeight, groundAtZero: true });
     this.forceUpdateHierarchy(inst.root);
 
+    // Group transforms by island cluster so off-screen islands are automatically frustum-culled!
+    const groups = new Map<string, typeof transforms>();
+    if (clusterByIslandFn) {
+      for (let i = 0; i < transforms.length; i++) {
+        const t = transforms[i];
+        const gid = clusterByIslandFn(t.pos.x, t.pos.z);
+        let arr = groups.get(gid);
+        if (!arr) {
+          arr = [];
+          groups.set(gid, arr);
+        }
+        arr.push(t);
+      }
+    } else {
+      groups.set('all', transforms);
+    }
+
     const createdMasters: Mesh[] = [];
     const childMeshes = inst.root.getChildMeshes(false).filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
+    const worldMat = new Matrix();
+    const combined = new Matrix();
+    const tmpScale = new Vector3();
+    const tmpQuat = new Quaternion();
 
     for (const mesh of childMeshes) {
       mesh.computeWorldMatrix(true);
@@ -626,32 +647,38 @@ export class AssetManager {
       mesh.rotation.set(0, 0, 0);
       mesh.scaling.set(1, 1, 1);
 
-      const matBuffer = new Float32Array(transforms.length * 16);
-      const worldMat = new Matrix();
-      const combined = new Matrix();
-
-      for (let i = 0; i < transforms.length; i++) {
-        const t = transforms[i];
-        Matrix.ComposeToRef(
-          new Vector3(t.scale, t.scale, t.scale),
-          Quaternion.RotationYawPitchRoll(t.rotY, t.pitch ?? 0, t.roll ?? 0),
-          t.pos,
-          worldMat
-        );
-        localToRoot.multiplyToRef(worldMat, combined);
-        combined.copyToArray(matBuffer, i * 16);
-      }
-
       if (mesh.material) {
         mesh.material.backFaceCulling = false;
+        if (mesh.material instanceof PBRMaterial || mesh.material instanceof StandardMaterial) {
+          mesh.material.maxSimultaneousLights = 2;
+        }
       }
-      mesh.thinInstanceSetBuffer('matrix', matBuffer, 16, true);
-      mesh.thinInstanceRefreshBoundingInfo(true);
-      mesh.receiveShadows = true;
-      mesh.isPickable = false;
-      mesh.alwaysSelectAsActiveMesh = true;
-      if (shadowCasters) shadowCasters.push(mesh);
-      createdMasters.push(mesh);
+
+      let firstGroup = true;
+      for (const [gid, gList] of groups) {
+        const targetMesh = firstGroup ? mesh : mesh.clone(`${mesh.name}_${gid}`, null, true)!;
+        if (!firstGroup) targetMesh.material = mesh.material;
+        firstGroup = false;
+
+        const matBuffer = new Float32Array(gList.length * 16);
+        for (let i = 0; i < gList.length; i++) {
+          const t = gList[i];
+          tmpScale.set(t.scale, t.scale, t.scale);
+          Quaternion.RotationYawPitchRollToRef(t.rotY, t.pitch ?? 0, t.roll ?? 0, tmpQuat);
+          Matrix.ComposeToRef(tmpScale, tmpQuat, t.pos, worldMat);
+          localToRoot.multiplyToRef(worldMat, combined);
+          combined.copyToArray(matBuffer, i * 16);
+        }
+
+        targetMesh.thinInstanceSetBuffer('matrix', matBuffer, 16, true);
+        targetMesh.thinInstanceRefreshBoundingInfo(true);
+        targetMesh.receiveShadows = true;
+        targetMesh.isPickable = false;
+        targetMesh.alwaysSelectAsActiveMesh = false;
+        targetMesh.freezeWorldMatrix();
+        if (shadowCasters) shadowCasters.push(targetMesh);
+        createdMasters.push(targetMesh);
+      }
     }
 
     inst.root.dispose();
@@ -681,6 +708,10 @@ export class AssetManager {
     const buffers: Float32Array[] = [];
     const origBuffers: Float32Array[] = [];
     const childMeshes = inst.root.getChildMeshes(false).filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
+    const worldMat = new Matrix();
+    const combined = new Matrix();
+    const tmpScale = new Vector3();
+    const tmpQuat = new Quaternion();
 
     for (const mesh of childMeshes) {
       mesh.computeWorldMatrix(true);
@@ -692,29 +723,27 @@ export class AssetManager {
       mesh.scaling.set(1, 1, 1);
 
       const matBuffer = new Float32Array(transforms.length * 16);
-      const worldMat = new Matrix();
-      const combined = new Matrix();
-
       for (let i = 0; i < transforms.length; i++) {
         const t = transforms[i];
-        Matrix.ComposeToRef(
-          new Vector3(t.scale, t.scale, t.scale),
-          Quaternion.RotationYawPitchRoll(t.rotY, t.pitch ?? 0, t.roll ?? 0),
-          t.pos,
-          worldMat
-        );
+        tmpScale.set(t.scale, t.scale, t.scale);
+        Quaternion.RotationYawPitchRollToRef(t.rotY, t.pitch ?? 0, t.roll ?? 0, tmpQuat);
+        Matrix.ComposeToRef(tmpScale, tmpQuat, t.pos, worldMat);
         localToRoot.multiplyToRef(worldMat, combined);
         combined.copyToArray(matBuffer, i * 16);
       }
 
       if (mesh.material) {
         mesh.material.backFaceCulling = false;
+        if (mesh.material instanceof PBRMaterial || mesh.material instanceof StandardMaterial) {
+          mesh.material.maxSimultaneousLights = 2;
+        }
       }
       mesh.thinInstanceSetBuffer('matrix', matBuffer, 16, false);
       mesh.thinInstanceRefreshBoundingInfo(true);
       mesh.receiveShadows = true;
       mesh.isPickable = false;
-      mesh.alwaysSelectAsActiveMesh = true;
+      mesh.alwaysSelectAsActiveMesh = false;
+      mesh.freezeWorldMatrix();
       if (shadowCasters) shadowCasters.push(mesh);
       meshes.push(mesh);
       buffers.push(matBuffer);

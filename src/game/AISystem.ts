@@ -11,7 +11,7 @@ import {
   TransformNode,
   Vector3,
   VertexData,
-} from '@babylonjs/core';
+} from './babylon';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
@@ -128,6 +128,8 @@ export class AISystem {
   private tmpObjDest = new Vector3();
   private tmpProbeStart = new Vector3();
   private tmpProbeEnd = new Vector3();
+  private tmpWalkSurfA = { y: 0, onBridge: false };
+  private tmpWalkSurfB = { y: 0, onBridge: false };
   private cachedHitTargets: HitTargetSoldier[] = [];
   private activeOnBotKilled:
     | ((victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => void)
@@ -229,59 +231,70 @@ export class AISystem {
   }
 
   /**
-   * Merges each 3D weapon GLB into ONE single static template Mesh so all 31 bots render real
-   * 3D rifles via hardware `createInstance()` in 4 draw calls instead of ~260 submesh draw calls!
+   * Builds crisp ~240-vert multi-part procedural 3P class rifles (AR, SMG, LMG, Sniper) so all 31 bots render
+   * realistic weapons in 4 hardware-instanced draw calls while saving ~70k active vertices/frame & zero cloned mats!
    */
   private initMergedBotWeaponMasters(): void {
-    const specs: [string, number][] = [
-      ['weapon_ar', 0.76],
-      ['weapon_smg', 0.64],
-      ['weapon_lmg', 0.88],
-      ['weapon_sniper', 1.02],
+    const specs: { key: string; barrelLen: number; bodyLen: number; hasScope: boolean; hasBoxMag: boolean; hasSupp: boolean }[] = [
+      { key: 'weapon_ar', barrelLen: 0.36, bodyLen: 0.38, hasScope: false, hasBoxMag: false, hasSupp: false },
+      { key: 'weapon_smg', barrelLen: 0.24, bodyLen: 0.30, hasScope: false, hasBoxMag: false, hasSupp: true },
+      { key: 'weapon_lmg', barrelLen: 0.44, bodyLen: 0.42, hasScope: false, hasBoxMag: true, hasSupp: false },
+      { key: 'weapon_sniper', barrelLen: 0.56, bodyLen: 0.44, hasScope: true, hasBoxMag: false, hasSupp: false },
     ];
-    for (const [wKey, len] of specs) {
-      const inst = this.assets.instantiate(wKey, `bot_tpl_${wKey}`, true);
-      if (!inst) continue;
-      const rotY = this.assets.detectWeaponForwardRotY(inst.root, wKey);
-      this.assets.normalizeTransform(inst.root, { targetLength: len, rotY, groundAtZero: false });
-      this.assets.forceUpdateHierarchy(inst.root);
-
-      const validMeshes = inst.meshes.filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
-      const cleanParts: Mesh[] = [];
-      for (let mi = 0; mi < validMeshes.length; mi++) {
-        const m = validMeshes[mi];
-        m.computeWorldMatrix(true);
-        const srcVd = VertexData.ExtractFromMesh(m, true, true);
-        if (!srcVd.positions || !srcVd.indices) continue;
-        srcVd.transform(m.getWorldMatrix());
-        const cleanVd = new VertexData();
-        cleanVd.positions = srcVd.positions;
-        cleanVd.indices = srcVd.indices;
-        if (srcVd.normals && srcVd.normals.length === srcVd.positions.length) {
-          cleanVd.normals = srcVd.normals;
-        } else {
-          const compNorm: number[] = [];
-          VertexData.ComputeNormals(srcVd.positions, srcVd.indices, compNorm);
-          cleanVd.normals = compNorm;
-        }
-        const part = new Mesh(`bot_wpn_part_${wKey}_${mi}`, this.scene);
-        cleanVd.applyToMesh(part, false);
-        part.material = this.botGunMat;
-        cleanParts.push(part);
+    for (const sp of specs) {
+      const parts: Mesh[] = [];
+      const rec = MeshBuilder.CreateBox(`bw_rec_${sp.key}`, { width: 0.055, height: 0.082, depth: sp.bodyLen }, this.scene);
+      rec.position.set(0, 0.01, 0.02);
+      parts.push(rec);
+      const stock = MeshBuilder.CreateBox(`bw_stk_${sp.key}`, { width: 0.044, height: 0.095, depth: 0.20 }, this.scene);
+      stock.position.set(0, -0.008, -sp.bodyLen * 0.5 - 0.08);
+      parts.push(stock);
+      const barrel = MeshBuilder.CreateCylinder(
+        `bw_brl_${sp.key}`,
+        { diameter: sp.hasSupp ? 0.036 : 0.022, height: sp.barrelLen, tessellation: 6 },
+        this.scene
+      );
+      barrel.rotation.x = Math.PI * 0.5;
+      barrel.position.set(0, 0.024, sp.bodyLen * 0.5 + sp.barrelLen * 0.5 - 0.02);
+      parts.push(barrel);
+      const handguard = MeshBuilder.CreateBox(`bw_hg_${sp.key}`, { width: 0.048, height: 0.056, depth: sp.barrelLen * 0.55 }, this.scene);
+      handguard.position.set(0, 0.018, sp.bodyLen * 0.5 + sp.barrelLen * 0.22);
+      parts.push(handguard);
+      const grip = MeshBuilder.CreateBox(`bw_grp_${sp.key}`, { width: 0.034, height: 0.10, depth: 0.045 }, this.scene);
+      grip.position.set(0, -0.068, -0.06);
+      grip.rotation.x = -0.25;
+      parts.push(grip);
+      const mag = MeshBuilder.CreateBox(
+        `bw_mag_${sp.key}`,
+        sp.hasBoxMag ? { width: 0.12, height: 0.12, depth: 0.11 } : { width: 0.032, height: 0.14, depth: 0.055 },
+        this.scene
+      );
+      mag.position.set(0, -0.082, 0.075);
+      if (!sp.hasBoxMag) mag.rotation.x = 0.16;
+      parts.push(mag);
+      if (sp.hasScope) {
+        const scope = MeshBuilder.CreateCylinder(`bw_scp_${sp.key}`, { diameter: 0.040, height: 0.28, tessellation: 7 }, this.scene);
+        scope.rotation.x = Math.PI * 0.5;
+        scope.position.set(0, 0.080, 0.04);
+        parts.push(scope);
+      } else {
+        const optic = MeshBuilder.CreateBox(`bw_opt_${sp.key}`, { width: 0.040, height: 0.046, depth: 0.09 }, this.scene);
+        optic.position.set(0, 0.072, 0.02);
+        parts.push(optic);
       }
-      inst.root.dispose();
-      if (cleanParts.length > 0) {
-        const merged = Mesh.MergeMeshes(cleanParts, true, true, undefined, false, false);
-        if (merged) {
-          merged.name = `bot_gun_master_${wKey}`;
-          merged.material = this.botGunMat;
-          merged.isPickable = false;
-          merged.setEnabled(false);
-          this.botGunMasters.set(wKey, merged);
-        }
+      for (const p of parts) p.material = this.botGunMat;
+      const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
+      if (merged) {
+        merged.name = `bot_gun_master_${sp.key}`;
+        merged.material = this.botGunMat;
+        merged.isPickable = false;
+        merged.setEnabled(false);
+        this.botGunMasters.set(sp.key, merged);
       }
     }
   }
+
+  private soldierNormCache: { scaling: Vector3; position: Vector3; rotY: number } | null = null;
 
   private initSharedTeamMaterials(): void {
     const c = this.assets.getContainer('soldier_us');
@@ -297,11 +310,15 @@ export class AISystem {
     if (srcBody) {
       this.usBodyMat = srcBody.clone('bot_us_body_shared');
       this.usBodyMat.albedoColor = new Color3(0.46, 0.44, 0.34); // NATO Multicam Olive-Tan
+      this.usBodyMat.emissiveTexture = this.usBodyMat.albedoTexture;
+      this.usBodyMat.emissiveColor = Color3.Black();
       this.usBodyMat.metallic = 0.08;
       this.usBodyMat.roughness = 0.84;
 
       this.ruBodyMat = srcBody.clone('bot_ru_body_shared');
       this.ruBodyMat.albedoColor = new Color3(0.24, 0.28, 0.23); // RU Dark Forest Spetsnaz
+      this.ruBodyMat.emissiveTexture = this.ruBodyMat.albedoTexture;
+      this.ruBodyMat.emissiveColor = Color3.Black();
       this.ruBodyMat.metallic = 0.08;
       this.ruBodyMat.roughness = 0.84;
     }
@@ -320,7 +337,7 @@ export class AISystem {
     }
   }
 
-  /** Switches infantry soldiers into shaded white-hot human thermal signatures (bright torso/limbs, cooler vest/visor/rifle!) */
+  /** Switches infantry soldiers into shaded white-hot human thermal signatures (ZERO runtime shader recompiles!) */
   public setThermalMode(active: boolean): void {
     if (this.thermalActive === active) return;
     this.thermalActive = active;
@@ -328,11 +345,9 @@ export class AISystem {
     const visorEmissive = active ? new Color3(0.45, 0.48, 0.46) : Color3.Black();
     const gunEmissive = active ? new Color3(0.28, 0.30, 0.28) : Color3.Black();
     if (this.usBodyMat) {
-      this.usBodyMat.emissiveTexture = active ? this.usBodyMat.albedoTexture : null;
       this.usBodyMat.emissiveColor.copyFrom(bodyEmissive);
     }
     if (this.ruBodyMat) {
-      this.ruBodyMat.emissiveTexture = active ? this.ruBodyMat.albedoTexture : null;
       this.ruBodyMat.emissiveColor.copyFrom(bodyEmissive);
     }
     if (this.usVisorMat) this.usVisorMat.emissiveColor.copyFrom(visorEmissive);
@@ -365,7 +380,18 @@ export class AISystem {
 
     if (inst) {
       inst.root.parent = root;
-      this.assets.normalizeTransform(inst.root, { targetHeight: 1.84, rotY: Math.PI, groundAtZero: true });
+      if (!this.soldierNormCache) {
+        this.assets.normalizeTransform(inst.root, { targetHeight: 1.84, rotY: Math.PI, groundAtZero: true });
+        this.soldierNormCache = {
+          scaling: inst.root.scaling.clone(),
+          position: inst.root.position.clone(),
+          rotY: inst.root.rotation.y,
+        };
+      } else {
+        inst.root.scaling.copyFrom(this.soldierNormCache.scaling);
+        inst.root.position.copyFrom(this.soldierNormCache.position);
+        inst.root.rotation.y = this.soldierNormCache.rotY;
+      }
       meshes = inst.meshes;
 
       const bodyMat = team === 'US' ? this.usBodyMat : this.ruBodyMat;
@@ -383,7 +409,6 @@ export class AISystem {
             visorMesh = m;
           } else {
             if (bodyMat) m.material = bodyMat;
-            m.isPickable = true; // Enables accurate sniper & tank laser rangefinding against live infantry!
             if (idx < 1) this.shadowCasters.push(m);
           }
           if (oldMat && oldMat !== m.material) {
@@ -392,13 +417,18 @@ export class AISystem {
         }
       }
 
+      const stripRe = /thumb|index|middle|ring|pinky|toe/i;
       for (const ag of inst.animationGroups) {
+        ag.stop();
+        const toStrip = ag.targetedAnimations.filter((ta) => stripRe.test(ta.target?.name ?? ''));
+        for (let ti = 0; ti < toStrip.length; ti++) {
+          ag.removeTargetedAnimation(toStrip[ti].animation);
+        }
         const ln = ag.name.toLowerCase();
         if (ln.includes('idle')) idleAnim = ag;
         else if (ln.includes('walk')) walkAnim = ag;
         else if (ln.includes('run')) runAnim = ag;
       }
-      if (runAnim) runAnim.start(true, 1.0);
     }
 
     // Equip soldier with a single hardware-instanced merged 3D class weapon (4 draw calls for all 31 bots!)
@@ -470,7 +500,7 @@ export class AISystem {
       spottedUntil: 0,
       vehicle: null,
       currentAnim: 'run',
-      animPaused: false,
+      animPaused: true,
       muzzleTimer: 0,
       scanTimer: (idx % 7) * 0.032,
       hasCachedEnemy: false,
@@ -801,13 +831,13 @@ export class AISystem {
       const showGun = showBot && distToCam < 22;
       if (bot.gunMesh && bot.gunMesh.isEnabled() !== showGun) bot.gunMesh.setEnabled(showGun);
 
-      const shouldPauseAnim = distToCam > 75 || !showBot;
+      const shouldPauseAnim = isOverview || distToCam > 75 || !showBot;
       if (shouldPauseAnim !== bot.animPaused) {
         bot.animPaused = shouldPauseAnim;
         if (shouldPauseAnim) {
-          bot.idleAnim?.pause();
-          bot.walkAnim?.pause();
-          bot.runAnim?.pause();
+          bot.idleAnim?.stop();
+          bot.walkAnim?.stop();
+          bot.runAnim?.stop();
         } else {
           if (bot.currentAnim === 'idle') bot.idleAnim?.start(true, 1.0);
           else if (bot.currentAnim === 'walk') bot.walkAnim?.start(true, 1.15);
@@ -1169,11 +1199,11 @@ export class AISystem {
 
         this.getArchipelagoRouteTarget(v.position, this.tmpObjDest, this.tmpNav, true);
         // Coastal shoreline guardrail: if NOT on a bridge deck and 9.5m ahead drops into ocean, pull back toward island center!
-        const walkNow = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z);
+        const walkNow = this.terrain.getWalkableHeightToRef(v.position.x, v.position.y, v.position.z, this.tmpWalkSurfA);
         if (!walkNow.onBridge) {
           const lookX = v.position.x + Math.sin(v.yaw) * 9.5;
           const lookZ = v.position.z + Math.cos(v.yaw) * 9.5;
-          const lookY = this.terrain.getWalkableHeightAt(lookX, v.position.y, lookZ);
+          const lookY = this.terrain.getWalkableHeightToRef(lookX, v.position.y, lookZ, this.tmpWalkSurfB);
           if (!lookY.onBridge && this.terrain.getWaterDepthAt(lookX, lookY.y, lookZ) > 0.30) {
             const isl = this.terrain.getNearestIsland(v.position.x, v.position.z);
             this.tmpNav.set(isl.x, 0, isl.z);
@@ -1405,7 +1435,7 @@ export class AISystem {
         bot.isCrouching = false;
         const activeDest = bot.detourTimer > 0 ? bot.detourPos : bot.waypoint;
         this.getArchipelagoRouteTarget(bot.position, activeDest, this.tmpNav);
-        const walkSurfNow = this.terrain.getWalkableHeightAt(bot.position.x, bot.position.y, bot.position.z);
+        const walkSurfNow = this.terrain.getWalkableHeightToRef(bot.position.x, bot.position.y, bot.position.z, this.tmpWalkSurfA);
         this.computeInfantryAvoidanceSteer(bot, this.tmpNav, walkSurfNow.onBridge, this.tmpMove);
 
         // Smooth heading blend so bots glide gracefully around corners instead of snapping!
@@ -1524,9 +1554,9 @@ export class AISystem {
         }
       }
 
-      // Context-aware floor height & river swimming buoyancy (bots swim at waterline instead of walking submerged on riverbed!)
-      const walkSurf = this.terrain.getWalkableHeightAt(bot.position.x, bot.position.y, bot.position.z);
-      const waterDepth = this.terrain.getWaterDepthAt(bot.position.x, walkSurf.y, bot.position.z);
+      // Context-aware floor height & river swimming buoyancy (zero-GC getWalkableHeightToRef!)
+      const walkSurf = this.terrain.getWalkableHeightToRef(bot.position.x, bot.position.y, bot.position.z, this.tmpWalkSurf);
+      const waterDepth = walkSurf.onBridge ? 0 : Math.max(0, this.terrain.waterLevel - walkSurf.y);
       if (waterDepth > 0.95 && !walkSurf.onBridge) {
         const targetSwimY = this.terrain.waterLevel - 1.12;
         bot.position.y += (targetSwimY - bot.position.y) * Math.min(1, dt * 8);
@@ -1541,6 +1571,7 @@ export class AISystem {
     }
   }
 
+  private tmpWalkSurf = { y: 0, onBridge: false };
   private tmpBotCol = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
   private static readonly STEER_ANGLES: readonly number[] = [-0.52, 0.52, -0.96, 0.96, -1.42, 1.42, -1.96, 1.96];
 

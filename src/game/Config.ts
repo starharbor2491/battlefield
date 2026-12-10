@@ -1,4 +1,4 @@
-import { Vector3 } from '@babylonjs/core';
+import { Vector3 } from './babylon';
 
 export type Team = 'US' | 'RU';
 export type ClassId = 'assault' | 'engineer' | 'support' | 'recon';

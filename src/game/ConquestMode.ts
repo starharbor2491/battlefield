@@ -7,7 +7,7 @@ import {
   Scene,
   StandardMaterial,
   Vector3,
-} from '@babylonjs/core';
+} from './babylon';
 import { MATCH_DURATION_SEC, OBJECTIVES, ObjectiveDef, STARTING_TICKETS, Team } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';

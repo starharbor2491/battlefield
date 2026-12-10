@@ -82,20 +82,22 @@ export class AudioManager {
 
   private async preloadSamples(): Promise<void> {
     if (!this.ctx) return;
-    for (const [key, url] of Object.entries(this.SAMPLE_FILES)) {
-      if (!this.ctx) return;
-      try {
-        const resp = await fetch(url);
-        if (!resp.ok) continue;
-        const arr = await resp.arrayBuffer();
-        if (this.ctx) {
-          const decoded = await this.ctx.decodeAudioData(arr);
-          this.buffers.set(key, decoded);
+    await Promise.all(
+      Object.entries(this.SAMPLE_FILES).map(async ([key, url]) => {
+        if (!this.ctx) return;
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) return;
+          const arr = await resp.arrayBuffer();
+          if (this.ctx) {
+            const decoded = await this.ctx.decodeAudioData(arr);
+            this.buffers.set(key, decoded);
+          }
+        } catch {
+          // Fallback procedural audio covers any unavailable sample seamlessly
         }
-      } catch {
-        // Fallback procedural audio covers any unavailable sample seamlessly
-      }
-    }
+      })
+    );
   }
 
   private activeVoices = 0;
@@ -302,6 +304,7 @@ export class AudioManager {
     og.gain.exponentialRampToValueAtTime(0.001, now + 1.1 * durScale);
     osc.connect(og);
     og.connect(p);
+    this.trackVoice(osc, og);
     osc.start(now);
     osc.stop(now + 1.15 * durScale);
 
@@ -320,6 +323,7 @@ export class AudioManager {
       crack.connect(bp);
       bp.connect(cg);
       cg.connect(p);
+      this.trackVoice(crack, cg);
       crack.start(now);
       crack.stop(now + 0.19 * Math.min(1.6, durScale));
     }
@@ -338,6 +342,7 @@ export class AudioManager {
     n.connect(lp);
     lp.connect(ng);
     ng.connect(p);
+    this.trackVoice(n, p);
     n.start(now);
     n.stop(now + 1.72 * durScale);
 
@@ -358,6 +363,7 @@ export class AudioManager {
       tail.connect(hp);
       hp.connect(tg);
       tg.connect(p);
+      this.trackVoice(tail, tg);
       tail.start(tailStart);
       tail.stop(tailStart + 1.1);
     }
@@ -386,6 +392,7 @@ export class AudioManager {
     osc.connect(g);
     g.connect(p);
     p.connect(this.masterGain);
+    this.trackVoice(osc, p);
     osc.start(now);
     osc.stop(now + 0.27);
   }
@@ -405,6 +412,7 @@ export class AudioManager {
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.05);
     osc.connect(g);
     g.connect(this.masterGain);
+    this.trackVoice(osc, g);
     osc.start(now);
     osc.stop(now + 0.06);
 
@@ -419,6 +427,7 @@ export class AudioManager {
       dg.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
       dink.connect(dg);
       dg.connect(this.masterGain);
+      this.trackVoice(dink, dg);
       dink.start(now);
       dink.stop(now + 0.16);
     }
@@ -434,6 +443,7 @@ export class AudioManager {
       cg.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
       chime.connect(cg);
       cg.connect(this.masterGain);
+      this.trackVoice(chime, cg);
       chime.start(now + 0.02);
       chime.stop(now + 0.3);
     }
@@ -458,6 +468,7 @@ export class AudioManager {
     hp.connect(g);
     g.connect(p);
     p.connect(this.masterGain);
+    this.trackVoice(src, p);
     src.start(now);
     src.stop(now + 0.11);
   }
@@ -474,15 +485,17 @@ export class AudioManager {
     g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
     osc.connect(g);
     g.connect(this.masterGain);
+    this.trackVoice(osc, g);
     osc.start(now);
     osc.stop(now + 0.15);
   }
 
-  public playReload(): void {
+  public playReload(reloadDuration = 1.8): void {
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
     const now = this.ctx.currentTime;
-    // Mag out click + Mag in clack + bolt rack
-    [0, 0.55, 1.05].forEach((t, i) => {
+    const dur = Math.max(0.8, Math.min(4.0, reloadDuration));
+    // Mag out click + Mag in clack + bolt rack scaled to weapon's actual reload time!
+    [0.02, dur * 0.42, dur * 0.80].forEach((t, i) => {
       if (!this.ctx || !this.masterGain) return;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
@@ -493,6 +506,7 @@ export class AudioManager {
       g.gain.exponentialRampToValueAtTime(0.001, now + t + 0.06);
       osc.connect(g);
       g.connect(this.masterGain);
+      this.trackVoice(osc, g);
       osc.start(now + t);
       osc.stop(now + t + 0.07);
     });
@@ -516,6 +530,7 @@ export class AudioManager {
       osc.connect(lp);
       lp.connect(g);
       g.connect(this.masterGain);
+      this.trackVoice(osc, g);
       osc.start(now + idx * 0.11);
       osc.stop(now + idx * 0.11 + 0.6);
     });
@@ -538,6 +553,7 @@ export class AudioManager {
     groan.connect(lp);
     lp.connect(gg);
     gg.connect(this.masterGain);
+    this.trackVoice(groan, gg);
     groan.start(now);
     groan.stop(now + 2.9);
 
@@ -580,6 +596,7 @@ export class AudioManager {
     bp.connect(g);
     g.connect(p);
     p.connect(this.masterGain);
+    this.trackVoice(src, p);
     src.start(now);
     src.stop(now + 3.5);
   }

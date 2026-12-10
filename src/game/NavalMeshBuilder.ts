@@ -11,7 +11,7 @@ import {
   TransformNode,
   Vector3,
   VertexData,
-} from '@babylonjs/core';
+} from './babylon';
 import { AssetManager } from './AssetManager';
 import { Team } from './Config';
 

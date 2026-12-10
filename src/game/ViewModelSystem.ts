@@ -6,14 +6,13 @@ import {
   Mesh,
   MeshBuilder,
   PBRMaterial,
-  PointLight,
   Quaternion,
   Scene,
   StandardMaterial,
   TransformNode,
   Vector3,
   VertexData,
-} from '@babylonjs/core';
+} from './babylon';
 import { AssetManager } from './AssetManager';
 import { WEAPONS, WeaponDef } from './Config';
 
@@ -37,7 +36,7 @@ interface LoadedWeaponRig {
  * - Seamless math-bridged anatomical multicam forearms + dark matte Nomex tactical gloves
  *   dynamically seated onto every weapon's exact under-rail & pistol grip (zero floating thumbs or seams!)
  * - Depth-cleared renderingGroupId = 2 so weapons NEVER clip into walls or terrain
- * - Feathered radial alpha-masked multi-spike muzzle flash + dynamic muzzle point light!
+ * - Feathered radial alpha-masked multi-spike muzzle flash!
  */
 export class ViewModelSystem {
   private rigAnchor: TransformNode;
@@ -46,7 +45,6 @@ export class ViewModelSystem {
   private currentWeaponId: string | null = null;
 
   private muzzleFlashMesh: Mesh;
-  private muzzleLight: PointLight;
   private muzzleFlashTimer = 0;
 
   private recoilZ = 0;
@@ -89,15 +87,6 @@ export class ViewModelSystem {
     this.muzzleFlashMesh = this.buildMuzzleFlashMesh();
     this.muzzleFlashMesh.parent = this.weaponPivot;
     this.muzzleFlashMesh.setEnabled(false);
-
-    // Muzzle light illuminates nearby world environment ONLY (viewmodel meshes are excluded so holo glass & gloves NEVER wash out!)
-    this.muzzleLight = new PointLight('fp_muzzle_light', Vector3.Zero(), this.scene);
-    this.muzzleLight.parent = this.weaponPivot;
-    this.muzzleLight.diffuse = new Color3(1.0, 0.68, 0.24);
-    this.muzzleLight.specular = new Color3(1.0, 0.78, 0.42);
-    this.muzzleLight.range = 14;
-    this.muzzleLight.intensity = 0;
-    this.muzzleLight.excludedMeshes = [...this.armMeshes, this.muzzleFlashMesh];
   }
 
   /** Creates a crisp illuminated crimson EOTech 65-MOA segmented ring + 1-MOA dot reticle texture */
@@ -175,11 +164,11 @@ export class ViewModelSystem {
         for (const m of rig.meshes) allMeshes.push(m);
       }
     }
-    // Pose arms BEFORE shader precompilation so non-uniformly scaled sleeves & wrists compile #define NONUNIFORMSCALING synchronously!
+    // Pose arms BEFORE Game.ts shader precompilation so non-uniformly scaled sleeves & wrists compile #define NONUNIFORMSCALING synchronously!
     if (firstRig) {
       this.positionArmsForWeapon(firstRig);
     }
-    await this.assets.precompileMeshes(allMeshes);
+    void allMeshes;
   }
 
   private createMulticamTexture(): DynamicTexture {
@@ -851,7 +840,6 @@ export class ViewModelSystem {
       mrg.isPickable = false;
       mrg.alwaysSelectAsActiveMesh = true;
       collectedMeshes.push(mrg);
-      this.muzzleLight.excludedMeshes.push(mrg);
     };
 
     commitGroup(oliveParts, oliveMat, 'olive');
@@ -983,7 +971,7 @@ export class ViewModelSystem {
       const matKey = m.material ?? null;
       if (!byMat.has(matKey)) byMat.set(matKey, []);
       byMat.get(matKey)!.push(part);
-      m.setEnabled(false);
+      m.dispose(false, false);
     }
     let grpIdx = 0;
     for (const [mat, parts] of byMat.entries()) {
@@ -1001,6 +989,7 @@ export class ViewModelSystem {
           smgMat.roughness = 0.44;
           smgMat.environmentIntensity = 0.85;
           mrg.material = smgMat;
+          if (mat) mat.dispose(false, false);
         } else if (mat) {
           mrg.material = mat;
         }
@@ -1124,11 +1113,6 @@ export class ViewModelSystem {
       }
     }
 
-    // Exclude ALL viewmodel weapon & optic meshes from muzzleLight so firing NEVER blasts the EOTech white!
-    for (const m of collectedMeshes) {
-      this.muzzleLight.excludedMeshes.push(m);
-    }
-
     let boltNode: TransformNode | null = null;
     let magNode: TransformNode | null = null;
     for (const n of inst.root.getChildTransformNodes(false)) {
@@ -1206,7 +1190,6 @@ export class ViewModelSystem {
     if (rig) {
       this.positionArmsForWeapon(rig);
       this.muzzleFlashMesh.position.copyFrom(rig.muzzleOffset);
-      this.muzzleLight.position.set(rig.muzzleOffset.x, rig.muzzleOffset.y, rig.muzzleOffset.z + 0.32);
       // Snap weaponPivot immediately so frame-1 screenshots show exact weapon framing
       this.weaponPivot.position.copyFrom(rig.hipPos);
     }
@@ -1221,7 +1204,6 @@ export class ViewModelSystem {
     }
     if (!v) {
       this.muzzleFlashMesh.setEnabled(false);
-      this.muzzleLight.intensity = 0;
     }
   }
 
@@ -1234,7 +1216,6 @@ export class ViewModelSystem {
       this.muzzleFlashMesh.rotation.z = Math.random() * Math.PI * 2;
       const s = 0.86 + Math.random() * 0.38;
       this.muzzleFlashMesh.scaling.set(s, s, 1);
-      this.muzzleLight.intensity = 1.8;
     }
   }
 
@@ -1309,7 +1290,6 @@ export class ViewModelSystem {
       this.muzzleFlashTimer -= dt;
       if (this.muzzleFlashTimer <= 0) {
         this.muzzleFlashMesh.setEnabled(false);
-        this.muzzleLight.intensity = 0;
       }
     }
   }

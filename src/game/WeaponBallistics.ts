@@ -10,7 +10,7 @@ import {
   StandardMaterial,
   TransformNode,
   Vector3,
-} from '@babylonjs/core';
+} from './babylon';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import { Team, VehicleType } from './Config';
@@ -243,6 +243,8 @@ export class WeaponBallistics {
   private tmpTrailPos = new Vector3();
   private tmpColRes = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
   private tmpSlabOut = { t: -1, nx: 0, ny: 0, nz: 0 };
+  private tmpRayRes: { t: number; destructibleId: string | null } = { t: -1, destructibleId: null };
+  private tmpWalkSurf = { y: 0, onBridge: false };
   private tmpSoldierHit: SoldierHitResult = {
     hit: false,
     t: 2,
@@ -877,7 +879,7 @@ export class WeaponBallistics {
       if (tWall >= 0 && tWall <= 1) {
         const hitDist = Math.max(0.45, tWall * reach - 0.14);
         targetPos.set(origin.x + dir.x * hitDist, origin.y + dir.y * hitDist, origin.z + dir.z * hitDist);
-        const groundY = this.terrain.getWalkableHeightAt(targetPos.x, origin.y, targetPos.z).y + 0.08;
+        const groundY = this.terrain.getWalkableY(targetPos.x, origin.y, targetPos.z) + 0.08;
         if (targetPos.y < groundY) targetPos.y = groundY;
       } else {
         // Open air throw -> lands on walkable ground/bridge deck directly at throw landing point (NEVER floats frozen in mid-air!)
@@ -885,7 +887,7 @@ export class WeaponBallistics {
         const throwDist = horizLen > 0.1 ? Math.min(reach, Math.max(1.8, reach * horizLen)) : 2.0;
         const gx = origin.x + (horizLen > 0.05 ? (dir.x / horizLen) * throwDist : 0);
         const gz = origin.z + (horizLen > 0.05 ? (dir.z / horizLen) * throwDist : 0);
-        const groundY = this.terrain.getWalkableHeightAt(gx, origin.y, gz).y + 0.08;
+        const groundY = this.terrain.getWalkableY(gx, origin.y, gz) + 0.08;
         targetPos.set(gx, groundY, gz);
       }
     }
@@ -1229,7 +1231,7 @@ export class WeaponBallistics {
             p.vel.z *= 0.65;
           }
         }
-        const floor = this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z).y + 0.14;
+        const floor = this.terrain.getWalkableY(p.pos.x, p.prevPos.y, p.pos.z) + 0.14;
         if (p.pos.y < floor) {
           p.pos.y = floor;
           p.vel.y = Math.abs(p.vel.y) * 0.42;
@@ -1324,7 +1326,7 @@ export class WeaponBallistics {
       type HitCategory = 'none' | 'static' | 'destructible' | 'terrain' | 'water' | 'vehicle' | 'soldier';
       let bestCat: HitCategory = 'none';
       let bestT = 2.0;
-      let bestItemIdx = -1;
+      let bestDestId: string | null = null;
       let bestVehIdx = -1;
       let bestVehPart: CompoundHitboxPart | null = null;
       let bestVehNX = 0;
@@ -1335,60 +1337,28 @@ export class WeaponBallistics {
       let bestSoldierZone: SoldierHitZone = 'chest';
       let bestSoldierMult = 1.0;
 
-      // A. Static Buildings, Hangars, Bridge Parapets/Piers, Boulders & Trees (skip destructibles tested in Step B)
-      const tStatic = this.destruction.raycastColliders(p.prevPos, p.pos, true, true);
-      if (tStatic >= 0 && tStatic < bestT) {
-        bestT = tStatic;
-        bestCat = 'static';
-      }
-
-      // B. Destructible Walls, Concrete Barriers, Wooden Crates, Explosive Barrels & Comm Tower Legs
-      const items = this.destruction.items;
-      const segDx = p.pos.x - p.prevPos.x;
-      const segDy = p.pos.y - p.prevPos.y;
-      const segDz = p.pos.z - p.prevPos.z;
-      const segLenSq = segDx * segDx + segDy * segDy + segDz * segDz || 1e-6;
-
-      for (let ii = 0; ii < items.length; ii++) {
-        const item = items[ii];
-        if (item.destroyed) continue;
-        if (item.collider && item.collider.active) {
-          const tCol = this.destruction.raycastSingleCollider(p.prevPos, p.pos, item.collider);
-          if (tCol >= 0 && tCol < bestT) {
-            bestT = tCol;
-            bestCat = 'destructible';
-            bestItemIdx = ii;
-          }
+      // A + B. Unified Single-Pass Zero-GC DDA Spatial Raycast across ALL Static AND Destructible Colliders (Walls, Barriers, Crates, Barrels, Tower Legs, Trees)!
+      const tWorld = this.destruction.raycastCollidersToRef(p.prevPos, p.pos, this.tmpRayRes, true, false);
+      if (tWorld >= 0 && tWorld < bestT) {
+        bestT = tWorld;
+        if (this.tmpRayRes.destructibleId) {
+          bestCat = 'destructible';
+          bestDestId = this.tmpRayRes.destructibleId;
         } else {
-          const minBY = item.position.y - 0.72;
-          const maxBY = item.position.y + 0.72;
-          if ((p.prevPos.y < minBY && p.pos.y < minBY) || (p.prevPos.y > maxBY && p.pos.y > maxBY)) continue;
-          if (this.pointToSegmentDist(item.position, p.prevPos, p.pos) <= item.radius) {
-            const tProj = Math.max(
-              0,
-              Math.min(
-                1,
-                ((item.position.x - p.prevPos.x) * segDx +
-                  (item.position.y - p.prevPos.y) * segDy +
-                  (item.position.z - p.prevPos.z) * segDz) /
-                  segLenSq
-              )
-            );
-            if (tProj < bestT) {
-              bestT = tProj;
-              bestCat = 'destructible';
-              bestItemIdx = ii;
-            }
-          }
+          bestCat = 'static';
         }
       }
 
       // C. Terrain / Seabed / Bridge Surface Impact + Ocean Water Surface Splash!
-      const walkSurf =
-        p.kind === 'torpedo'
-          ? { y: this.terrain.getGroundHeightOnly(p.pos.x, p.pos.z), onBridge: false }
-          : this.terrain.getWalkableHeightAt(p.pos.x, p.prevPos.y, p.pos.z);
-      const groundY = walkSurf.y;
+      let groundY: number;
+      let onBridge = false;
+      if (p.kind === 'torpedo') {
+        groundY = this.terrain.getGroundHeightOnly(p.pos.x, p.pos.z);
+      } else {
+        this.terrain.getWalkableHeightToRef(p.pos.x, p.prevPos.y, p.pos.z, this.tmpWalkSurf);
+        groundY = this.tmpWalkSurf.y;
+        onBridge = this.tmpWalkSurf.onBridge;
+      }
       if (p.pos.y <= groundY) {
         const prevClear = p.prevPos.y - groundY;
         const currPen = groundY - p.pos.y;
@@ -1400,7 +1370,7 @@ export class WeaponBallistics {
       }
       // Ocean water surface impact for airborne rounds/shells/rockets/missiles/bombs (never torpedoes!)
       const wl = this.terrain.waterLevel;
-      if (p.kind !== 'torpedo' && !walkSurf.onBridge && groundY < wl - 0.25 && p.prevPos.y > wl && p.pos.y <= wl) {
+      if (p.kind !== 'torpedo' && !onBridge && groundY < wl - 0.25 && p.prevPos.y > wl && p.pos.y <= wl) {
         const tWater = Math.max(0, Math.min(1, (p.prevPos.y - wl) / Math.max(1e-5, p.prevPos.y - p.pos.y)));
         if (tWater < bestT) {
           bestT = tWater;
@@ -1539,10 +1509,9 @@ export class WeaponBallistics {
           if (p.kind === 'torpedo') {
             this.vfx.spawnWaterSplash(new Vector3(p.pos.x, this.terrain.waterLevel, p.pos.z), 2.4);
           }
-        } else if (bestCat === 'destructible' && bestItemIdx >= 0) {
-          const item = items[bestItemIdx];
+        } else if (bestCat === 'destructible' && bestDestId) {
           this.destruction.applyDamage(
-            item.id,
+            bestDestId,
             p.damage * (p.kind === 'bullet' ? 0.95 : 2.3),
             this.tmpImpactPt,
             this.tmpHitDir

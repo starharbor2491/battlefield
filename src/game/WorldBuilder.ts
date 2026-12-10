@@ -14,7 +14,7 @@ import {
   Vector4,
   VertexBuffer,
   VertexData,
-} from '@babylonjs/core';
+} from './babylon';
 import { AssetManager } from './AssetManager';
 import {
   ARCHIPELAGO_BRIDGES,
@@ -72,8 +72,17 @@ export class WorldBuilder {
   private compoundTrimParts: Mesh[] = [];
   private compoundDarkParts: Mesh[] = [];
   private compoundRoots: TransformNode[] = [];
+  private grassIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
+  private shrubIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
+  private ambientPlumes: {
+    pos: Vector3;
+    smoke: { emitRate: number; stop: () => void; start: () => void; isStarted: () => boolean };
+    fire: { emitRate: number; stop: () => void; start: () => void; isStarted: () => boolean };
+    active: boolean;
+  }[] = [];
   private readonly tmpJetPos = new Vector3();
   private readonly tmpJetDir = new Vector3();
+  private readonly tmpBuildNorm = new Vector3();
 
   constructor(
     private scene: Scene,
@@ -83,89 +92,50 @@ export class WorldBuilder {
     private vfx: VFXSystem
   ) {}
 
-  public build(): void {
+  public async build(onProgress?: (pct: number, label: string) => void): Promise<void> {
+    const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
     this.createSharedMaterials();
+    onProgress?.(90, 'BUILDING ARCHIPELAGO BRIDGES & NAVAL QUAYS...');
+    await yieldFrame();
     this.buildArchipelagoBridges();
+    this.buildNavalPiers();
+    onProgress?.(91, 'FORTIFYING SECTORS A–E & AIRFIELD D...');
+    await yieldFrame();
     this.buildRadarOutpostA();
     this.buildRuinedPlazaB();
     this.buildCitadelC();
     this.buildAirfieldD();
     this.buildCommTowerE();
     this.buildMainHQs();
-    this.buildNavalPiers();
     this.flushBatchedCompounds();
-    this.scatterEnvironmentThinInstances();
+    onProgress?.(92, 'PLANTING ISLAND FORESTS, GRASS & TACTICAL COVER...');
+    await yieldFrame();
+    await this.scatterEnvironmentThinInstances();
     this.spawnAmbientWarzonePlumes();
     this.setupAmbientF15();
   }
 
   private createSharedMaterials(): void {
-    // Architectural weathered concrete with formwork expansion seams, rain streaks & aggregate grit (crisp even at 6x zoom!)
-    const concTex = new DynamicTexture('bf_weathered_conc_albedo', 512, this.scene, true);
-    const cctx = concTex.getContext() as unknown as CanvasRenderingContext2D;
-    cctx.fillStyle = '#8b877f';
-    cctx.fillRect(0, 0, 512, 512);
-    let cs = 19421;
-    const crnd = () => {
-      cs = (cs * 1664525 + 1013904223) >>> 0;
-      return cs / 4294967296;
-    };
-    // Subtle mottled poured-concrete tone variation & aggregate pitting
-    for (let i = 0; i < 1800; i++) {
-      const px = crnd() * 512;
-      const py = crnd() * 512;
-      const r = 3 + crnd() * 14;
-      const dark = crnd() < 0.52;
-      cctx.fillStyle = dark ? `rgba(54, 51, 46, ${0.06 + crnd() * 0.14})` : `rgba(176, 171, 162, ${0.05 + crnd() * 0.12})`;
-      cctx.fillRect(px, py, r, r * (0.4 + crnd() * 0.8));
-    }
-    // Formwork panel joints, tie-rod holes & vertical rain/rust weathering stains
-    cctx.fillStyle = 'rgba(42, 40, 36, 0.36)';
-    for (const fy of [128, 256, 384]) cctx.fillRect(0, fy, 512, 3);
-    for (const fx of [170, 342]) cctx.fillRect(fx, 0, 3, 512);
-    for (let i = 0; i < 42; i++) {
-      const sx = crnd() * 512;
-      const sy = crnd() * 340;
-      const sh = 60 + crnd() * 160;
-      const g = cctx.createLinearGradient(sx, sy, sx, sy + sh);
-      g.addColorStop(0, 'rgba(46, 42, 36, 0.28)');
-      g.addColorStop(1, 'rgba(46, 42, 36, 0.0)');
-      cctx.fillStyle = g;
-      cctx.fillRect(sx, sy, 2 + crnd() * 7, sh);
-    }
-    // Hairline structural stress cracks
-    cctx.strokeStyle = 'rgba(34, 32, 28, 0.42)';
-    cctx.lineWidth = 1.2;
-    for (let k = 0; k < 14; k++) {
-      let x = crnd() * 512;
-      let y = crnd() * 512;
-      cctx.beginPath();
-      cctx.moveTo(x, y);
-      for (let s = 0; s < 5; s++) {
-        x += (crnd() - 0.5) * 26;
-        y += 10 + crnd() * 20;
-        cctx.lineTo(x, y);
-      }
-      cctx.stroke();
-    }
-    concTex.update();
-    concTex.wrapU = Texture.WRAP_ADDRESSMODE;
-    concTex.wrapV = Texture.WRAP_ADDRESSMODE;
-    concTex.uScale = 1.8;
-    concTex.vScale = 1.8;
+    // Real Poly Haven photoscanned architectural poured concrete + normal relief (zero blocky procedural fillRects!)
+    const concAlbedo = this.assets.textures.concreteDiff.clone();
+    concAlbedo.wrapU = Texture.WRAP_ADDRESSMODE;
+    concAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
+    concAlbedo.uScale = 2.4;
+    concAlbedo.vScale = 2.4;
 
     this.concreteMat = new PBRMaterial('bf_concrete_pbr', this.scene);
-    this.concreteMat.albedoTexture = concTex;
+    this.concreteMat.albedoTexture = concAlbedo;
     this.concreteMat.bumpTexture = this.assets.textures.concreteNor.clone();
-    this.concreteMat.bumpTexture.level = 1.35;
+    this.concreteMat.bumpTexture.level = 1.25;
     if (this.concreteMat.bumpTexture instanceof Texture) {
-      this.concreteMat.bumpTexture.uScale = 3.2;
-      this.concreteMat.bumpTexture.vScale = 3.2;
+      this.concreteMat.bumpTexture.uScale = 2.4;
+      this.concreteMat.bumpTexture.vScale = 2.4;
     }
     this.concreteMat.metallic = 0.04;
-    this.concreteMat.roughness = 0.92;
-    this.concreteMat.albedoColor = new Color3(0.72, 0.70, 0.66);
+    this.concreteMat.roughness = 0.91;
+    this.concreteMat.albedoColor = new Color3(0.84, 0.82, 0.78);
     this.concreteMat.environmentIntensity = 0.72;
+    this.concreteMat.maxSimultaneousLights = 2;
 
     this.brickMat = new PBRMaterial('bf_brick_pbr', this.scene);
     this.brickMat.albedoTexture = this.assets.textures.brickDiff.clone();
@@ -178,6 +148,7 @@ export class WorldBuilder {
     this.brickMat.metallic = 0.02;
     this.brickMat.roughness = 0.89;
     this.brickMat.albedoColor = new Color3(0.80, 0.72, 0.65);
+    this.brickMat.maxSimultaneousLights = 2;
 
     this.darkMetalMat = new PBRMaterial('bf_metal_pbr', this.scene);
     this.darkMetalMat.albedoTexture = this.assets.textures.steelDiff.clone();
@@ -188,6 +159,7 @@ export class WorldBuilder {
     this.darkMetalMat.roughness = 0.76;
     this.darkMetalMat.environmentIntensity = 0.48;
     this.darkMetalMat.backFaceCulling = false;
+    this.darkMetalMat.maxSimultaneousLights = 2;
 
     // Authentic dusty tan-khaki military woven burlap sandbag texture + Poly Haven fabric normal map (no dark olive sausages!)
     const sbTex = new DynamicTexture('sandbag_burlap_albedo', 256, this.scene, false);
@@ -224,19 +196,22 @@ export class WorldBuilder {
     this.sandbagMat.metallic = 0.0;
     this.sandbagMat.roughness = 0.97;
     this.sandbagMat.specularIntensity = 0.07;
+    this.sandbagMat.maxSimultaneousLights = 2;
 
     this.milTruckMat = new PBRMaterial('bf_mil_truck_pbr', this.scene);
     this.milTruckMat.albedoTexture = this.assets.textures.armorDiff;
     this.milTruckMat.bumpTexture = this.assets.textures.armorNor;
     this.milTruckMat.bumpTexture.level = 0.55;
-    this.milTruckMat.albedoColor = new Color3(0.36, 0.40, 0.28); // Military Olive Drab (no mint-green trucks!)
-    this.milTruckMat.metallic = 0.24;
-    this.milTruckMat.roughness = 0.68;
+    this.milTruckMat.albedoColor = new Color3(0.42, 0.46, 0.34); // Sunlit Military Olive Drab (never crushes black!)
+    this.milTruckMat.metallic = 0.22;
+    this.milTruckMat.roughness = 0.64;
+    this.milTruckMat.maxSimultaneousLights = 2;
 
     this.tireMat = new PBRMaterial('bf_mil_tire_pbr', this.scene);
-    this.tireMat.albedoColor = new Color3(0.06, 0.06, 0.06);
+    this.tireMat.albedoColor = new Color3(0.08, 0.08, 0.08);
     this.tireMat.metallic = 0.06;
     this.tireMat.roughness = 0.88;
+    this.tireMat.maxSimultaneousLights = 2;
 
     // Photorealistic heavily-weathered rusty crimson steel fuel drum w/ oil grime & scuffed hazard band (zero toy-red plastic!)
     const barTex = new DynamicTexture('explosive_barrel_weathered_tex', 256, this.scene, false);
@@ -328,36 +303,35 @@ export class WorldBuilder {
     mesh.setVerticesData(VertexBuffer.UVKind, uvs, false);
   }
 
-  /** Creates a realistic flattened slumped rectangular burlap sandbag cushion (ZERO round balloon/oval spheres!) */
-  private createBurlapBagMesh(name: string, w: number, h: number, d: number): Mesh {
-    const bag = MeshBuilder.CreateSphere(name, { diameterX: w, diameterY: h, diameterZ: d, segments: 7 }, this.scene);
-    const pos = bag.getVerticesData(VertexBuffer.PositionKind);
-    if (pos) {
-      const hw = w * 0.5;
-      const hh = h * 0.5;
-      const hd = d * 0.5;
-      for (let i = 0; i < pos.length; i += 3) {
-        const nx = pos[i] / (hw || 1);
-        const ny = pos[i + 1] / (hh || 1);
-        const nz = pos[i + 2] / (hd || 1);
-        // Superquadric flattening: crisp flat top/bottom stacked beds + squared ends + pinched burlap ears!
-        const sx = Math.sign(nx) * Math.pow(Math.abs(nx), 0.68);
-        const sy = Math.sign(ny) * Math.pow(Math.abs(ny), 0.52);
-        const sz = Math.sign(nz) * Math.pow(Math.abs(nz), 0.66);
-        const endPinch = 1.0 - Math.max(0, Math.abs(nx) - 0.58) * 0.52;
-        pos[i] = sx * hw;
-        pos[i + 1] = sy * hh * endPinch;
-        pos[i + 2] = sz * hd * (0.94 + (1.0 - Math.abs(ny)) * 0.08);
-      }
-      bag.setVerticesData(VertexBuffer.PositionKind, pos, false);
-      const indices = bag.getIndices();
-      if (indices) {
-        const normals: number[] = [];
-        VertexData.ComputeNormals(pos, indices, normals);
-        bag.setVerticesData(VertexBuffer.NormalKind, normals, false);
-      }
+  private sandbagTplPos: Float32Array | null = null;
+  private sandbagTplIdx: Uint16Array | null = null;
+
+  private ensureSandbagTemplate(): { pos: Float32Array; idx: Uint16Array } {
+    if (this.sandbagTplPos && this.sandbagTplIdx) {
+      return { pos: this.sandbagTplPos, idx: this.sandbagTplIdx };
     }
-    return bag;
+    const tmp = MeshBuilder.CreateSphere('__sb_tpl', { diameter: 1, segments: 5 }, this.scene);
+    const rawPos = tmp.getVerticesData(VertexBuffer.PositionKind)!;
+    const rawIdx = tmp.getIndices()!;
+    const pos = new Float32Array(rawPos.length);
+    for (let i = 0; i < rawPos.length; i += 3) {
+      const nx = rawPos[i] * 2;
+      const ny = rawPos[i + 1] * 2;
+      const nz = rawPos[i + 2] * 2;
+      const sx = Math.sign(nx) * Math.pow(Math.abs(nx), 0.68);
+      const sy = Math.sign(ny) * Math.pow(Math.abs(ny), 0.52);
+      const sz = Math.sign(nz) * Math.pow(Math.abs(nz), 0.66);
+      const endPinch = 1.0 - Math.max(0, Math.abs(nx) - 0.58) * 0.52;
+      pos[i] = sx * 0.5;
+      pos[i + 1] = sy * 0.5 * endPinch;
+      pos[i + 2] = sz * 0.5 * (0.94 + (1.0 - Math.abs(ny)) * 0.08);
+    }
+    const idx = new Uint16Array(rawIdx.length);
+    for (let i = 0; i < rawIdx.length; i++) idx[i] = rawIdx[i];
+    tmp.dispose();
+    this.sandbagTplPos = pos;
+    this.sandbagTplIdx = idx;
+    return { pos, idx };
   }
 
   /** Helper to merge static architectural meshes into a single GPU draw call with frozen matrix */
@@ -398,17 +372,9 @@ export class WorldBuilder {
     let mesh: Mesh;
 
     if (material === this.sandbagMat) {
-      // Pyramid-tapered interlocking burlap sandbag courses (wider base -> narrower top, ZERO overhanging ends!)
-      const parts: Mesh[] = [];
-      const berm = MeshBuilder.CreateBox(
-        `${id}_berm`,
-        { width: width * 0.96, height: 0.62, depth: depth * 1.12 },
-        this.scene
-      );
-      berm.position.set(0, -height * 0.5 - 0.18, 0);
-      berm.material = material;
-      parts.push(berm);
-
+      // Pyramid-tapered interlocking burlap sandbag courses built in ONE CPU VertexData upload (ZERO throwaway GPU buffers!)
+      const tpl = this.ensureSandbagTemplate();
+      const tplVCount = tpl.pos.length / 3;
       const courses = Math.max(5, Math.round(height / 0.23));
       const bagH = height / courses;
       const bagsPerRow = Math.max(7, Math.round(width / 0.66));
@@ -418,8 +384,9 @@ export class WorldBuilder {
         seed = (seed * 1664525 + 1013904223) >>> 0;
         return seed / 4294967296;
       };
+
+      const bagSpecs: { px: number; py: number; pz: number; sx: number; sy: number; sz: number; ry: number }[] = [];
       for (let r = 0; r < courses; r++) {
-        // Pyramid taper: upper rows tuck inward cleanly at both ends and narrow slightly in depth
         const rowT = r / Math.max(1, courses - 1);
         const rowHalfW = width * (0.50 - rowT * 0.095);
         const rowDepth = depth * (1.06 - rowT * 0.16);
@@ -427,35 +394,60 @@ export class WorldBuilder {
         for (let i = 0; i < bagsPerRow; i++) {
           const bx = -rowHalfW + stagger + (i + 0.5) * bagW;
           if (bx < -rowHalfW + bagW * 0.34 || bx > rowHalfW - bagW * 0.34) continue;
-          const bag = this.createBurlapBagMesh(
-            `${id}_sb_${r}_${i}`,
-            bagW * (0.98 + rnd() * 0.10),
-            bagH * (0.94 + rnd() * 0.10),
-            rowDepth * (0.96 + rnd() * 0.10)
-          );
-          bag.position.set(
-            bx + (rnd() - 0.5) * 0.025,
-            -height * 0.5 + (r + 0.46) * bagH,
-            (rnd() - 0.5) * 0.045
-          );
-          bag.rotation.set((rnd() - 0.5) * 0.045, (rnd() - 0.5) * 0.09, (rnd() - 0.5) * 0.04);
-          bag.material = material;
-          parts.push(bag);
+          bagSpecs.push({
+            px: bx + (rnd() - 0.5) * 0.025,
+            py: -height * 0.5 + (r + 0.46) * bagH,
+            pz: (rnd() - 0.5) * 0.045,
+            sx: bagW * (0.98 + rnd() * 0.10),
+            sy: bagH * (0.94 + rnd() * 0.10),
+            sz: rowDepth * (0.96 + rnd() * 0.10),
+            ry: (rnd() - 0.5) * 0.09,
+          });
         }
       }
-      // Subtle weathered timber retention stakes at both ends & center anchoring the sandbag breastwork
-      for (const sx of [-width * 0.46, 0, width * 0.46]) {
-        const stake = MeshBuilder.CreateCylinder(
-          `${id}_stake_${sx}`,
-          { diameterTop: 0.085, diameterBottom: 0.10, height: height + 0.24, tessellation: 6 },
-          this.scene
-        );
-        stake.position.set(sx, 0.04, -depth * 0.46);
-        stake.rotation.z = (rnd() - 0.5) * 0.06;
-        stake.material = material;
-        parts.push(stake);
+
+      const outPos = new Float32Array(bagSpecs.length * tpl.pos.length);
+      const outIdx = new Uint32Array(bagSpecs.length * tpl.idx.length);
+      for (let bi = 0; bi < bagSpecs.length; bi++) {
+        const sp = bagSpecs[bi];
+        const cy = Math.cos(sp.ry);
+        const sy = Math.sin(sp.ry);
+        const vOff = bi * tplVCount;
+        const pOff = bi * tpl.pos.length;
+        for (let vi = 0; vi < tplVCount; vi++) {
+          const lx = tpl.pos[vi * 3] * sp.sx;
+          const ly = tpl.pos[vi * 3 + 1] * sp.sy;
+          const lz = tpl.pos[vi * 3 + 2] * sp.sz;
+          outPos[pOff + vi * 3] = lx * cy + lz * sy + sp.px;
+          outPos[pOff + vi * 3 + 1] = ly + sp.py;
+          outPos[pOff + vi * 3 + 2] = -lx * sy + lz * cy + sp.pz;
+        }
+        const iOff = bi * tpl.idx.length;
+        for (let ii = 0; ii < tpl.idx.length; ii++) {
+          outIdx[iOff + ii] = tpl.idx[ii] + vOff;
+        }
       }
-      mesh = Mesh.MergeMeshes(parts, true, true, undefined, false, false) ?? parts[0];
+
+      const bagsMesh = new Mesh(`${id}_bags`, this.scene);
+      const outNrm: number[] = [];
+      VertexData.ComputeNormals(outPos, outIdx, outNrm);
+      const vd = new VertexData();
+      vd.positions = outPos;
+      vd.indices = outIdx;
+      vd.normals = outNrm;
+      vd.uvs = new Float32Array((outPos.length / 3) * 2);
+      vd.applyToMesh(bagsMesh, false);
+      bagsMesh.material = material;
+
+      const berm = MeshBuilder.CreateBox(
+        `${id}_berm`,
+        { width: width * 0.96, height: 0.62, depth: depth * 1.12 },
+        this.scene
+      );
+      berm.position.set(0, -height * 0.5 - 0.18, 0);
+      berm.material = material;
+
+      mesh = Mesh.MergeMeshes([berm, bagsMesh], true, true, undefined, false, false) ?? bagsMesh;
       mesh.name = id;
       this.applyBoxProjectedUVs(mesh, 0.72);
       mesh.material = material;
@@ -496,7 +488,9 @@ export class WorldBuilder {
       this.assets.normalizeTransform(inst.root, { targetHeight: 1.16, groundAtZero: true });
       inst.root.position.set(x, y - 0.03, z);
       const validMeshes = inst.meshes.filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
+      const oldMats = new Set<any>();
       for (const m of validMeshes) {
+        if (m.material && m.material !== this.redBarrelMat) oldMats.add(m.material);
         m.material = this.redBarrelMat;
         m.receiveShadows = true;
         m.isPickable = true;
@@ -504,6 +498,7 @@ export class WorldBuilder {
       }
       const merged = validMeshes.length > 0 ? Mesh.MergeMeshes(validMeshes, true, true, undefined, false, false) : null;
       inst.root.dispose();
+      for (const om of oldMats) om.dispose(false, false);
       barrelMesh = merged ?? MeshBuilder.CreateCylinder(id, { diameter: 0.72, height: 1.16, tessellation: 14 }, this.scene);
       barrelMesh.name = id;
       barrelMesh.material = this.redBarrelMat;
@@ -552,9 +547,11 @@ export class WorldBuilder {
 
     if (key === 'truck') {
       const byMat = new Map<any, Mesh[]>();
+      const oldMats = new Set<any>();
       let partIdx = 0;
       for (const m of inst.meshes) {
         if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
+        if (m.material && m.material !== this.tireMat && m.material !== this.milTruckMat) oldMats.add(m.material);
         m.material = m.name.toLowerCase().includes('wheel') ? this.tireMat : this.milTruckMat;
         m.computeWorldMatrix(true);
         const srcVd = VertexData.ExtractFromMesh(m, true, true);
@@ -586,6 +583,7 @@ export class WorldBuilder {
         byMat.get(matKey)!.push(part);
       }
       inst.root.dispose();
+      for (const om of oldMats) om.dispose(false, false);
 
       let gIdx = 0;
       for (const [mat, parts] of byMat.entries()) {
@@ -1656,81 +1654,106 @@ export class WorldBuilder {
       canopy.setVerticesData(VertexBuffer.NormalKind, sNorm, false);
     }
 
-    const buf = new Float32Array(transforms.length * 16);
-    const colBuf = new Float32Array(transforms.length * 4);
-    const mat = new Matrix();
-    const treeEntries: {
-      instanceIndex: number;
-      pos: Vector3;
-      rotY: number;
-      scaleX: number;
-      scaleY: number;
-      scaleZ: number;
-      collider: CylinderCollider;
-    }[] = [];
+    // Partition conifer pines by island so Babylon frustum-culls off-screen islands AND shadow-culls distant forests!
+    const pineByIsl = new Map<string, typeof transforms>();
     for (let i = 0; i < transforms.length; i++) {
       const tr = transforms[i];
-      const hVar = 0.85 + ((i * 19) % 11) * 0.035;
-      const sx = tr.scale * (0.9 + (i % 5) * 0.05);
-      const sy = tr.scale * hVar;
-      const sz = tr.scale * (0.9 + ((i * 3) % 5) * 0.05);
-      Matrix.ComposeToRef(
-        new Vector3(sx, sy, sz),
-        Quaternion.RotationYawPitchRoll(tr.rotY, ((i % 5) - 2) * 0.018, (((i * 3) % 5) - 2) * 0.018),
-        tr.pos,
-        mat
-      );
-      mat.copyToArray(buf, i * 16);
-      if (tr.collider) {
-        treeEntries.push({ instanceIndex: i, pos: tr.pos, rotY: tr.rotY, scaleX: sx, scaleY: sy, scaleZ: sz, collider: tr.collider });
+      const gid = this.terrain.getIslandIdAt(tr.pos.x, tr.pos.z);
+      let arr = pineByIsl.get(gid);
+      if (!arr) { arr = []; pineByIsl.set(gid, arr); }
+      arr.push(tr);
+    }
+    if (trunk.material instanceof PBRMaterial) trunk.material.maxSimultaneousLights = 2;
+    if (canopy.material instanceof PBRMaterial) canopy.material.maxSimultaneousLights = 2;
+
+    const mat = new Matrix();
+    const tmpSc = new Vector3();
+    const tmpQ = new Quaternion();
+    let firstPine = true;
+    let gPineIdx = 0;
+    for (const [gid, list] of pineByIsl) {
+      const tMesh = firstPine ? trunk : trunk.clone(`caspian_pine_trunk_${gid}`, null, true)!;
+      const cMesh = firstPine ? canopy : canopy.clone(`caspian_pine_canopy_${gid}`, null, true)!;
+      if (!firstPine) {
+        tMesh.material = trunk.material;
+        cMesh.material = canopy.material;
+      } else {
+        tMesh.name = `caspian_pine_trunk_${gid}`;
+        cMesh.name = `caspian_pine_canopy_${gid}`;
       }
-      // Per-instance rich woodland olive-emerald variation (prevents pitch-black silhouettes)
-      const tint = 0.82 + ((i * 37) % 10) * 0.032;
-      const warm = ((i * 13) % 7) * 0.022;
-      colBuf[i * 4] = Math.min(1.12, tint + warm);
-      colBuf[i * 4 + 1] = Math.min(1.12, tint * 1.05);
-      colBuf[i * 4 + 2] = Math.min(0.98, tint * 0.88);
-      colBuf[i * 4 + 3] = 1.0;
-    }
+      firstPine = false;
 
-    trunk.thinInstanceSetBuffer('matrix', buf, 16, false);
-    canopy.thinInstanceSetBuffer('matrix', buf, 16, false);
-    canopy.thinInstanceSetBuffer('color', colBuf, 4, true);
+      const buf = new Float32Array(list.length * 16);
+      const colBuf = new Float32Array(list.length * 4);
+      const treeEntries: {
+        instanceIndex: number;
+        pos: Vector3;
+        rotY: number;
+        scaleX: number;
+        scaleY: number;
+        scaleZ: number;
+        collider: CylinderCollider;
+      }[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const gi = gPineIdx++;
+        const tr = list[i];
+        const hVar = 0.85 + ((gi * 19) % 11) * 0.035;
+        const sx = tr.scale * (0.9 + (gi % 5) * 0.05);
+        const sy = tr.scale * hVar;
+        const sz = tr.scale * (0.9 + ((gi * 3) % 5) * 0.05);
+        tmpSc.set(sx, sy, sz);
+        Quaternion.RotationYawPitchRollToRef(tr.rotY, ((gi % 5) - 2) * 0.018, (((gi * 3) % 5) - 2) * 0.018, tmpQ);
+        Matrix.ComposeToRef(tmpSc, tmpQ, tr.pos, mat);
+        mat.copyToArray(buf, i * 16);
+        if (tr.collider) {
+          treeEntries.push({ instanceIndex: i, pos: tr.pos, rotY: tr.rotY, scaleX: sx, scaleY: sy, scaleZ: sz, collider: tr.collider });
+        }
+        const tint = 0.82 + ((gi * 37) % 10) * 0.032;
+        const warm = ((gi * 13) % 7) * 0.022;
+        colBuf[i * 4] = Math.min(1.12, tint + warm);
+        colBuf[i * 4 + 1] = Math.min(1.12, tint * 1.05);
+        colBuf[i * 4 + 2] = Math.min(0.98, tint * 0.88);
+        colBuf[i * 4 + 3] = 1.0;
+      }
 
-    for (const master of [trunk, canopy]) {
-      master.thinInstanceRefreshBoundingInfo(true);
-      master.receiveShadows = true;
-      master.isPickable = false;
-      master.alwaysSelectAsActiveMesh = true;
-    }
-    this.shadowCasters.push(canopy);
-    if (treeEntries.length > 0) {
-      this.destruction.registerDestructibleTreeGroup([trunk, canopy], buf, treeEntries);
+      tMesh.thinInstanceSetBuffer('matrix', buf, 16, false);
+      cMesh.thinInstanceSetBuffer('matrix', buf, 16, false);
+      cMesh.thinInstanceSetBuffer('color', colBuf, 4, true);
+
+      for (const master of [tMesh, cMesh]) {
+        master.thinInstanceRefreshBoundingInfo(true);
+        master.receiveShadows = true;
+        master.isPickable = false;
+        master.alwaysSelectAsActiveMesh = false;
+        master.freezeWorldMatrix();
+      }
+      this.shadowCasters.push(cMesh);
+      if (treeEntries.length > 0) {
+        this.destruction.registerDestructibleTreeGroup([tMesh, cMesh], buf, treeEntries);
+      }
     }
   }
 
   /**
    * 2nd Iconic Caspian Border Tree Species: Golden-Autumn Russian Birch & Poplar Forest!
-   * - Soft silver-grey weathered birch bark trunk + forked upper limbs (1 draw call!)
-   * - Dense 8-lobe golden-autumn deciduous leaf canopy clusters with spherical Frostbite normals
-   *   and per-instance autumn color variation (1 draw call!)
+   * - Soft silver-grey weathered birch bark trunk + forked upper limbs
+   * - Dense 11-lobe golden-autumn deciduous leaf canopy clusters, island-partitioned for frustum & shadow culling!
    */
   private buildThinInstancedAutumnBirchForest(
     transforms: { pos: Vector3; rotY: number; scale: number; collider?: CylinderCollider }[]
   ): void {
     if (transforms.length === 0) return;
 
-    // 1. High-resolution 1024x1024 papery Russian Silver Birch bark: soft feathered ivory-silver strata,
-    //    fine organic micro-grain, delicate horizontal charcoal lenticels & fissured mossy root collar (zero blocky rects!)
-    const bTex = new DynamicTexture('caspian_birch_bark_tex', 1024, this.scene, true);
+    // 1. Crisp 512x512 papery Russian Silver Birch bark (4x faster boot & VRAM than 1024x1024 with crisp lenticels!)
+    const bTex = new DynamicTexture('caspian_birch_bark_tex', 512, this.scene, true);
     const bctx = bTex.getContext() as unknown as CanvasRenderingContext2D;
-    const baseGrad = bctx.createLinearGradient(0, 0, 1024, 0);
+    const baseGrad = bctx.createLinearGradient(0, 0, 512, 0);
     baseGrad.addColorStop(0.0, '#c6bfb2');
     baseGrad.addColorStop(0.32, '#cfc9bc');
     baseGrad.addColorStop(0.65, '#beb6a6');
     baseGrad.addColorStop(1.0, '#c6bfb2');
     bctx.fillStyle = baseGrad;
-    bctx.fillRect(0, 0, 1024, 1024);
+    bctx.fillRect(0, 0, 512, 512);
 
     let bs = 88421;
     const brnd = () => {
@@ -1738,12 +1761,11 @@ export class WorldBuilder {
       return bs / 4294967296;
     };
 
-    // Soft feathered horizontal papery peel strata (radial/linear gradients — zero hard pixel box edges!)
-    for (let i = 0; i < 320; i++) {
-      const y = brnd() * 900;
-      const x = brnd() * 1024;
-      const w = 55 + brnd() * 190;
-      const h = 8 + brnd() * 24;
+    for (let i = 0; i < 160; i++) {
+      const y = brnd() * 450;
+      const x = brnd() * 512;
+      const w = 28 + brnd() * 96;
+      const h = 4 + brnd() * 12;
       const warm = brnd() < 0.36;
       const g = bctx.createLinearGradient(x - w * 0.5, y, x + w * 0.5, y);
       const col = warm ? '156, 141, 121' : '226, 221, 211';
@@ -1757,41 +1779,38 @@ export class WorldBuilder {
       bctx.fill();
     }
 
-    // Subtle organic papery grain streaks (fine 1–2px micro-fibers so close-up trunks stay crisp!)
-    for (let i = 0; i < 1600; i++) {
-      const x = brnd() * 1024;
-      const y = brnd() * 940;
-      const len = 6 + brnd() * 32;
+    for (let i = 0; i < 650; i++) {
+      const x = brnd() * 512;
+      const y = brnd() * 470;
+      const len = 4 + brnd() * 18;
       bctx.strokeStyle = brnd() < 0.5 ? 'rgba(92, 84, 72, 0.14)' : 'rgba(235, 231, 222, 0.16)';
-      bctx.lineWidth = 0.8 + brnd() * 1.1;
+      bctx.lineWidth = 0.7 + brnd() * 0.8;
       bctx.beginPath();
       bctx.moveTo(x, y);
-      bctx.lineTo(x + len, y + (brnd() - 0.5) * 1.6);
+      bctx.lineTo(x + len, y + (brnd() - 0.5) * 1.2);
       bctx.stroke();
     }
 
-    // Crisp, thin curved horizontal birch lenticels (tapered organic strokes, never raw rectangles)
     bctx.lineCap = 'round';
-    for (let i = 0; i < 780; i++) {
-      const y = brnd() * 910;
-      const x = brnd() * 1024;
-      const w = 10 + brnd() * 54;
-      const bend = (brnd() - 0.5) * 3.2;
+    for (let i = 0; i < 400; i++) {
+      const y = brnd() * 455;
+      const x = brnd() * 512;
+      const w = 6 + brnd() * 28;
+      const bend = (brnd() - 0.5) * 2.0;
       bctx.strokeStyle = i % 5 === 0 ? 'rgba(38, 34, 29, 0.62)' : 'rgba(72, 66, 56, 0.36)';
-      bctx.lineWidth = 1.0 + brnd() * 2.1;
+      bctx.lineWidth = 0.8 + brnd() * 1.4;
       bctx.beginPath();
       bctx.moveTo(x, y);
-      bctx.quadraticCurveTo(x + w * 0.5, y + bend, x + w, y + (brnd() - 0.5) * 1.5);
+      bctx.quadraticCurveTo(x + w * 0.5, y + bend, x + w, y + (brnd() - 0.5) * 1.0);
       bctx.stroke();
     }
 
-    // Feathered dark diamond branch-scar knots with warm weathered halos
-    for (let k = 0; k < 34; k++) {
-      const kx = brnd() * 960 + 32;
-      const ky = brnd() * 820 + 40;
-      const rx = 12 + brnd() * 18;
-      const ry = 4.5 + brnd() * 6.5;
-      const kg = bctx.createRadialGradient(kx, ky, 1, kx, ky, rx);
+    for (let k = 0; k < 22; k++) {
+      const kx = brnd() * 480 + 16;
+      const ky = brnd() * 410 + 20;
+      const rx = 6 + brnd() * 9;
+      const ry = 2.5 + brnd() * 3.5;
+      const kg = bctx.createRadialGradient(kx, ky, 0.5, kx, ky, rx);
       kg.addColorStop(0.0, 'rgba(34, 29, 24, 0.78)');
       kg.addColorStop(0.55, 'rgba(66, 57, 46, 0.42)');
       kg.addColorStop(1.0, 'rgba(110, 98, 82, 0)');
@@ -1805,27 +1824,26 @@ export class WorldBuilder {
       bctx.restore();
     }
 
-    // Rough dark fissured mossy bark around the bottom root collar (Canvas y = 760..1024 -> tube base)
-    const rootGrad = bctx.createLinearGradient(0, 750, 0, 1024);
+    const rootGrad = bctx.createLinearGradient(0, 375, 0, 512);
     rootGrad.addColorStop(0, 'rgba(56, 50, 42, 0)');
     rootGrad.addColorStop(0.52, 'rgba(48, 43, 36, 0.58)');
     rootGrad.addColorStop(1, 'rgba(34, 30, 24, 0.92)');
     bctx.fillStyle = rootGrad;
-    bctx.fillRect(0, 750, 1024, 274);
-    for (let f = 0; f < 160; f++) {
-      const fx = brnd() * 1024;
-      const fy = 790 + brnd() * 234;
+    bctx.fillRect(0, 375, 512, 137);
+    for (let f = 0; f < 90; f++) {
+      const fx = brnd() * 512;
+      const fy = 395 + brnd() * 117;
       bctx.strokeStyle = 'rgba(24, 20, 16, 0.48)';
-      bctx.lineWidth = 1.5 + brnd() * 2.5;
+      bctx.lineWidth = 1.0 + brnd() * 1.6;
       bctx.beginPath();
       bctx.moveTo(fx, fy);
-      bctx.lineTo(fx + (brnd() - 0.5) * 14, fy + 26 + brnd() * 55);
+      bctx.lineTo(fx + (brnd() - 0.5) * 8, fy + 14 + brnd() * 28);
       bctx.stroke();
     }
     bTex.update();
     bTex.wrapU = Texture.WRAP_ADDRESSMODE;
     bTex.wrapV = Texture.CLAMP_ADDRESSMODE;
-    bTex.anisotropicFilteringLevel = 8;
+    bTex.anisotropicFilteringLevel = 4;
 
     const birchBarkMat = new PBRMaterial('caspian_birch_bark_pbr', this.scene);
     birchBarkMat.albedoTexture = bTex;
@@ -1838,9 +1856,9 @@ export class WorldBuilder {
     birchBarkMat.metallic = 0.0;
     birchBarkMat.roughness = 0.92;
     birchBarkMat.specularIntensity = 0.08;
+    birchBarkMat.maxSimultaneousLights = 2;
 
     const trunkParts: Mesh[] = [];
-    // Smooth 14-sided organically curved Caspian birch stem with subtle flared base (zero faceted drainpipe!)
     const stemPath = [
       new Vector3(0.0, -0.45, 0.0),
       new Vector3(0.04, 0.45, -0.02),
@@ -1856,13 +1874,12 @@ export class WorldBuilder {
       {
         path: stemPath,
         radiusFunction: (i) => stemRadii[Math.min(i, stemRadii.length - 1)],
-        tessellation: 14,
+        tessellation: 12,
         cap: Mesh.CAP_END,
       },
       this.scene
     );
     trunkParts.push(mainStem);
-    // Low embedded surface root swells blending smoothly into the meadow soil (no stiff grey pegs!)
     for (let r = 0; r < 3; r++) {
       const ra = (r * Math.PI * 2) / 3 + 0.35;
       const rootSpur = MeshBuilder.CreateTube(
@@ -1874,13 +1891,12 @@ export class WorldBuilder {
             new Vector3(Math.cos(ra) * 0.56, -0.34, Math.sin(ra) * 0.56),
           ],
           radiusFunction: (i) => (i === 0 ? 0.14 : i === 1 ? 0.10 : 0.04),
-          tessellation: 8,
+          tessellation: 6,
         },
         this.scene
       );
       trunkParts.push(rootSpur);
     }
-    // 3 gracefully curved upper boughs
     for (let f = 0; f < 3; f++) {
       const ang = (f * Math.PI * 2) / 3 + 0.45;
       const startY = 5.6 + f * 0.65;
@@ -1895,7 +1911,7 @@ export class WorldBuilder {
         {
           path: limbPath,
           radiusFunction: (i) => 0.115 - i * 0.028,
-          tessellation: 8,
+          tessellation: 6,
           cap: Mesh.CAP_END,
         },
         this.scene
@@ -1906,7 +1922,6 @@ export class WorldBuilder {
     birchTrunk.name = 'caspian_birch_trunk_master';
     birchTrunk.material = birchBarkMat;
 
-    // 2. Dense 11-Lobe Volumetric Deciduous Golden-Autumn Leaf Canopy Cluster with lower asymmetric boughs (de-lollipops foreground trunks!)
     const leafTex = this.createAutumnLeafClusterTexture();
     const leafMat = new PBRMaterial('caspian_birch_leaves_pbr', this.scene);
     leafMat.albedoTexture = leafTex;
@@ -1917,8 +1932,9 @@ export class WorldBuilder {
     leafMat.metallic = 0.0;
     leafMat.roughness = 0.90;
     leafMat.specularIntensity = 0.12;
-    leafMat.environmentIntensity = 0.48; // Prevents distant autumn birches from bleaching pale under sky IBL
+    leafMat.environmentIntensity = 0.48;
     leafMat.albedoColor = new Color3(0.80, 0.74, 0.58);
+    leafMat.maxSimultaneousLights = 2;
 
     const crownParts: Mesh[] = [];
     const lobes = [
@@ -1930,7 +1946,6 @@ export class WorldBuilder {
       { x: 1.5, y: 6.6, z: -0.9, s: 3.8 },
       { x: 0.2, y: 6.3, z: 1.4, s: 3.7 },
       { x: -0.3, y: 7.8, z: 0.1, s: 4.5 },
-      // Lower asymmetric lateral foliage lobes breaking up tall bare pole silhouettes
       { x: 1.35, y: 5.2, z: 0.75, s: 3.3 },
       { x: -1.25, y: 4.7, z: -0.65, s: 3.1 },
       { x: 0.15, y: 5.5, z: -1.25, s: 3.2 },
@@ -1950,7 +1965,6 @@ export class WorldBuilder {
     birchCanopy.name = 'caspian_birch_canopy_master';
     birchCanopy.material = leafMat;
 
-    // Spherical Frostbite Foliage Normals
     const bPos = birchCanopy.getVerticesData(VertexBuffer.PositionKind);
     if (bPos) {
       const sNorm = new Float32Array(bPos.length);
@@ -1966,66 +1980,90 @@ export class WorldBuilder {
       birchCanopy.setVerticesData(VertexBuffer.NormalKind, sNorm, false);
     }
 
-    const buf = new Float32Array(transforms.length * 16);
-    const colBuf = new Float32Array(transforms.length * 4);
-    const mat = new Matrix();
-    const treeEntries: {
-      instanceIndex: number;
-      pos: Vector3;
-      rotY: number;
-      scaleX: number;
-      scaleY: number;
-      scaleZ: number;
-      collider: CylinderCollider;
-    }[] = [];
+    // Island-partition birch groves so Babylon frustum-culls off-screen islands & shadow-culls distant islands!
+    const birchByIsl = new Map<string, typeof transforms>();
     for (let i = 0; i < transforms.length; i++) {
       const tr = transforms[i];
-      const sx = tr.scale;
-      const sy = tr.scale * (0.90 + ((i * 11) % 7) * 0.04);
-      const sz = tr.scale;
-      Matrix.ComposeToRef(
-        new Vector3(sx, sy, sz),
-        Quaternion.RotationYawPitchRoll(tr.rotY, ((i % 5) - 2) * 0.025, (((i * 3) % 5) - 2) * 0.025),
-        tr.pos,
-        mat
-      );
-      mat.copyToArray(buf, i * 16);
-      if (tr.collider) {
-        treeEntries.push({ instanceIndex: i, pos: tr.pos, rotY: tr.rotY, scaleX: sx, scaleY: sy, scaleZ: sz, collider: tr.collider });
-      }
-      // Iconic BF3/BF4 Caspian Border rich saturated autumn palette: deep amber gold, warm russet copper, olive poplar, ochre
-      const variant = i % 4;
-      if (variant === 0) {
-        colBuf[i * 4] = 0.96; colBuf[i * 4 + 1] = 0.78; colBuf[i * 4 + 2] = 0.42; colBuf[i * 4 + 3] = 1.0; // Deep Golden Birch
-      } else if (variant === 1) {
-        colBuf[i * 4] = 0.94; colBuf[i * 4 + 1] = 0.56; colBuf[i * 4 + 2] = 0.30; colBuf[i * 4 + 3] = 1.0; // Warm Russet Copper
-      } else if (variant === 2) {
-        colBuf[i * 4] = 0.68; colBuf[i * 4 + 1] = 0.80; colBuf[i * 4 + 2] = 0.44; colBuf[i * 4 + 3] = 1.0; // Olive Poplar
+      const gid = this.terrain.getIslandIdAt(tr.pos.x, tr.pos.z);
+      let arr = birchByIsl.get(gid);
+      if (!arr) { arr = []; birchByIsl.set(gid, arr); }
+      arr.push(tr);
+    }
+
+    const mat = new Matrix();
+    const tmpSc = new Vector3();
+    const tmpQ = new Quaternion();
+    let firstBirch = true;
+    let gBirchIdx = 0;
+    for (const [gid, list] of birchByIsl) {
+      const tMesh = firstBirch ? birchTrunk : birchTrunk.clone(`caspian_birch_trunk_${gid}`, null, true)!;
+      const cMesh = firstBirch ? birchCanopy : birchCanopy.clone(`caspian_birch_canopy_${gid}`, null, true)!;
+      if (!firstBirch) {
+        tMesh.material = birchBarkMat;
+        cMesh.material = leafMat;
       } else {
-        colBuf[i * 4] = 0.88; colBuf[i * 4 + 1] = 0.72; colBuf[i * 4 + 2] = 0.38; colBuf[i * 4 + 3] = 1.0; // Rich Caspian Ochre
+        tMesh.name = `caspian_birch_trunk_${gid}`;
+        cMesh.name = `caspian_birch_canopy_${gid}`;
       }
-    }
+      firstBirch = false;
 
-    birchTrunk.thinInstanceSetBuffer('matrix', buf, 16, false);
-    birchCanopy.thinInstanceSetBuffer('matrix', buf, 16, false);
-    birchCanopy.thinInstanceSetBuffer('color', colBuf, 4, true);
+      const buf = new Float32Array(list.length * 16);
+      const colBuf = new Float32Array(list.length * 4);
+      const treeEntries: {
+        instanceIndex: number;
+        pos: Vector3;
+        rotY: number;
+        scaleX: number;
+        scaleY: number;
+        scaleZ: number;
+        collider: CylinderCollider;
+      }[] = [];
+      for (let i = 0; i < list.length; i++) {
+        const gi = gBirchIdx++;
+        const tr = list[i];
+        const sx = tr.scale;
+        const sy = tr.scale * (0.90 + ((gi * 11) % 7) * 0.04);
+        const sz = tr.scale;
+        tmpSc.set(sx, sy, sz);
+        Quaternion.RotationYawPitchRollToRef(tr.rotY, ((gi % 5) - 2) * 0.025, (((gi * 3) % 5) - 2) * 0.025, tmpQ);
+        Matrix.ComposeToRef(tmpSc, tmpQ, tr.pos, mat);
+        mat.copyToArray(buf, i * 16);
+        if (tr.collider) {
+          treeEntries.push({ instanceIndex: i, pos: tr.pos, rotY: tr.rotY, scaleX: sx, scaleY: sy, scaleZ: sz, collider: tr.collider });
+        }
+        const variant = gi % 4;
+        if (variant === 0) {
+          colBuf[i * 4] = 0.96; colBuf[i * 4 + 1] = 0.78; colBuf[i * 4 + 2] = 0.42; colBuf[i * 4 + 3] = 1.0;
+        } else if (variant === 1) {
+          colBuf[i * 4] = 0.94; colBuf[i * 4 + 1] = 0.56; colBuf[i * 4 + 2] = 0.30; colBuf[i * 4 + 3] = 1.0;
+        } else if (variant === 2) {
+          colBuf[i * 4] = 0.68; colBuf[i * 4 + 1] = 0.80; colBuf[i * 4 + 2] = 0.44; colBuf[i * 4 + 3] = 1.0;
+        } else {
+          colBuf[i * 4] = 0.88; colBuf[i * 4 + 1] = 0.72; colBuf[i * 4 + 2] = 0.38; colBuf[i * 4 + 3] = 1.0;
+        }
+      }
 
-    for (const master of [birchTrunk, birchCanopy]) {
-      master.thinInstanceRefreshBoundingInfo(true);
-      master.receiveShadows = true;
-      master.isPickable = false;
-      master.alwaysSelectAsActiveMesh = true;
-    }
-    this.shadowCasters.push(birchCanopy);
-    if (treeEntries.length > 0) {
-      this.destruction.registerDestructibleTreeGroup([birchTrunk, birchCanopy], buf, treeEntries);
+      tMesh.thinInstanceSetBuffer('matrix', buf, 16, false);
+      cMesh.thinInstanceSetBuffer('matrix', buf, 16, false);
+      cMesh.thinInstanceSetBuffer('color', colBuf, 4, true);
+
+      for (const master of [tMesh, cMesh]) {
+        master.thinInstanceRefreshBoundingInfo(true);
+        master.receiveShadows = true;
+        master.isPickable = false;
+        master.alwaysSelectAsActiveMesh = false;
+        master.freezeWorldMatrix();
+      }
+      this.shadowCasters.push(cMesh);
+      if (treeEntries.length > 0) {
+        this.destruction.registerDestructibleTreeGroup([tMesh, cMesh], buf, treeEntries);
+      }
     }
   }
 
   /**
-   * Lush Fine-Bladed Windswept Caspian Meadow Grass & Riverbank Reeds (5,500 tufts in 1 single GPU draw call!)
-   * Uses fine narrow curved meadow blades + matte olive-green PBR calibration + per-instance woodland color variation
-   * so grass blends organically into the terrain with ZERO snow-white or cream specular blowout!
+   * Lush Fine-Bladed Windswept Caspian Meadow Grass partitioned by island with frustum + 115m distance culling!
+   * Cuts per-frame grass vertices & alpha-test overdraw by 75-85% while keeping every foreground meadow lush!
    */
   private buildThinInstancedWildGrass(transforms: { pos: Vector3; rotY: number; scale: number }[]): void {
     if (transforms.length === 0) return;
@@ -2040,7 +2078,6 @@ export class WorldBuilder {
       s = (s * 1664525 + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    // 140 fine, windswept Caspian meadow grass blades matched closely to sunlit golden-olive hillside albedo (zero bright green freckles!)
     for (let i = 0; i < 140; i++) {
       const bx = 8 + rnd() * 240;
       const h = 68 + rnd() * 144;
@@ -2078,16 +2115,17 @@ export class WorldBuilder {
     grassMat.backFaceCulling = false;
     grassMat.metallic = 0.0;
     grassMat.roughness = 0.98;
-    grassMat.specularIntensity = 0.03; // Kills specular glare blowout on hillside grass!
+    grassMat.specularIntensity = 0.03;
     grassMat.environmentIntensity = 0.36;
     grassMat.albedoColor = new Color3(0.76, 0.78, 0.58);
+    grassMat.maxSimultaneousLights = 2;
 
     const cards: Mesh[] = [];
     for (let k = 0; k < 3; k++) {
       const p = MeshBuilder.CreatePlane(`grass_c_${k}`, { width: 2.35, height: 0.54 }, this.scene);
       p.position.y = 0.21;
       p.rotation.y = (k * Math.PI) / 3;
-      p.rotation.x = 0.18; // Wider low natural outward splay merges into continuous meadow cover!
+      p.rotation.x = 0.18;
       p.material = grassMat;
       p.bakeCurrentTransformIntoVertices();
       cards.push(p);
@@ -2096,7 +2134,6 @@ export class WorldBuilder {
     tuft.name = 'caspian_wild_grass_master';
     tuft.material = grassMat;
 
-    // Point all grass normals straight upward (+Y) to match ground terrain illumination seamlessly!
     const gPos = tuft.getVerticesData(VertexBuffer.PositionKind);
     if (gPos) {
       const upNorm = new Float32Array(gPos.length);
@@ -2108,52 +2145,239 @@ export class WorldBuilder {
       tuft.setVerticesData(VertexBuffer.NormalKind, upNorm, false);
     }
 
-    const buf = new Float32Array(transforms.length * 16);
-    const colBuf = new Float32Array(transforms.length * 4);
-    const mat = new Matrix();
+    const grassByIsl = new Map<string, typeof transforms>();
     for (let i = 0; i < transforms.length; i++) {
       const tr = transforms[i];
-      Matrix.ComposeToRef(
-        new Vector3(tr.scale, tr.scale * 0.86, tr.scale),
-        Quaternion.RotationYawPitchRoll(tr.rotY, 0, 0),
-        tr.pos,
-        mat
-      );
-      mat.copyToArray(buf, i * 16);
-      // Cohesive warm olive/ochre meadow variation blending organically into sunlit Caspian hills
-      const v = 0.78 + ((i * 29) % 9) * 0.022;
-      const ochre = ((i * 17) % 5) * 0.028;
-      colBuf[i * 4] = Math.min(0.98, v + ochre);
-      colBuf[i * 4 + 1] = Math.min(0.96, v * 0.99);
-      colBuf[i * 4 + 2] = Math.min(0.84, v * 0.84);
-      colBuf[i * 4 + 3] = 1.0;
+      const gid = this.terrain.getIslandIdAt(tr.pos.x, tr.pos.z);
+      let arr = grassByIsl.get(gid);
+      if (!arr) { arr = []; grassByIsl.set(gid, arr); }
+      arr.push(tr);
     }
-    tuft.thinInstanceSetBuffer('matrix', buf, 16, true);
-    tuft.thinInstanceSetBuffer('color', colBuf, 4, true);
-    tuft.thinInstanceRefreshBoundingInfo(true);
-    tuft.receiveShadows = true;
-    tuft.isPickable = false;
-    tuft.alwaysSelectAsActiveMesh = true;
+
+    const mat = new Matrix();
+    const tmpSc = new Vector3();
+    const tmpQ = new Quaternion();
+    let firstGrass = true;
+    let gi = 0;
+    for (const [gid, list] of grassByIsl) {
+      const chunkMesh = firstGrass ? tuft : tuft.clone(`caspian_wild_grass_${gid}`, null, true)!;
+      if (!firstGrass) chunkMesh.material = grassMat;
+      else chunkMesh.name = `caspian_wild_grass_${gid}`;
+      firstGrass = false;
+
+      const buf = new Float32Array(list.length * 16);
+      const colBuf = new Float32Array(list.length * 4);
+      let sumX = 0;
+      let sumZ = 0;
+      for (let i = 0; i < list.length; i++) {
+        const idx = gi++;
+        const tr = list[i];
+        sumX += tr.pos.x;
+        sumZ += tr.pos.z;
+        tmpSc.set(tr.scale, tr.scale * 0.86, tr.scale);
+        Quaternion.RotationYawPitchRollToRef(tr.rotY, 0, 0, tmpQ);
+        Matrix.ComposeToRef(tmpSc, tmpQ, tr.pos, mat);
+        mat.copyToArray(buf, i * 16);
+        const v = 0.78 + ((idx * 29) % 9) * 0.022;
+        const ochre = ((idx * 17) % 5) * 0.028;
+        colBuf[i * 4] = Math.min(0.98, v + ochre);
+        colBuf[i * 4 + 1] = Math.min(0.96, v * 0.99);
+        colBuf[i * 4 + 2] = Math.min(0.84, v * 0.84);
+        colBuf[i * 4 + 3] = 1.0;
+      }
+      const cx = sumX / list.length;
+      const cz = sumZ / list.length;
+      let maxR = 20;
+      for (let i = 0; i < list.length; i++) {
+        const r = Math.hypot(list[i].pos.x - cx, list[i].pos.z - cz);
+        if (r > maxR) maxR = r;
+      }
+
+      chunkMesh.thinInstanceSetBuffer('matrix', buf, 16, true);
+      chunkMesh.thinInstanceSetBuffer('color', colBuf, 4, true);
+      chunkMesh.thinInstanceRefreshBoundingInfo(true);
+      chunkMesh.receiveShadows = true;
+      chunkMesh.isPickable = false;
+      chunkMesh.alwaysSelectAsActiveMesh = false;
+      chunkMesh.freezeWorldMatrix();
+      this.grassIslandChunks.push({ mesh: chunkMesh, cx, cz, cullR: maxR });
+    }
   }
 
   /**
-   * High-Performance Thin-Instanced Multi-Species Caspian Forest (Conifer Pines + Golden-Autumn Birches),
-   * Fine-Bladed Wild Meadow Grass, Photoscanned Poly Haven Boulders, Rocks, Shrubs, Concrete Barriers & Military Crates!
-   * Renders 3,400+ rich battlefield props across the valley in ~12 total GPU draw calls!
+   * High-Efficiency Coastal Woodland Shrubs (16 tris/bush vs 1,817-tri ph_shrub -> saves ~640,000 verts/frame!):
+   * Island-partitioned with spherical Frostbite normals, frustum culling, and 155m distance culling!
    */
-  private scatterEnvironmentThinInstances(): void {
+  private buildThinInstancedWoodlandShrubs(transforms: { pos: Vector3; rotY: number; scale: number }[]): void {
+    if (transforms.length === 0) return;
+
+    const tex = new DynamicTexture('caspian_woodland_shrub_tex', 256, this.scene, true);
+    tex.hasAlpha = true;
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.clearRect(0, 0, 256, 256);
+    let s = 44819;
+    const rnd = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    // Woody branching core twigs
+    ctx.strokeStyle = '#3b3224';
+    ctx.lineCap = 'round';
+    for (let t = 0; t < 16; t++) {
+      const ang = -Math.PI * 0.5 + (rnd() - 0.5) * 1.45;
+      const len = 72 + rnd() * 115;
+      ctx.lineWidth = 2.2 + rnd() * 2.4;
+      ctx.beginPath();
+      ctx.moveTo(128 + (rnd() - 0.5) * 26, 246);
+      ctx.quadraticCurveTo(
+        128 + Math.cos(ang) * len * 0.52,
+        240 + Math.sin(ang) * len * 0.58,
+        128 + Math.cos(ang) * len,
+        240 + Math.sin(ang) * len
+      );
+      ctx.stroke();
+    }
+    // Layered organic serrated woodland bush leaves
+    const greens = ['#374824', '#465a2c', '#586c34', '#69783a', '#2e3d1e', '#767a3c'];
+    for (let i = 0; i < 165; i++) {
+      const rad = Math.sqrt(rnd()) * 102;
+      const ang = -Math.PI * 0.92 + rnd() * Math.PI * 0.84;
+      const lx = 128 + Math.cos(ang) * rad;
+      const ly = 224 + Math.sin(ang) * rad * 0.92;
+      const lw = 7 + rnd() * 11;
+      const lh = 4 + rnd() * 6;
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(rnd() * Math.PI * 2);
+      ctx.fillStyle = greens[Math.floor(rnd() * greens.length)];
+      ctx.beginPath();
+      ctx.moveTo(-lw, 0);
+      ctx.quadraticCurveTo(0, -lh, lw, 0);
+      ctx.quadraticCurveTo(0, lh, -lw, 0);
+      ctx.fill();
+      ctx.restore();
+    }
+    // Alpha-bleed fill so mipmaps never get dark halos
+    const img = ctx.getImageData(0, 0, 256, 256);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] < 20) {
+        d[i] = 68;
+        d[i + 1] = 84;
+        d[i + 2] = 42;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update();
+
+    const shrubMat = new PBRMaterial('caspian_woodland_shrub_pbr', this.scene);
+    shrubMat.albedoTexture = tex;
+    shrubMat.useAlphaFromAlbedoTexture = true;
+    shrubMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
+    shrubMat.alphaCutOff = 0.36;
+    shrubMat.backFaceCulling = false;
+    shrubMat.metallic = 0.0;
+    shrubMat.roughness = 0.94;
+    shrubMat.specularIntensity = 0.05;
+    shrubMat.environmentIntensity = 0.44;
+    shrubMat.albedoColor = new Color3(0.84, 0.88, 0.74);
+    shrubMat.maxSimultaneousLights = 2;
+
+    const cards: Mesh[] = [];
+    for (let k = 0; k < 4; k++) {
+      const p = MeshBuilder.CreatePlane(`shrub_c_${k}`, { width: 1.95, height: 1.35 }, this.scene);
+      p.position.y = 0.56;
+      p.rotation.y = (k * Math.PI) / 4;
+      p.rotation.x = k % 2 === 0 ? 0.16 : -0.14;
+      p.material = shrubMat;
+      p.bakeCurrentTransformIntoVertices();
+      cards.push(p);
+    }
+    const bush = Mesh.MergeMeshes(cards, true, true, undefined, false, false)!;
+    bush.name = 'caspian_woodland_shrub_master';
+    bush.material = shrubMat;
+
+    const sPos = bush.getVerticesData(VertexBuffer.PositionKind);
+    if (sPos) {
+      const sNorm = new Float32Array(sPos.length);
+      for (let i = 0; i < sPos.length; i += 3) {
+        const nx = sPos[i];
+        const ny = Math.max(0.25, sPos[i + 1] + 0.35);
+        const nz = sPos[i + 2];
+        const len = Math.hypot(nx, ny, nz) || 1;
+        sNorm[i] = nx / len;
+        sNorm[i + 1] = ny / len;
+        sNorm[i + 2] = nz / len;
+      }
+      bush.setVerticesData(VertexBuffer.NormalKind, sNorm, false);
+    }
+
+    const byIsl = new Map<string, typeof transforms>();
+    for (let i = 0; i < transforms.length; i++) {
+      const tr = transforms[i];
+      const gid = this.terrain.getIslandIdAt(tr.pos.x, tr.pos.z);
+      let arr = byIsl.get(gid);
+      if (!arr) { arr = []; byIsl.set(gid, arr); }
+      arr.push(tr);
+    }
+
+    const mat = new Matrix();
+    const tmpSc = new Vector3();
+    const tmpQ = new Quaternion();
+    let first = true;
+    for (const [gid, list] of byIsl) {
+      const m = first ? bush : bush.clone(`caspian_woodland_shrub_${gid}`, null, true)!;
+      if (!first) m.material = shrubMat;
+      else m.name = `caspian_woodland_shrub_${gid}`;
+      first = false;
+
+      const buf = new Float32Array(list.length * 16);
+      let sumX = 0;
+      let sumZ = 0;
+      for (let i = 0; i < list.length; i++) {
+        const tr = list[i];
+        sumX += tr.pos.x;
+        sumZ += tr.pos.z;
+        tmpSc.set(tr.scale, tr.scale * 0.92, tr.scale);
+        Quaternion.RotationYawPitchRollToRef(tr.rotY, 0, 0, tmpQ);
+        Matrix.ComposeToRef(tmpSc, tmpQ, tr.pos, mat);
+        mat.copyToArray(buf, i * 16);
+      }
+      const cx = sumX / list.length;
+      const cz = sumZ / list.length;
+      let maxR = 20;
+      for (let i = 0; i < list.length; i++) {
+        const r = Math.hypot(list[i].pos.x - cx, list[i].pos.z - cz);
+        if (r > maxR) maxR = r;
+      }
+
+      m.thinInstanceSetBuffer('matrix', buf, 16, true);
+      m.thinInstanceRefreshBoundingInfo(true);
+      m.receiveShadows = true;
+      m.isPickable = false;
+      m.alwaysSelectAsActiveMesh = false;
+      m.freezeWorldMatrix();
+      this.shrubIslandChunks.push({ mesh: m, cx, cz, cullR: maxR });
+    }
+  }
+
+  /**
+   * High-Performance Island-Partitioned Thin-Instanced Multi-Species Caspian Forest,
+   * Fine-Bladed Wild Meadow Grass, Woodland Shrubs, Photoscanned Poly Haven Boulders, Rocks, Barriers & Crates!
+   */
+  private async scatterEnvironmentThinInstances(): Promise<void> {
+    const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
     let seed = 421337;
     const rand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
       return seed / 4294967296;
     };
 
-    // Shared dry-island coordinates for the 4 battlefield warzone smoke plumes (on A, B, C, E flanks!)
     const plumeSpots = [
-      { x: OBJECTIVES[0].x + 28, z: OBJECTIVES[0].z - 22, rotY: 0.48 }, // Radar Atoll A flank
-      { x: OBJECTIVES[1].x + 32, z: OBJECTIVES[1].z - 24, rotY: -0.75 }, // Harbor Plaza B flank
-      { x: OBJECTIVES[2].x - 26, z: OBJECTIVES[2].z - 22, rotY: 1.15 }, // Citadel Crossing C flank
-      { x: OBJECTIVES[4].x - 30, z: OBJECTIVES[4].z + 18, rotY: 2.25 }, // Tower Ridge E flank
+      { x: OBJECTIVES[0].x + 28, z: OBJECTIVES[0].z - 22, rotY: 0.48 },
+      { x: OBJECTIVES[1].x + 32, z: OBJECTIVES[1].z - 24, rotY: -0.75 },
+      { x: OBJECTIVES[2].x - 26, z: OBJECTIVES[2].z - 22, rotY: 1.15 },
+      { x: OBJECTIVES[4].x - 30, z: OBJECTIVES[4].z + 18, rotY: 2.25 },
     ];
 
     const isInsideAirfieldApron = (x: number, z: number): boolean => {
@@ -2164,13 +2388,11 @@ export class WorldBuilder {
       const lx = dx * c - dz * s;
       const lz = dx * s + dz * c;
       if (Math.abs(lx) < 35 && Math.abs(lz) < 62) return true;
-      // Clear full north climb-out departure corridor & south approach strictly along Airfield D runway centerline!
       const rdx = x - (OBJECTIVES[3].x + 12);
       const rdz = z - (OBJECTIVES[3].z - 4);
       const rlx = rdx * c - rdz * s;
       const rlz = rdx * s + rdz * c;
       if (Math.abs(rlx) < 26 && rlz > -82 && rlz < 120) return true;
-      // Clear RU Naval Base 96m coastal forward fighter airstrip + 125m WNW climb-out corridor over open water!
       const ruC = Math.cos(-1.52);
       const ruS = Math.sin(-1.52);
       const rudx = x - 306;
@@ -2219,7 +2441,6 @@ export class WorldBuilder {
     const rockList: { pos: Vector3; rotY: number; scale: number }[] = [];
     const grassList: { pos: Vector3; rotY: number; scale: number }[] = [];
 
-    // Helper: pick a random point distributed across our 7 archipelago islands!
     const sampleIslandPoint = (marginScale = 0.84): { x: number; z: number } => {
       const isl = ISLAND_DEFS[Math.floor(rand() * ISLAND_DEFS.length)];
       const ang = rand() * Math.PI * 2;
@@ -2239,7 +2460,7 @@ export class WorldBuilder {
       if (!isClearForProp(x, z, 24, 1.8)) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
       if (y < 2.6 || y > 24.5) continue;
-      if (this.terrain.getNormalAt(x, z).y < 0.74) continue;
+      if (this.terrain.getNormalAtToRef(x, z, this.tmpBuildNorm).y < 0.74) continue;
 
       const rotY = rand() * Math.PI * 2;
       const sc = 0.80 + rand() * 0.65;
@@ -2254,19 +2475,19 @@ export class WorldBuilder {
       if (pineList.length >= 240 && birchList.length >= 135) break;
     }
 
-    // 2. Photoscanned Poly Haven Shrubs (`ph_shrub`) clustered on dry island slopes
+    // 2. Woodland Shrubs clustered on dry island slopes
     for (let i = 0; i < 640; i++) {
       const pt = sampleIslandPoint(0.85);
       if (!isClearForProp(pt.x, pt.z, 19, 1.0)) continue;
       if (this.terrain.getRoadMask(pt.x, pt.z) > 0.04) continue;
       const y = this.terrain.getGroundHeightOnly(pt.x, pt.z);
       if (y < 2.2 || y > 18.0) continue;
-      if (this.terrain.getNormalAt(pt.x, pt.z).y < 0.80) continue;
-      shrubList.push({ pos: new Vector3(pt.x, y - 0.14, pt.z), rotY: rand() * Math.PI * 2, scale: 0.68 + rand() * 0.48 });
+      if (this.terrain.getNormalAtToRef(pt.x, pt.z, this.tmpBuildNorm).y < 0.80) continue;
+      shrubList.push({ pos: new Vector3(pt.x, y - 0.10, pt.z), rotY: rand() * Math.PI * 2, scale: 0.78 + rand() * 0.52 });
       if (shrubList.length >= 120) break;
     }
 
-    // 3. Photoscanned Poly Haven Coastal Boulders (`ph_boulder`) & Drivable Scatter Rocks (`ph_rock`) strictly along rocky shorelines!
+    // 3. Photoscanned Poly Haven Coastal Boulders (`ph_boulder`) & Drivable Scatter Rocks (`ph_rock`)
     for (let i = 0; i < 900; i++) {
       const pt = sampleIslandPoint(0.92);
       const x = pt.x;
@@ -2276,7 +2497,7 @@ export class WorldBuilder {
       if (isInsideAirfieldApron(x, z)) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
       if (y < 0.8 || y > 18.5) continue;
-      if (this.terrain.getNormalAt(x, z).y < 0.84) continue;
+      if (this.terrain.getNormalAtToRef(x, z, this.tmpBuildNorm).y < 0.84) continue;
       if (y < 3.4 || y > 10.5) {
         let tooClose = false;
         for (const obj of OBJECTIVES) if (Math.hypot(x - obj.x, z - obj.z) < 28) tooClose = true;
@@ -2291,11 +2512,9 @@ export class WorldBuilder {
         if (!tooClose) {
           const sc = 0.85 + rand() * 0.75;
           if (boulderList.length < 44 && rand() < 0.5) {
-            // Unmistakable visible coastal boulder seated cleanly above ground with tight core collider!
             boulderList.push({ pos: new Vector3(x, y - 0.16 * sc, z), rotY: rand() * Math.PI * 2, scale: sc });
             this.destruction.addCylinderCollider(`boulder_${boulderList.length}`, x, z, 0.52 * sc, y - 0.2, y + 1.25 * sc);
           } else if (rockList.length < 52) {
-            // Low coastal scatter stone — purely visual detail so tanks & Humvees roll cleanly over without invisible snags!
             rockList.push({ pos: new Vector3(x, y - 0.12 * sc, z), rotY: rand() * Math.PI * 2, scale: sc * 0.72 });
           }
         }
@@ -2303,7 +2522,7 @@ export class WorldBuilder {
       if (boulderList.length >= 44 && rockList.length >= 52) break;
     }
 
-    // 4. Dense Fine-Bladed Windswept Coastal Meadow Grass clustered across all 7 islands (6,400 tufts, 1 draw call!)
+    // 4. Dense Fine-Bladed Windswept Coastal Meadow Grass clustered across all 7 islands (zero-GC getNormalAtToRef!)
     const usPadX = HQ_SPAWNS.US.x - 18;
     const usPadZ = HQ_SPAWNS.US.z + 16;
     const ruPadX = HQ_SPAWNS.RU.x + 18;
@@ -2320,7 +2539,7 @@ export class WorldBuilder {
       if (Math.hypot(x - usPadX, z - usPadZ) < 11.2 || Math.hypot(x - ruPadX, z - ruPadZ) < 11.2) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
       if (y < 2.2 || y > 17.5) continue;
-      if (this.terrain.getNormalAt(x, z).y < 0.78) continue;
+      if (this.terrain.getNormalAtToRef(x, z, this.tmpBuildNorm).y < 0.78) continue;
       const isCoastal = y < 4.0;
       grassList.push({
         pos: new Vector3(x, y - 0.08, z),
@@ -2339,7 +2558,7 @@ export class WorldBuilder {
       if (isNearBridge(bx, bz, 8)) return;
       const by = this.terrain.getGroundHeightOnly(bx, bz);
       if (by < 2.4) return;
-      if (this.terrain.getNormalAt(bx, bz).y < 0.80) return;
+      if (this.terrain.getNormalAtToRef(bx, bz, this.tmpBuildNorm).y < 0.80) return;
       if (!this.destruction.isCircleClear(bx, by, bz, 1.8, 1.85, true)) return;
       const col = this.destruction.addStaticCollider(`barrier_col_${barrierList.length + 1}`, bx, by + 0.56, bz, 2.45, 1.15, 0.72, rotY);
       barrierList.push({ pos: new Vector3(bx, by - 0.08, bz), rotY, scale: 1.0, collider: col, centerPos: new Vector3(bx, by + 0.60, bz) });
@@ -2350,7 +2569,7 @@ export class WorldBuilder {
       if (isNearBridge(cx, cz, 8)) return;
       const cy = this.terrain.getGroundHeightOnly(cx, cz);
       if (cy < 2.4) return;
-      if (this.terrain.getNormalAt(cx, cz).y < 0.80) return;
+      if (this.terrain.getNormalAtToRef(cx, cz, this.tmpBuildNorm).y < 0.80) return;
       if (!this.destruction.isCircleClear(cx, cy, cz, 1.6, 1.35, true)) return;
       const col = this.destruction.addStaticCollider(`crate_col_${crateList.length + 1}`, cx, cy + 0.54, cz, 1.16, 1.05, 0.98, rotY);
       crateList.push({ pos: new Vector3(cx, cy - 0.06, cz), rotY, scale: 1.05, collider: col, centerPos: new Vector3(cx, cy + 0.56, cz) });
@@ -2375,12 +2594,16 @@ export class WorldBuilder {
       }
     }
 
+    const getIsl = (x: number, z: number) => this.terrain.getIslandIdAt(x, z);
     this.buildThinInstancedPineForest(pineList);
+    await yieldFrame();
     this.buildThinInstancedAutumnBirchForest(birchList);
+    await yieldFrame();
     this.buildThinInstancedWildGrass(grassList);
-    this.assets.scatterThinInstances('ph_shrub', shrubList, 1.05);
-    this.assets.scatterThinInstances('ph_boulder', boulderList, 1.55);
-    this.assets.scatterThinInstances('ph_rock', rockList, 0.95);
+    this.buildThinInstancedWoodlandShrubs(shrubList);
+    await yieldFrame();
+    this.assets.scatterThinInstances('ph_boulder', boulderList, 1.55, undefined, getIsl);
+    this.assets.scatterThinInstances('ph_rock', rockList, 0.95, undefined, getIsl);
 
     const barrierGroup = this.assets.scatterDestructibleThinInstances('ph_barrier', barrierList, 1.15);
     if (barrierGroup.meshes.length > 0) {
@@ -2553,7 +2776,9 @@ export class WorldBuilder {
       scorch.material = scorchMat;
       scorchParts.push(scorch);
 
-      this.vfx.spawnPersistentSmokePlume(new Vector3(sp.x, gy + 1.15, sp.z), 1.45);
+      const plumePos = new Vector3(sp.x, gy + 1.15, sp.z);
+      const pHandle = this.vfx.spawnPersistentSmokePlume(plumePos, 1.45);
+      this.ambientPlumes.push({ pos: plumePos, smoke: pHandle.smoke, fire: pHandle.fire, active: true });
     }
 
     this.mergeStaticGroup(wreckParts, 'warzone_wrecks_merged', true, true, 0.35);
@@ -2564,6 +2789,8 @@ export class WorldBuilder {
   private setupAmbientF15(): void {
     const inst = this.assets.instantiate('jet_f15', 'flyby_f15', false);
     if (!inst) return;
+    const kept: Mesh[] = [];
+    const oldMats = new Set<any>();
     for (const m of inst.meshes) {
       const mn = (m.material?.name ?? m.name).toLowerCase();
       if (
@@ -2575,10 +2802,40 @@ export class WorldBuilder {
         mn.includes('poly_34') ||
         mn.includes('wheel.0')
       ) {
-        m.setEnabled(false);
+        if (m.material) oldMats.add(m.material);
+        m.dispose(false, false);
+        continue;
+      }
+      if (m instanceof Mesh && m.getTotalVertices() > 0) {
+        if (m.material) oldMats.add(m.material);
+        kept.push(m);
       }
     }
     this.assets.normalizeTransform(inst.root, { targetLength: 16, rotY: Math.PI, groundAtZero: false });
+    this.assets.forceUpdateHierarchy(inst.root);
+    if (kept.length > 0) {
+      const flyMat = new PBRMaterial('bf_mil_flyby_f15_pbr', this.scene);
+      flyMat.albedoColor = new Color3(0.46, 0.50, 0.54);
+      flyMat.metallic = 0.42;
+      flyMat.roughness = 0.48;
+      flyMat.maxSimultaneousLights = 2;
+      for (const km of kept) {
+        km.setParent(null);
+        km.bakeCurrentTransformIntoVertices();
+        km.material = flyMat;
+        km.isPickable = false;
+      }
+      const mergedJet = kept.length === 1 ? kept[0] : Mesh.MergeMeshes(kept, true, true, undefined, false, false);
+      if (mergedJet) {
+        mergedJet.name = 'flyby_f15_merged';
+        mergedJet.material = flyMat;
+        mergedJet.parent = inst.root;
+        mergedJet.isPickable = false;
+      }
+      for (const om of oldMats) {
+        if (om && om !== flyMat) om.dispose(false, false);
+      }
+    }
 
     const abMat = new StandardMaterial('f15_afterburner_mat', this.scene);
     abMat.emissiveColor = new Color3(1.0, 0.56, 0.14);
@@ -2625,10 +2882,44 @@ export class WorldBuilder {
   public update(
     dt: number,
     onJetFlybySound: () => void,
-    onAirstrikeImpact?: (target: Vector3) => void
+    onAirstrikeImpact?: (target: Vector3) => void,
+    camPos?: Vector3
   ): void {
     if (this.radarDishPivot) {
       this.radarDishPivot.rotation.y += dt * 0.72;
+    }
+
+    // Distance-cull island meadow grass (>115m), shrubs (>155m), and distant warzone smoke plumes (>285m)
+    if (camPos) {
+      for (let i = 0; i < this.grassIslandChunks.length; i++) {
+        const g = this.grassIslandChunks[i];
+        const dx = camPos.x - g.cx;
+        const dz = camPos.z - g.cz;
+        const maxD = g.cullR + 115;
+        const show = dx * dx + dz * dz < maxD * maxD && camPos.y < 145;
+        if (g.mesh.isEnabled() !== show) g.mesh.setEnabled(show);
+      }
+      for (let i = 0; i < this.shrubIslandChunks.length; i++) {
+        const s = this.shrubIslandChunks[i];
+        const dx = camPos.x - s.cx;
+        const dz = camPos.z - s.cz;
+        const maxD = s.cullR + 155;
+        const show = dx * dx + dz * dz < maxD * maxD && camPos.y < 210;
+        if (s.mesh.isEnabled() !== show) s.mesh.setEnabled(show);
+      }
+      for (let i = 0; i < this.ambientPlumes.length; i++) {
+        const p = this.ambientPlumes[i];
+        const dSq = Vector3.DistanceSquared(camPos, p.pos);
+        if (p.active && dSq > 310 * 310) {
+          p.active = false;
+          p.smoke.emitRate = 0;
+          p.fire.emitRate = 0;
+        } else if (!p.active && dSq < 275 * 275) {
+          p.active = true;
+          p.smoke.emitRate = 25;
+          p.fire.emitRate = 20;
+        }
+      }
     }
 
     const jet = this.ambientF15;

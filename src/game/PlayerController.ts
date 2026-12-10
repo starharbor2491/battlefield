@@ -11,7 +11,7 @@ import {
   TransformNode,
   Vector3,
   VertexData,
-} from '@babylonjs/core';
+} from './babylon';
 import { AISystem } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
@@ -176,6 +176,7 @@ export class PlayerController {
   // Zero-GC cached hit target, ray, collision & scratch vectors for 60–240 FPS hot loops
   private cachedHitTarget!: HitTargetSoldier;
   private tmpColRes: CircleResolveResult = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
+  private readonly tmpWalkSurf = { y: 0, onBridge: false };
   private tmpNorm = new Vector3();
   private tmpCamDir = new Vector3();
   private tmpCamUp = new Vector3();
@@ -428,7 +429,7 @@ export class PlayerController {
             this.isCrouching = false;
           } else {
             this.jumpBufferTimer = 0.12;
-            const groundBelow = this.terrain.getWalkableHeightAt(this.position.x, this.position.y, this.position.z).y;
+            const groundBelow = this.terrain.getWalkableY(this.position.x, this.position.y, this.position.z);
             const altAbove = this.position.y - Math.max(this.terrain.waterLevel, groundBelow);
             if (altAbove > 3.2 || this.velocity.y < -6.5) {
               this.isParachuting = !this.isParachuting;
@@ -512,6 +513,14 @@ export class PlayerController {
         }
       }
 
+      if (!this.pointerLocked && 'pointerId' in e && typeof this.canvas.setPointerCapture === 'function') {
+        try {
+          this.canvas.setPointerCapture(e.pointerId);
+        } catch {
+          // Ignore if element/pointer cannot be captured
+        }
+      }
+
       if (!this.pointerLocked && !isDuplicatePairedEvent) {
         this.requestPointerLock();
       }
@@ -547,14 +556,19 @@ export class PlayerController {
     window.addEventListener('mousemove', (e) => {
       if (!this.alive || !this.canAcceptInput()) return;
 
-      // Self-heal held fire triggers if OS/browser dropped a down event across focus/pointer-lock transition
+      // Symmetric button self-healing: catches dropped down events AND dropped outside-viewport mouseup events!
       if ((e.buttons & 1) !== 0 && !this.mouseLeft && !isInteractiveUi(e.target)) {
         this.mouseLeft = true;
         this.mouseLeftQueued = true;
+      } else if ((e.buttons & 1) === 0 && this.mouseLeft) {
+        this.mouseLeft = false;
+        this.semiAutoLock = false;
       }
       if ((e.buttons & 2) !== 0 && !this.mouseRight && !isInteractiveUi(e.target)) {
         this.mouseRight = true;
         this.mouseRightQueued = true;
+      } else if ((e.buttons & 2) === 0 && this.mouseRight) {
+        this.mouseRight = false;
       }
 
       let rawDx = 0;
@@ -879,7 +893,7 @@ export class PlayerController {
     this.isAds = false;
     this.isAdsToggled = false;
     this.clearMissileLock();
-    this.audio.playReload();
+    this.audio.playReload(slot.def.reloadTime);
   }
 
   public useClassGadget(): void {
@@ -1067,7 +1081,7 @@ export class PlayerController {
   private spawnFieldGadget(kind: 'medkit' | 'ammo' | 'beacon'): void {
     const fwd = new Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     const p = this.position.add(fwd.scale(2.1));
-    p.y = this.terrain.getWalkableHeightAt(p.x, this.position.y, p.z).y;
+    p.y = this.terrain.getWalkableY(p.x, this.position.y, p.z);
 
     const uid = `${kind}_${Date.now()}`;
     let node: TransformNode;
@@ -1184,7 +1198,7 @@ export class PlayerController {
       (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
       this.camera.upVector.set(0, 1, 0);
 
-      const underGroundY = this.terrain.getWalkableHeightAt(v.position.x, v.position.y, v.position.z).y;
+      const underGroundY = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
       const highAirborne = isAir && v.position.y > Math.max(this.terrain.waterLevel, underGroundY) + 4.5;
 
       if (highAirborne) {
@@ -1229,7 +1243,7 @@ export class PlayerController {
 
         let chosenX = v.position.x - Math.cos(v.yaw) * sideExit;
         let chosenZ = v.position.z + Math.sin(v.yaw) * sideExit;
-        let chosenFloorY = this.terrain.getWalkableHeightAt(chosenX, v.position.y, chosenZ).y;
+        let chosenFloorY = this.terrain.getWalkableY(chosenX, v.position.y, chosenZ);
         let foundDry = false;
         let foundAny = false;
 
@@ -1238,7 +1252,7 @@ export class PlayerController {
           const d = relCandidates[i].dist;
           const cx = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.x + Math.sin(ang) * d));
           const cz = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.z + Math.cos(ang) * d));
-          const floorY = this.terrain.getWalkableHeightAt(cx, v.position.y, cz).y;
+          const floorY = this.terrain.getWalkableY(cx, v.position.y, cz);
           const checkY = isAir && v.position.y > floorY + 4 ? v.position.y : floorY;
           if (this.destruction.isCircleClear(cx, checkY, cz, 1.8, 0.52, true)) {
             const wet = this.terrain.getWaterDepthAt(cx, floorY, cz) > 1.1;
@@ -1261,7 +1275,7 @@ export class PlayerController {
           chosenX = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.x));
           chosenZ = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.z));
           chosenFloorY = Math.max(
-            this.terrain.getWalkableHeightAt(chosenX, v.position.y, chosenZ).y,
+            this.terrain.getWalkableY(chosenX, v.position.y, chosenZ),
             v.position.y + v.height + 0.2
           );
         }
@@ -1366,7 +1380,7 @@ export class PlayerController {
         );
         const ex = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, col.x));
         const ez = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, col.z));
-        const walkY = this.terrain.getWalkableHeightAt(ex, veh.position.y, ez).y;
+        const walkY = this.terrain.getWalkableY(ex, veh.position.y, ez);
         const ey = isNavalVehicle(veh.type) ? Math.max(this.terrain.waterLevel - 1.12, walkY) : walkY;
         bot.position.set(ex, ey, ez);
         bot.root.setEnabled(bot.alive);
@@ -1538,7 +1552,7 @@ export class PlayerController {
       const px = origin.x + dir.x * t;
       const py = origin.y + dir.y * t;
       const pz = origin.z + dir.z * t;
-      const surfY = this.terrain.getWalkableHeightAt(px, py + 1.5, pz).y;
+      const surfY = this.terrain.getWalkableY(px, py + 1.5, pz);
       if (py <= surfY) {
         let lo = prevT;
         let hi = t;
@@ -1547,7 +1561,7 @@ export class PlayerController {
           const mx = origin.x + dir.x * mid;
           const my = origin.y + dir.y * mid;
           const mz = origin.z + dir.z * mid;
-          if (my <= this.terrain.getWalkableHeightAt(mx, my + 1.5, mz).y) hi = mid;
+          if (my <= this.terrain.getWalkableY(mx, my + 1.5, mz)) hi = mid;
           else lo = mid;
         }
         bestDist = hi;
@@ -2156,7 +2170,7 @@ export class PlayerController {
     }
 
     // 3. Steep cliff slope clamp: slide along contour instead of scaling 75° vertical cliffs!
-    const candFloorY = this.terrain.getWalkableHeightAt(px, this.position.y, pz).y;
+    const candFloorY = this.terrain.getWalkableY(px, this.position.y, pz);
     const norm = this.terrain.getNormalAtToRef(px, pz, this.tmpNorm, this.position.y);
     if (this.grounded && !this.isSwimming && norm.y < 0.65 && candFloorY > this.position.y + 0.12) {
       const stepX = px - oldX;
@@ -2176,10 +2190,10 @@ export class PlayerController {
     this.position.x = Math.max(-infBorderLimit, Math.min(infBorderLimit, px));
     this.position.z = Math.max(-infBorderLimit, Math.min(infBorderLimit, pz));
 
-    // 4. Context-aware floor height, ocean splashdown, parachute descent & realistic fall damage!
-    const walkSurf = this.terrain.getWalkableHeightAt(this.position.x, this.position.y, this.position.z);
+    // 4. Context-aware floor height, ocean splashdown, parachute descent & realistic fall damage! (zero-GC)
+    const walkSurf = this.terrain.getWalkableHeightToRef(this.position.x, this.position.y, this.position.z, this.tmpWalkSurf);
     const floorY = walkSurf.y;
-    const waterDepth = this.terrain.getWaterDepthAt(this.position.x, this.position.y, this.position.z);
+    const waterDepth = walkSurf.onBridge ? 0 : Math.max(0, this.terrain.waterLevel - floorY);
     const swimThresholdY = this.isSwimming ? this.terrain.waterLevel - 0.15 : this.terrain.waterLevel - 0.55;
     const inWater = waterDepth > 0.95 && !walkSurf.onBridge && this.position.y <= swimThresholdY;
 
@@ -2527,7 +2541,7 @@ export class PlayerController {
             const pull = Math.max(0.22, tWall * 0.86);
             Vector3.LerpToRef(this.tmpCamPivot, this.tmpCamPos, pull, this.tmpCamPos);
           }
-          const minCamY = this.terrain.getWalkableHeightAt(this.tmpCamPos.x, v.position.y + 2.0, this.tmpCamPos.z).y + 1.35;
+          const minCamY = this.terrain.getWalkableY(this.tmpCamPos.x, v.position.y + 2.0, this.tmpCamPos.z) + 1.35;
           if (this.tmpCamPos.y < minCamY) this.tmpCamPos.y = minCamY;
 
           this.camera.position.set(
@@ -2615,7 +2629,7 @@ export class PlayerController {
               : Math.max(seabedY + 1.4, this.terrain.waterLevel + 1.1);
           if (cy < minY) cy = minY;
         } else {
-          const minCamY = this.terrain.getWalkableHeightAt(cx, v.position.y + 2.0, cz).y + 1.35;
+          const minCamY = this.terrain.getWalkableY(cx, v.position.y + 2.0, cz) + 1.35;
           if (cy < minCamY) cy = minCamY;
         }
         this.tmpCamPos.set(cx, cy, cz);

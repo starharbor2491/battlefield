@@ -129,8 +129,8 @@ html, body {
 }
 
 @keyframes pulseContested {
-  from { box-shadow: 0 0 6px var(--amber); border-color: var(--amber-bright); }
-  to { box-shadow: 0 0 18px var(--ru-red); border-color: #fff; }
+  from { opacity: 1; transform: rotate(45deg) scale(1); }
+  to { opacity: 0.55; transform: rotate(45deg) scale(1.12); }
 }
 
 .wm-flag-dist {
@@ -275,7 +275,6 @@ html, body {
   font-size: 11.5px;
   color: rgba(253, 212, 138, 0.92);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
-  backdrop-filter: blur(4px);
 }
 
 /* ==================== FGM-148 JAVELIN CLU THERMAL TOP-ATTACK SIGHT ==================== */
@@ -481,18 +480,18 @@ html, body {
 
 /* ==================== SHARED VEHICLE MICRO-COMPONENTS ==================== */
 @keyframes heatPulse {
-  from { opacity: 1; filter: brightness(1.15); }
-  to { opacity: 0.42; filter: brightness(0.85); }
+  from { opacity: 1; }
+  to { opacity: 0.42; }
 }
 
 @keyframes pullUpFlash {
-  from { opacity: 1; box-shadow: 0 0 18px rgba(255, 59, 47, 0.72); border-color: #ff4d3d; }
-  to { opacity: 0.36; box-shadow: 0 0 4px rgba(251, 191, 36, 0.3); border-color: var(--amber-bright); }
+  from { opacity: 1; }
+  to { opacity: 0.34; }
 }
 
 @keyframes boostGlow {
-  from { box-shadow: 0 0 8px rgba(56, 189, 248, 0.75); filter: brightness(1.1); }
-  to { box-shadow: 0 0 16px rgba(103, 232, 249, 1); filter: brightness(1.3); }
+  from { opacity: 0.78; }
+  to { opacity: 1; }
 }
 
 .gear-pill {
@@ -583,7 +582,6 @@ html, body {
   font-size: 9px;
   letter-spacing: 0.04em;
   color: rgba(214, 228, 244, 0.88);
-  backdrop-filter: blur(5px);
 }
 
 .veh-ctrl-bar b {
@@ -1624,7 +1622,6 @@ html, body {
   background: var(--bg-dark);
   border: 1px solid var(--border-dim);
   padding: 5px 14px;
-  backdrop-filter: blur(8px);
   clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%);
 }
 
@@ -1923,7 +1920,6 @@ html, body {
   white-space: nowrap;
   pointer-events: none;
   z-index: 26;
-  backdrop-filter: blur(6px);
 }
 
 #aim-lock-banner.in-optic {
@@ -2070,7 +2066,6 @@ html, body {
   flex-direction: column;
   gap: 4px;
   font-family: var(--font-mono);
-  backdrop-filter: blur(5px);
 }
 #missile-lock-hud.locking { border-top-color: #fbbf24; border-color: rgba(251, 191, 36, 0.62); }
 #missile-lock-hud.locked {
@@ -2125,7 +2120,6 @@ html, body {
   letter-spacing: 0.08em;
   color: #e2e8f0;
   white-space: nowrap;
-  backdrop-filter: blur(6px);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.65);
 }
 #airborne-chute-badge.chute-open {
@@ -2209,7 +2203,6 @@ html, body {
   background: var(--bg-dark);
   border: 1px solid var(--border-bright);
   padding: 2px;
-  backdrop-filter: blur(6px);
 }
 
 #minimap-canvas {
@@ -2279,7 +2272,6 @@ html, body {
   background: rgba(8, 14, 22, 0.86);
   border: 1px solid rgba(56, 189, 248, 0.36);
   padding: 7px 12px 8px;
-  backdrop-filter: blur(8px);
 }
 
 #tank-3p-compass {
@@ -2468,7 +2460,6 @@ html, body {
   border: 1px solid var(--border-bright);
   border-right: 3px solid var(--us-blue);
   padding: 10px 14px;
-  backdrop-filter: blur(8px);
 }
 
 #vehicle-vitals-panel {
@@ -3032,7 +3023,6 @@ html, body {
   background: rgba(8, 16, 25, 0.68);
   border: 1px solid rgba(56, 189, 248, 0.44);
   box-shadow: 0 12px 44px rgba(0, 0, 0, 0.6);
-  backdrop-filter: blur(4px);
 }
 
 .deploy-tactical-strip {
@@ -3044,7 +3034,6 @@ html, body {
   padding: 6px 12px;
   background: rgba(8, 14, 22, 0.90);
   border: 1px solid var(--border-dim);
-  backdrop-filter: blur(6px);
 }
 
 .deploy-legend {
@@ -3227,7 +3216,6 @@ html, body {
   padding: 7px 20px;
   background: rgba(9, 16, 26, 0.94);
   border-top: 1px solid rgba(56, 189, 248, 0.36);
-  backdrop-filter: blur(8px);
 }
 
 .dlb-group {
@@ -3695,21 +3683,23 @@ input[type="range"]:focus-visible,
 }
 
 /* Enforce zero-jitter tabular numerals across all live telemetry readouts */
-#hud-us-tickets,
-#hud-ru-tickets,
+#hud-tickets-us,
+#hud-tickets-ru,
 #hud-timer,
 #hud-fps,
 #compass-deg,
 #hud-ammo-mag,
-#hud-ammo-res,
-#hud-hp-num,
-#hud-veh-hp-num,
+#hud-ammo-reserve,
+#hud-health-val,
+#veh-armor-val,
 #tank-3p-speed,
-#tank-3p-turret-deg,
+#tank-3p-deg,
 #tank-optic-speed,
 #tank-optic-range,
 #jeep-speed,
 #jeep-turret-deg,
+#naval-speed,
+#naval-turret-deg,
 #heli-spd,
 #heli-alt,
 #heli-vsi,
@@ -3718,15 +3708,20 @@ input[type="range"]:focus-visible,
 #deploy-tickets-us,
 #deploy-tickets-ru,
 #scope-range,
-.sb-table {
+#lmg-scope-range,
+#jav-scope-range,
+#sb-us-tickets,
+#sb-ru-tickets,
+.sb-rows {
   font-variant-numeric: tabular-nums;
 }
 
-#hud-bottom-right,
-#hud-bottom-left,
-#hud-top-center,
+.hud-bottom-right,
+.hud-bottom-left,
+.hud-top-center,
 #tank-3p-compass,
 #jeep-dash,
+#naval-dash,
 .heli-left-tape,
 .heli-right-tape,
 .heli-gunship-weapons {

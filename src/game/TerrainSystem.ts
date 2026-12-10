@@ -12,7 +12,7 @@ import {
   UniformBuffer,
   Vector3,
   VertexData,
-} from '@babylonjs/core';
+} from './babylon';
 import { AssetManager } from './AssetManager';
 import {
   ARCHIPELAGO_BRIDGES,
@@ -250,6 +250,7 @@ export class TerrainSystem {
   private readonly gridRes = 240;
   private heightGrid: Float32Array;
   private splatCanvas!: HTMLCanvasElement;
+  private roadMaskData = new Uint8Array(512 * 512);
   private readonly roadSegments: [number, number, number, number, number][];
 
   constructor(private scene: Scene, private assets: AssetManager) {
@@ -573,12 +574,19 @@ export class TerrainSystem {
     return Math.max(groundH, bridgeH);
   }
 
+  private readonly tmpWaterSurf = { y: 0, onBridge: false };
+
   /**
-   * Context-aware walkable surface height:
+   * Zero-GC context-aware walkable surface height:
    * - Ships, submarines & swimmers underneath ANY archipelago bridge stay cleanly beneath the span (`onBridge: false`)!
    * - Infantry, tanks & Humvees driving onto or across ANY bridge follow the smooth arched asphalt deck (`onBridge: true`)!
    */
-  public getWalkableHeightAt(x: number, currentY: number, z: number): { y: number; onBridge: boolean } {
+  public getWalkableHeightToRef(
+    x: number,
+    currentY: number,
+    z: number,
+    out: { y: number; onBridge: boolean }
+  ): { y: number; onBridge: boolean } {
     const groundH = this.getGroundHeightOnly(x, z);
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
@@ -594,16 +602,29 @@ export class TerrainSystem {
         // Join bridge at approach ramps (|lx| >= halfSpan - 3.5) OR remain on deck when near/above deck elevation
         if (alx >= b.halfSpan - 3.5 || currentY >= bridgeH - 2.0) {
           const y = Math.max(groundH, bridgeH);
-          return { y, onBridge: y === bridgeH && bridgeH > groundH + 0.05 };
+          out.y = y;
+          out.onBridge = y === bridgeH && bridgeH > groundH + 0.05;
+          return out;
         }
       }
     }
-    return { y: groundH, onBridge: false };
+    out.y = groundH;
+    out.onBridge = false;
+    return out;
   }
 
-  /** Returns water depth (> 0 if submerged in ocean below waterLevel, 0 if dry land or on bridge deck). */
+  public getWalkableHeightAt(x: number, currentY: number, z: number): { y: number; onBridge: boolean } {
+    return this.getWalkableHeightToRef(x, currentY, z, { y: 0, onBridge: false });
+  }
+
+  /** Fast scalar walkable Y (zero allocation). */
+  public getWalkableY(x: number, currentY: number, z: number): number {
+    return this.getWalkableHeightToRef(x, currentY, z, this.tmpWaterSurf).y;
+  }
+
+  /** Returns water depth (> 0 if submerged in ocean below waterLevel, 0 if dry land or on bridge deck). Zero-GC. */
   public getWaterDepthAt(x: number, currentY: number, z: number): number {
-    const surf = this.getWalkableHeightAt(x, currentY, z);
+    const surf = this.getWalkableHeightToRef(x, currentY, z, this.tmpWaterSurf);
     if (surf.onBridge) return 0;
     return Math.max(0, this.waterLevel - surf.y);
   }
@@ -726,22 +747,59 @@ export class TerrainSystem {
     const mesh = new Mesh('archipelago_terrain', this.scene);
     vd.applyToMesh(mesh, false);
     mesh.receiveShadows = true;
-    mesh.isPickable = true;
+    mesh.isPickable = false;
     mesh.freezeWorldMatrix();
 
     // 512x512 Tactical Splat Mask Texture (R=Island Asphalt Roads, G=Coastal Sand/Mud, B=Airfield/Naval Base Concrete)
+    // Pre-rasterize road segments onto Canvas2D (<0.5ms instead of 5.24M JS segment checks!)
+    const roadCanvas = document.createElement('canvas');
+    roadCanvas.width = 512;
+    roadCanvas.height = 512;
+    const rCtx = roadCanvas.getContext('2d')!;
+    rCtx.fillStyle = '#000';
+    rCtx.fillRect(0, 0, 512, 512);
+    rCtx.lineCap = 'round';
+    rCtx.lineJoin = 'round';
+    const pxPerM = 511 / MAP_SIZE;
+    const roadPasses: [number, string][] = [
+      [2.6 * 2, 'rgba(64,0,0,1)'],
+      [1.8 * 2, 'rgba(148,0,0,1)'],
+      [1.1 * 2, 'rgba(218,0,0,1)'],
+      [0.65 * 2, 'rgba(255,0,0,1)'],
+    ];
+    for (let rp = 0; rp < roadPasses.length; rp++) {
+      const [padScale, col] = roadPasses[rp];
+      rCtx.strokeStyle = col;
+      for (let i = 0; i < this.roadSegments.length; i++) {
+        const [x1, z1, x2, z2, width] = this.roadSegments[i];
+        const sx1 = ((x1 + MAP_HALF) / MAP_SIZE) * 511;
+        const sy1 = (1 - (z1 + MAP_HALF) / MAP_SIZE) * 511;
+        const sx2 = ((x2 + MAP_HALF) / MAP_SIZE) * 511;
+        const sy2 = (1 - (z2 + MAP_HALF) / MAP_SIZE) * 511;
+        rCtx.lineWidth = Math.max(1.5, (width * 0.65 * 2 + (padScale - 1.3) * 1.3) * pxPerM);
+        rCtx.beginPath();
+        rCtx.moveTo(sx1, sy1);
+        rCtx.lineTo(sx2, sy2);
+        rCtx.stroke();
+      }
+    }
+    const roadPixels = rCtx.getImageData(0, 0, 512, 512).data;
+
     const splatTex = new DynamicTexture('terrain_splat_mask', 512, this.scene, false);
     splatTex.wrapU = Texture.CLAMP_ADDRESSMODE;
     splatTex.wrapV = Texture.CLAMP_ADDRESSMODE;
     const ctx = splatTex.getContext() as unknown as CanvasRenderingContext2D;
     this.splatCanvas = ctx.canvas;
     const img = ctx.createImageData(512, 512);
+    const cosRu = Math.cos(-1.52);
+    const sinRu = Math.sin(-1.52);
     for (let py = 0; py < 512; py++) {
       const vz = (1 - py / 511 - 0.5) * MAP_SIZE;
       for (let px = 0; px < 512; px++) {
         const vx = (px / 511 - 0.5) * MAP_SIZE;
         const gy = this.getGroundHeightOnly(vx, vz);
-        const road = gy > 1.2 ? this.getRoadMask(vx, vz) : 0;
+        const idx = (py * 512 + px) * 4;
+        const road = gy > 1.2 ? roadPixels[idx] / 255 : 0;
         const mud = gy > -1.0 && gy < 2.8 ? Math.max(0, Math.min(1, 1 - Math.abs(gy - 0.8) / 2.2)) : 0;
         let conc = 0;
         if (gy > 2.5) {
@@ -757,14 +815,15 @@ export class TerrainSystem {
           }
           const dxR = vx - 306;
           const dzR = vz - 340;
-          const rlx = dxR * Math.cos(-1.52) - dzR * Math.sin(-1.52);
-          const rlz = dxR * Math.sin(-1.52) + dzR * Math.cos(-1.52);
+          const rlx = dxR * cosRu - dzR * sinRu;
+          const rlz = dxR * sinRu + dzR * cosRu;
           const dRuApron = Math.hypot(Math.max(0, Math.abs(rlx) - 10), Math.max(0, Math.abs(rlz) - 48));
           if (dRuApron < 10) conc = Math.max(conc, (1 - dRuApron / 10) * 0.86);
         }
 
-        const idx = (py * 512 + px) * 4;
-        img.data[idx] = Math.round(road * 255);
+        const roadByte = Math.round(road * 255);
+        this.roadMaskData[py * 512 + px] = roadByte;
+        img.data[idx] = roadByte;
         img.data[idx + 1] = Math.round(mud * 255);
         img.data[idx + 2] = Math.round(conc * 255);
         img.data[idx + 3] = 255;
@@ -782,6 +841,7 @@ export class TerrainSystem {
     mat.specularIntensity = 0.12;
     mat.environmentIntensity = 0.56;
     mat.albedoColor = new Color3(0.95, 0.96, 0.90);
+    mat.maxSimultaneousLights = 2;
 
     this.splatPlugin = new BattlefieldTerrainPlugin(
       mat,
@@ -886,6 +946,7 @@ export class TerrainSystem {
     skirtMat.roughness = 0.97;
     skirtMat.specularIntensity = 0.06;
     skirtMat.environmentIntensity = 0.42;
+    skirtMat.maxSimultaneousLights = 2;
     skirt.material = skirtMat;
     skirt.receiveShadows = false;
     skirt.isPickable = false;
@@ -1289,5 +1350,9 @@ export class TerrainSystem {
 
   public getSplatCanvas(): HTMLCanvasElement {
     return this.splatCanvas;
+  }
+
+  public getRoadMaskData(): Uint8Array {
+    return this.roadMaskData;
   }
 }
