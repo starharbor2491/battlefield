@@ -39,6 +39,8 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
   public asphaltTex: Texture;
   public rockTex: Texture;
   public splatMaskTex: DynamicTexture;
+  public causticsTex: Texture;
+  public timeSec = 0;
   public craters = new Float32Array(16 * 4); // x, z, radius, intensity
   private craterIdx = 0;
 
@@ -47,13 +49,15 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
     mudTex: Texture,
     asphaltTex: Texture,
     rockTex: Texture,
-    splatMaskTex: DynamicTexture
+    splatMaskTex: DynamicTexture,
+    causticsTex: Texture
   ) {
     super(material, 'BattlefieldTerrainSplat', 200, { BF_TERRAIN_SPLAT: true });
     this.mudTex = mudTex;
     this.asphaltTex = asphaltTex;
     this.rockTex = rockTex;
     this.splatMaskTex = splatMaskTex;
+    this.causticsTex = causticsTex;
     this._enable(true);
   }
 
@@ -76,7 +80,7 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
   }
 
   public override getSamplers(samplers: string[]): void {
-    samplers.push('bfMudSampler', 'bfAsphaltSampler', 'bfRockSampler', 'bfSplatMaskSampler');
+    samplers.push('bfMudSampler', 'bfAsphaltSampler', 'bfRockSampler', 'bfSplatMaskSampler', 'bfCausticsSampler');
   }
 
   public override getUniforms(): {
@@ -87,12 +91,14 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
       ubo: [
         { name: 'bfMapSize', size: 1, type: 'float' },
         { name: 'bfCraterCount', size: 1, type: 'float' },
+        { name: 'bfTime', size: 1, type: 'float' },
         { name: 'bfCraters', size: 4, type: 'vec4', arraySize: 16 },
       ],
       fragment: `
         #ifdef BF_TERRAIN_SPLAT
           uniform float bfMapSize;
           uniform float bfCraterCount;
+          uniform float bfTime;
           uniform vec4 bfCraters[16];
         #endif
       `,
@@ -102,6 +108,7 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
   public override bindForSubMesh(uniformBuffer: UniformBuffer, _scene: Scene, _engine: unknown): void {
     uniformBuffer.updateFloat('bfMapSize', MAP_SIZE);
     uniformBuffer.updateFloat('bfCraterCount', Math.min(16, this.craterIdx));
+    uniformBuffer.updateFloat('bfTime', this.timeSec);
     if (uniformBuffer.useUbo) {
       uniformBuffer.updateFloatArray('bfCraters', this.craters);
     }
@@ -111,6 +118,7 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
       eff.setTexture('bfAsphaltSampler', this.asphaltTex);
       eff.setTexture('bfRockSampler', this.rockTex);
       eff.setTexture('bfSplatMaskSampler', this.splatMaskTex);
+      eff.setTexture('bfCausticsSampler', this.causticsTex);
       if (!uniformBuffer.useUbo) {
         eff.setFloatArray4('bfCraters', this.craters);
       }
@@ -139,6 +147,7 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           uniform sampler2D bfAsphaltSampler;
           uniform sampler2D bfRockSampler;
           uniform sampler2D bfSplatMaskSampler;
+          uniform sampler2D bfCausticsSampler;
 
           vec3 bfToLinear(vec3 srgb) {
             return pow(max(srgb, vec3(0.0001)), vec3(2.2));
@@ -153,7 +162,9 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           vec2 uvFar  = vBfWorldPos.xz * 0.017 + vec2(0.37, 0.71);
           float macroWave = sin(vBfWorldPos.x * 0.029) * cos(vBfWorldPos.z * 0.024)
                           + 0.5 * sin(vBfWorldPos.x * 0.071 + vBfWorldPos.z * 0.063);
-          float macroVar = 0.80 + 0.24 * macroWave;
+          float macroVar = 0.82 + 0.22 * macroWave;
+          // Crisp near-field micro-detail grain for ground-level infantry sharpness
+          float microGrain = 0.94 + 0.12 * sin(vBfWorldPos.x * 3.7 + vBfWorldPos.z * 2.9) * cos(vBfWorldPos.x * 2.3 - vBfWorldPos.z * 4.1);
 
           // Rich sunlit Caspian Valley meadow grass + dry golden highland + deep olive forest floor
           float dryHill = smoothstep(7.5, 16.5, vBfWorldPos.y);
@@ -165,24 +176,33 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
 
           vec3 roadNear = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.16).rgb);
           vec3 roadFar  = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.045 + vec2(0.19, 0.43)).rgb);
-          vec3 roadCol  = mix(roadNear, roadFar, 0.35) * vec3(0.62, 0.63, 0.64);
+          vec3 roadCol  = mix(roadNear, roadFar, 0.35) * vec3(0.60, 0.61, 0.63) * microGrain;
 
-          // Real Poly Haven cliff_side layered rock strata + consistent weathered alpine granite scree!
-          vec3 rockNear = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.055 + vec2(0.0, vBfWorldPos.y * 0.045)).rgb);
-          vec3 rockFar  = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.016 + vec2(0.21, vBfWorldPos.y * 0.015)).rgb);
-          float strataBand = 0.80 + 0.22 * sin(vBfWorldPos.y * 1.45 + macroWave * 2.3);
-          vec3 rockCol  = mix(rockNear, rockFar, 0.42) * vec3(0.50, 0.50, 0.52) * strataBand;
+          // True Triplanar Poly Haven volcanic cliff strata on steep bluffs & Tower Ridge E (ZERO vertical texture stretching!)
+          float slopeFactor = 1.0 - smoothstep(0.64, 0.91, clamp(vBfWorldNorm.y, 0.0, 1.0));
+          vec3 rockTop = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.055).rgb);
+          vec3 rockNear = rockTop;
+          if (slopeFactor > 0.08) {
+            vec3 triW = abs(vBfWorldNorm);
+            triW = triW * triW;
+            triW = triW * triW;
+            triW /= max(triW.x + triW.y + triW.z, 0.0001);
+            vec3 rockXY = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xy * vec2(0.055, 0.072)).rgb);
+            vec3 rockZY = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.zy * vec2(0.055, 0.072)).rgb);
+            rockNear = rockXY * triW.z + rockZY * triW.x + rockTop * triW.y;
+          }
+          vec3 rockFar = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.016 + vec2(0.21, vBfWorldPos.y * 0.015)).rgb);
+          float strataBand = 0.80 + 0.24 * sin(vBfWorldPos.y * 1.55 + macroWave * 2.1);
+          vec3 rockCol = mix(rockNear, rockFar, 0.34) * vec3(0.50, 0.50, 0.52) * strataBand * microGrain;
           float highScree = smoothstep(28.0, 44.0, vBfWorldPos.y) * smoothstep(0.62, 0.90, clamp(vBfWorldNorm.y, 0.0, 1.0));
           rockCol = mix(rockCol, vec3(0.42, 0.44, 0.45), highScree * 0.35);
 
-          // Slope-driven volcanic cliff strata + golden-tan coastal beach sand + paved island roads w/ gravel shoulders
-          float slopeFactor = 1.0 - smoothstep(0.64, 0.91, clamp(vBfWorldNorm.y, 0.0, 1.0));
           float highPeakRock = smoothstep(16.0, 26.0, vBfWorldPos.y) * (0.62 + 0.38 * clamp(macroWave, 0.0, 1.0));
-          float rockWeight = clamp(slopeFactor * 1.48 + highPeakRock * 0.72, 0.0, 0.95);
-          float beachBand = (1.0 - smoothstep(0.6, 3.1, vBfWorldPos.y)) * smoothstep(-3.0, -0.2, vBfWorldPos.y);
+          float rockWeight = clamp(slopeFactor * 1.52 + highPeakRock * 0.72, 0.0, 0.96);
+          float beachBand = (1.0 - smoothstep(0.6, 3.1, vBfWorldPos.y)) * smoothstep(-3.2, -0.1, vBfWorldPos.y);
           float seabedMask = 1.0 - smoothstep(-6.5, -0.8, vBfWorldPos.y);
-          vec3 beachSandCol = mix(mudCol, vec3(0.54, 0.48, 0.36), 0.62) * (0.92 + 0.14 * macroWave);
-          vec3 seabedCol = mix(rockCol, vec3(0.06, 0.15, 0.19), 0.55);
+          vec3 beachSandCol = mix(mudCol, vec3(0.56, 0.49, 0.37), 0.64) * (0.92 + 0.14 * macroWave) * microGrain;
+          vec3 seabedCol = mix(rockCol, vec3(0.055, 0.145, 0.185), 0.56);
           float mudWeight = clamp(bfMask.g * 0.72, 0.0, 1.0);
           float roadWeight = smoothstep(0.28, 0.82, bfMask.r) * smoothstep(1.2, 2.6, vBfWorldPos.y);
           float shoulderWeight = smoothstep(0.04, 0.30, bfMask.r) * (1.0 - roadWeight) * smoothstep(1.0, 2.4, vBfWorldPos.y);
@@ -191,7 +211,6 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           // Weathered airfield/base tarmac concrete & dusty gravel road verges
           vec3 tarmacCol = roadNear * vec3(0.66, 0.65, 0.62) * (0.85 + 0.25 * rockNear.r);
           vec3 gravelCol = mix(mudCol, rockCol, 0.52) * vec3(0.96, 0.92, 0.84);
-          // Subtle tank-tread & tire wear modulation on asphalt roads
           float roadWear = 0.86 + 0.24 * smoothstep(0.42, 0.92, bfMask.r);
           vec3 weatheredRoad = mix(gravelCol, roadCol * roadWear, smoothstep(0.26, 0.66, bfMask.r));
 
@@ -206,6 +225,16 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           // Darken wet surf-washed shoreline sand right along the waterline
           float wetBand = (1.0 - smoothstep(-0.25, 0.85, vBfWorldPos.y)) * smoothstep(-4.0, -0.4, vBfWorldPos.y);
           col *= mix(1.0, 0.58, wetBand);
+
+          // Dual-scrolling sunlit Voronoi underwater caustics across submerged beaches, shoals & submarine seabeds!
+          if (vBfWorldPos.y < -0.02) {
+            float subDepth = max(0.0, -vBfWorldPos.y - 0.02);
+            float c1 = texture2D(bfCausticsSampler, vBfWorldPos.xz * 0.088 + vec2(bfTime * 0.042, bfTime * 0.028)).r;
+            float c2 = texture2D(bfCausticsSampler, vBfWorldPos.xz * 0.132 - vec2(bfTime * 0.034, -bfTime * 0.048)).r;
+            float causticNet = pow(clamp(min(c1, c2) * 1.45 + (c1 * c2) * 1.9, 0.0, 1.0), 1.35);
+            float depthAtten = exp(-subDepth * 0.105) * smoothstep(0.02, 0.45, subDepth) * clamp(vBfWorldNorm.y, 0.15, 1.0);
+            col += vec3(0.32, 0.68, 0.72) * causticNet * depthAtten * 0.55;
+          }
 
           // Dynamic blast scorch craters from tanks, RPGs, C4, grenades & Levolution (skips loop when 0 craters exist!)
           if (bfCraterCount > 0.5) {
@@ -224,12 +253,12 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           surfaceAlbedo.rgb = col;
         `,
         CUSTOM_FRAGMENT_UPDATE_METALLICROUGHNESS: `
-          // Per-layer PBR roughness: glossy wet coastal surf band only (0.36), worn asphalt (0.82), matte meadow/seabed/rock (0.96)
+          // Per-layer PBR roughness: glossy wet coastal surf band only (0.34), worn asphalt (0.80), matte meadow/seabed/rock (0.96)
           vec2 bfMrUv = (vBfWorldPos.xz / bfMapSize) + 0.5;
           vec4 bfMrMask = texture2D(bfSplatMaskSampler, bfMrUv);
           float bfMrRoad = smoothstep(0.28, 0.82, bfMrMask.r);
           float bfMrWet = (1.0 - smoothstep(-0.2, 0.95, vBfWorldPos.y)) * smoothstep(-3.0, -0.35, vBfWorldPos.y);
-          metallicRoughness.g = mix(mix(0.96, 0.82, bfMrRoad), 0.36, bfMrWet);
+          metallicRoughness.g = mix(mix(0.96, 0.80, bfMrRoad), 0.34, bfMrWet);
         `,
       };
     }
@@ -843,33 +872,171 @@ export class TerrainSystem {
     mat.albedoColor = new Color3(0.95, 0.96, 0.90);
     mat.maxSimultaneousLights = 2;
 
+    const causticsTex = this.createCausticsTexture();
+
     this.splatPlugin = new BattlefieldTerrainPlugin(
       mat,
       this.assets.textures.mudDiff,
       this.assets.textures.asphaltDiff,
       this.assets.textures.cliffDiff,
-      splatTex
+      splatTex,
+      causticsTex
     );
 
     mesh.material = mat;
     this.terrainMesh = mesh;
   }
 
+  /** Pre-bakes a 128x128 seamless periodic Worley/Voronoi underwater caustic web texture in ~2ms! */
+  private createCausticsTexture(): DynamicTexture {
+    const S = 128;
+    const tex = new DynamicTexture('bf_caustics_tex', S, this.scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const img = ctx.createImageData(S, S);
+    const data = img.data;
+
+    // 8x8 periodic jittered Voronoi feature grid -> 100% seamless tileable caustic filaments!
+    const G = 8;
+    const ptsX = new Float32Array(G * G);
+    const ptsY = new Float32Array(G * G);
+    let seed = 49157;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    for (let cy = 0; cy < G; cy++) {
+      for (let cx = 0; cx < G; cx++) {
+        ptsX[cy * G + cx] = cx + 0.14 + rnd() * 0.72;
+        ptsY[cy * G + cx] = cy + 0.14 + rnd() * 0.72;
+      }
+    }
+
+    for (let py = 0; py < S; py++) {
+      const gy = (py / S) * G;
+      const iy = Math.floor(gy);
+      for (let px = 0; px < S; px++) {
+        const gx = (px / S) * G;
+        const ix = Math.floor(gx);
+        let d1 = 99;
+        let d2 = 99;
+        for (let oy = -1; oy <= 1; oy++) {
+          const ny = (iy + oy + G) % G;
+          const wrapY = iy + oy < 0 ? -G : iy + oy >= G ? G : 0;
+          for (let ox = -1; ox <= 1; ox++) {
+            const nx = (ix + ox + G) % G;
+            const wrapX = ix + ox < 0 ? -G : ix + ox >= G ? G : 0;
+            const fx = ptsX[ny * G + nx] + wrapX;
+            const fy = ptsY[ny * G + nx] + wrapY;
+            const d = Math.hypot(gx - fx, gy - fy);
+            if (d < d1) {
+              d2 = d1;
+              d1 = d;
+            } else if (d < d2) {
+              d2 = d;
+            }
+          }
+        }
+        // Sharp luminous ridge along Voronoi cell boundaries (F2 - F1 -> 0)
+        const edge = Math.max(0, 1 - (d2 - d1) / 0.24);
+        const ridge = Math.pow(edge, 2.1);
+        const v = Math.min(255, Math.round(ridge * 255));
+        const idx = (py * S + px) * 4;
+        data[idx] = v;
+        data[idx + 1] = v;
+        data[idx + 2] = v;
+        data[idx + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update(true);
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.WRAP_ADDRESSMODE;
+    return tex;
+  }
+
+  /** Pre-bakes a 256x256 seamless periodic Sobel ocean ripple normal map + wave foam crest height in alpha (~5ms)! */
+  private createWaterRippleNormalMap(): DynamicTexture {
+    const S = 256;
+    const h = new Float32Array(S * S);
+    const twoPi = Math.PI * 2;
+    // 10 periodic directional capillary & chop wave octaves (integer cycles -> exact seamless wrap!)
+    const waves: [number, number, number, number][] = [
+      [2, 1, 0.32, 0.4],
+      [-1, 3, 0.26, 1.7],
+      [3, -2, 0.22, 2.9],
+      [4, 3, 0.16, 0.8],
+      [-5, 2, 0.14, 4.1],
+      [3, 6, 0.12, 2.2],
+      [-6, -4, 0.10, 5.3],
+      [8, -5, 0.08, 1.1],
+      [-9, 7, 0.065, 3.6],
+      [11, 9, 0.05, 0.2],
+    ];
+    for (let py = 0; py < S; py++) {
+      const v = (py / S) * twoPi;
+      for (let px = 0; px < S; px++) {
+        const u = (px / S) * twoPi;
+        let val = 0;
+        for (let k = 0; k < waves.length; k++) {
+          const [fx, fy, amp, ph] = waves[k];
+          val += Math.sin(u * fx + v * fy + ph) * amp;
+        }
+        h[py * S + px] = val;
+      }
+    }
+
+    const tex = new DynamicTexture('bf_water_ripple_nor', S, this.scene, true, Texture.TRILINEAR_SAMPLINGMODE);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const img = ctx.createImageData(S, S);
+    const data = img.data;
+    const strength = 0.52;
+    for (let py = 0; py < S; py++) {
+      const ym = (py - 1 + S) & (S - 1);
+      const yp = (py + 1) & (S - 1);
+      for (let px = 0; px < S; px++) {
+        const xm = (px - 1 + S) & (S - 1);
+        const xp = (px + 1) & (S - 1);
+        const dx =
+          (h[ym * S + xp] + 2 * h[py * S + xp] + h[yp * S + xp]) -
+          (h[ym * S + xm] + 2 * h[py * S + xm] + h[yp * S + xm]);
+        const dy =
+          (h[yp * S + xm] + 2 * h[yp * S + px] + h[yp * S + xp]) -
+          (h[ym * S + xm] + 2 * h[ym * S + px] + h[ym * S + xp]);
+        const nx = -dx * strength;
+        const ny = -dy * strength;
+        const nz = 1.0;
+        const inv = 1.0 / Math.hypot(nx, ny, nz);
+        const idx = (py * S + px) * 4;
+        data[idx] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+        data[idx + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+        data[idx + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+        const hNorm = Math.max(0, Math.min(1, h[py * S + px] * 0.36 + 0.5));
+        data[idx + 3] = Math.round(hNorm * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update(true);
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.WRAP_ADDRESSMODE;
+    tex.anisotropicFilteringLevel = 4;
+    return tex;
+  }
+
   /**
    * Distant Outer-Archipelago Volcanic Silhouette Islets ringing the far open ocean (580m–1420m out):
-   * Leaves the playable 880m ocean wide open for warships, subs & jets while giving authentic Pacific/Caspian horizon depth!
+   * Deeply grounded at -16.0m below sea level so zero islets ever appear to float above the ocean horizon!
    * Renders in 1 single merged draw call with frozen matrix!
    */
   private createHorizonSkirt(): void {
     const outerIslets: { x: number; z: number; rx: number; rz: number; h: number; rot: number }[] = [
-      { x: -820, z: -640, rx: 320, rz: 175, h: 46, rot: 0.42 },
-      { x: -890, z: 140, rx: 280, rz: 210, h: 38, rot: -0.35 },
-      { x: -660, z: 790, rx: 340, rz: 185, h: 52, rot: 0.18 },
-      { x: 160, z: 890, rx: 350, rz: 190, h: 48, rot: -0.22 },
-      { x: 810, z: 710, rx: 310, rz: 195, h: 54, rot: 0.55 },
-      { x: 920, z: -90, rx: 290, rz: 220, h: 42, rot: -0.48 },
-      { x: 720, z: -790, rx: 330, rz: 185, h: 50, rot: 0.28 },
-      { x: -120, z: -880, rx: 360, rz: 180, h: 40, rot: -0.15 },
+      { x: -820, z: -640, rx: 320, rz: 175, h: 48, rot: 0.42 },
+      { x: -890, z: 140, rx: 280, rz: 210, h: 40, rot: -0.35 },
+      { x: -660, z: 790, rx: 340, rz: 185, h: 54, rot: 0.18 },
+      { x: 160, z: 890, rx: 350, rz: 190, h: 50, rot: -0.22 },
+      { x: 810, z: 710, rx: 310, rz: 195, h: 56, rot: 0.55 },
+      { x: 920, z: -90, rx: 290, rz: 220, h: 44, rot: -0.48 },
+      { x: 720, z: -790, rx: 330, rz: 185, h: 52, rot: 0.28 },
+      { x: -120, z: -880, rx: 360, rz: 180, h: 42, rot: -0.15 },
     ];
 
     const parts: Mesh[] = [];
@@ -883,7 +1050,7 @@ export class TerrainSystem {
       const uvs: number[] = [];
       const idx: number[] = [];
       for (let iv = 0; iv <= segV; iv++) {
-        const ringT = iv / segV; // 0 = ridge core, 1 = submerged shelf
+        const ringT = iv / segV;
         for (let iu = 0; iu <= segU; iu++) {
           const ang = (iu / segU) * Math.PI * 2;
           const coastWobble =
@@ -893,7 +1060,6 @@ export class TerrainSystem {
             0.05 * Math.sin(ang * 5 + k * 0.9);
           const localX = Math.cos(ang) * isl.rx * ringT * coastWobble;
           const localZ = Math.sin(ang) * isl.rz * ringT * coastWobble;
-          // Organic multi-ridge coastal volcanic massif with asymmetric alpine crests & saddles (ZERO flat-chopped mesas!)
           const falloff = Math.pow(Math.max(0, 1 - ringT * ringT), 1.45);
           const nx = localX / isl.rx;
           const nz = localZ / isl.rz;
@@ -904,8 +1070,9 @@ export class TerrainSystem {
             0.16 * Math.abs(Math.sin(nx * 6.4 + nz * 4.2 + k * 1.9)) +
             0.09 * Math.sin(nx * 13.0 - nz * 11.0 + k * 3.1) +
             0.05 * Math.cos(nx * 21.0 + nz * 17.0 - k * 1.3);
-          const profile = (0.20 * falloff + (ridgeA + ridgeB + ridgeC) * 0.66 + cragNoise * falloff) * (1 - Math.pow(ringT, 3.2));
-          const ly = -8.5 + isl.h * 1.28 * Math.max(0, profile);
+          const profile = (0.22 * falloff + (ridgeA + ridgeB + ridgeC) * 0.68 + cragNoise * falloff) * (1 - Math.pow(ringT, 3.2));
+          // Deeply anchored at -16.0m below sea level so distant silhouettes stay firmly rooted in the ocean!
+          const ly = -16.0 + (isl.h + 7.5) * 1.30 * Math.max(0, profile);
           const wx = isl.x + localX * cosR - localZ * sinR;
           const wz = isl.z + localX * sinR + localZ * cosR;
           pos.push(wx, ly, wz);
@@ -941,11 +1108,11 @@ export class TerrainSystem {
     skirtMat.albedoTexture = this.assets.textures.cliffDiff;
     skirtMat.bumpTexture = this.assets.textures.cliffNor;
     skirtMat.bumpTexture.level = 0.72;
-    skirtMat.albedoColor = new Color3(0.46, 0.52, 0.54);
+    skirtMat.albedoColor = new Color3(0.42, 0.49, 0.53);
     skirtMat.metallic = 0.0;
     skirtMat.roughness = 0.97;
     skirtMat.specularIntensity = 0.06;
-    skirtMat.environmentIntensity = 0.42;
+    skirtMat.environmentIntensity = 0.44;
     skirtMat.maxSimultaneousLights = 2;
     skirt.material = skirtMat;
     skirt.receiveShadows = false;
@@ -955,8 +1122,10 @@ export class TerrainSystem {
   }
 
   /**
-   * Physically-inspired Rayleigh + Mie Atmospheric Sky Dome with golden-hour sunlit cumulus clouds,
-   * crisp optical solar disk, and authentic cold-sky FLIR thermal override (uThermal).
+   * Physically-inspired Rayleigh + Directional Mie Atmospheric Sky Dome:
+   * - Golden-hour sun-side Mie glow vs cool cerulean anti-solar horizon
+   * - Fast 3-octave sun-marching volumetric self-shadowed cumulus clouds with silver lining + wispy cirrus streaks
+   * - Crisp optical solar disk & cold-sky FLIR thermal override (uThermal)
    */
   private createSkyDome(): void {
     Effect.ShadersStore['bfSkyVertexShader'] = `
@@ -995,7 +1164,7 @@ export class TerrainSystem {
         float v = 0.0;
         float a = 0.5;
         mat2 m = mat2(0.8, 0.6, -0.6, 0.8);
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 3; i++) {
           v += a * noise(p);
           p = m * p * 2.04;
           a *= 0.5;
@@ -1021,44 +1190,67 @@ export class TerrainSystem {
           return;
         }
 
-        // Seamless deep cerulean pelagic water backdrop when camera is submerged (zero daylight sky slivers!)
+        // Seamless deep cerulean pelagic water backdrop when camera is submerged (matches underwater fog!)
         if (uUnderwater > 0.5) {
-          vec3 abyssCol = vec3(0.022, 0.11, 0.18);
-          vec3 midCol   = vec3(0.045, 0.21, 0.30);
-          vec3 snellCol = vec3(0.14, 0.44, 0.54);
-          vec3 uCol = mix(abyssCol, midCol, smoothstep(-0.22, 0.08, dir.y));
-          uCol = mix(uCol, snellCol, smoothstep(0.14, 0.72, dir.y));
+          vec3 abyssCol = vec3(0.018, 0.095, 0.165);
+          vec3 midCol   = vec3(0.038, 0.205, 0.320);
+          vec3 snellCol = vec3(0.16, 0.50, 0.60);
+          vec3 uCol = mix(abyssCol, midCol, smoothstep(-0.28, 0.05, dir.y));
+          uCol = mix(uCol, snellCol, smoothstep(0.18, 0.78, dir.y));
           gl_FragColor = vec4(uCol, 1.0);
           return;
         }
 
-        vec3 zenithCol  = vec3(0.04, 0.18, 0.46);
-        vec3 midSkyCol  = vec3(0.20, 0.48, 0.76);
-        vec3 horizonCol = vec3(0.90, 0.80, 0.64);
+        vec3 L = normalize(sunDir);
+        float sunDot = max(dot(dir, L), 0.0);
+        float sunAz = clamp(dot(normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.0001)), normalize(vec3(L.x, 0.0, L.z))), -1.0, 1.0);
+        float sunSide = sunAz * 0.5 + 0.5;
 
-        vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.24, y));
-        sky = mix(sky, zenithCol, smoothstep(0.20, 0.80, y));
+        // Sun-coupled Rayleigh + directional Mie horizon (warm apricot-gold sunward vs crisp slate-azure anti-solar!)
+        vec3 zenithCol     = vec3(0.035, 0.155, 0.42);
+        vec3 midSkyCol     = mix(vec3(0.16, 0.42, 0.72), vec3(0.28, 0.52, 0.78), sunSide);
+        vec3 antiHorizon   = vec3(0.56, 0.68, 0.80);
+        vec3 sunHorizon    = vec3(0.98, 0.80, 0.58);
+        vec3 horizonCol    = mix(antiHorizon, sunHorizon, pow(sunSide, 1.45));
 
-        float sunDot = max(dot(dir, normalize(sunDir)), 0.0);
-        vec3 sunHalo = vec3(1.0, 0.60, 0.28) * pow(sunDot, 5.5) * 0.22;
-        vec3 sunGlow = vec3(1.0, 0.76, 0.42) * pow(sunDot, 22.0) * 0.44;
-        vec3 sunCore = vec3(1.0, 0.96, 0.88) * smoothstep(0.99982, 0.99995, sunDot) * 2.4;
+        vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.26, y));
+        sky = mix(sky, zenithCol, smoothstep(0.18, 0.82, y));
+
+        float horizonGlow = exp(-y * 5.2) * pow(sunSide, 2.2);
+        sky += vec3(0.42, 0.23, 0.09) * horizonGlow * 0.34;
+        vec3 sunHalo = vec3(1.0, 0.64, 0.32) * pow(sunDot, 7.0) * 0.17;
+        vec3 sunGlow = vec3(1.0, 0.80, 0.48) * pow(sunDot, 34.0) * 0.32;
+        vec3 sunCore = vec3(1.0, 0.97, 0.90) * smoothstep(0.99982, 0.99995, sunDot) * 2.2;
         sky += sunHalo + sunGlow + sunCore;
 
-        if (dir.y > 0.02) {
-          vec2 cloudUv = dir.xz / (dir.y + 0.15) * 1.35 + vec2(time * 0.007, time * 0.003);
+        if (dir.y > 0.015) {
+          // 1. Lightweight high-altitude wispy cirrus streaks (1 noise eval!)
+          vec2 cirrusUv = dir.xz / (dir.y + 0.26) * vec2(0.95, 2.2) + vec2(time * 0.004, time * 0.002);
+          float cir = noise(cirrusUv * 1.4) * noise(cirrusUv * 3.1 + vec2(2.4, -1.3));
+          float cirMask = smoothstep(0.32, 0.66, cir) * smoothstep(0.04, 0.28, dir.y) * 0.32;
+          vec3 cirCol = mix(vec3(0.80, 0.87, 0.95), vec3(0.98, 0.84, 0.66), pow(sunSide, 1.6));
+          sky = mix(sky, cirCol, cirMask);
+
+          // 2. Volumetric golden-hour cumulus layer with sun-marching self-shadowing & silver lining!
+          vec2 cloudUv = dir.xz / (dir.y + 0.15) * 1.32 + vec2(time * 0.007, time * 0.003);
           float c1 = fbm(cloudUv);
-          float c2 = fbm(cloudUv * 2.3 - vec2(time * 0.005, 0.0));
-          float cloudDensity = smoothstep(0.44, 0.78, c1 * 0.70 + c2 * 0.34);
-          float horizonFade = smoothstep(0.02, 0.18, dir.y);
-          vec3 cloudShadow = vec3(0.30, 0.38, 0.52);
-          vec3 cloudLit    = vec3(0.98, 0.90, 0.78) + vec3(0.54, 0.30, 0.12) * pow(sunDot, 3.2);
-          vec3 cloudCol    = mix(cloudShadow, cloudLit, clamp(0.26 + c2 * 0.74, 0.0, 1.0));
-          sky = mix(sky, cloudCol, cloudDensity * horizonFade * 0.82);
+          float c2 = noise(cloudUv * 3.2 - vec2(time * 0.005, 0.0));
+          float rawDens = c1 * 0.74 + c2 * 0.28;
+          float cloudDensity = smoothstep(0.42, 0.76, rawDens);
+
+          float cSun = fbm(cloudUv + L.xz * 0.072);
+          float selfShadow = clamp(1.0 - smoothstep(0.36, 0.78, cSun) * 0.84, 0.14, 1.0);
+          float silverLining = pow(sunDot, 6.0) * (1.0 - cloudDensity * 0.65) * 0.55;
+
+          float horizonFade = smoothstep(0.015, 0.17, dir.y);
+          vec3 cloudShadow = mix(vec3(0.24, 0.34, 0.50), vec3(0.42, 0.39, 0.44), sunSide * 0.55);
+          vec3 cloudLit    = vec3(0.96, 0.89, 0.78) + vec3(0.36, 0.20, 0.08) * (pow(sunDot, 4.0) + silverLining);
+          vec3 cloudCol    = mix(cloudShadow, cloudLit, clamp(selfShadow * 0.78 + c2 * 0.24, 0.0, 1.0));
+          sky = mix(sky, cloudCol, cloudDensity * horizonFade * 0.84);
         }
 
-        vec3 fogMatch = vec3(0.68, 0.74, 0.79);
-        sky = mix(fogMatch, sky, smoothstep(-0.04, 0.12, dir.y));
+        vec3 fogMatch = mix(vec3(0.64, 0.72, 0.80), vec3(0.76, 0.76, 0.76), sunSide * 0.55);
+        sky = mix(fogMatch, sky, smoothstep(-0.04, 0.11, dir.y));
         gl_FragColor = vec4(sky, 1.0);
       }
     `;
@@ -1086,13 +1278,15 @@ export class TerrainSystem {
   }
 
   /**
-   * Full-Expanse Archipelago Ocean Surface (1 single GPU draw call spanning ±1650m!):
-   * - High-density 152x152 ocean grid across the 880m archipelago encoding exact seabed depth (`uv.x`)
-   *   plus seamless outer pelagic ocean horizon ring to ±1650m!
-   * - Turquoise shallow coastal shoals + gentle animated surf foam -> deep sapphire-cobalt open ocean!
-   * - Double-sided with backlit underwater Snell's window glow when viewed from a submerged Submarine!
+   * Next-Gen Archipelago Ocean Surface (1 single GPU draw call spanning ±3800m!):
+   * - 4 directional Gerstner/trochoidal vertex swells damped smoothly along sandy beaches & outer apron
+   * - Pre-baked 256x256 seamless Sobel ripple normal map sampled in 2 counter-scrolling octaves (faster AND sharper!)
+   * - Physical Beer-Lambert depth absorption, true Schlick Fresnel all the way to the shoreline (zero neon cyan band!),
+   *   backlit emerald wave-crest subsurface scattering, lacy breaking coastal surf, and true 48.6° Snell's Window underwater!
    */
   private createOceanWater(): void {
+    const rippleNorTex = this.createWaterRippleNormalMap();
+
     Effect.ShadersStore['bfWaterVertexShader'] = `
       precision highp float;
       attribute vec3 position;
@@ -1102,15 +1296,32 @@ export class TerrainSystem {
       uniform float time;
       varying vec3 vWorldPos;
       varying float vWaterDepth;
+      varying vec2 vSwellSlope;
+      varying float vSwellCrest;
       void main(void) {
         vec3 p = position;
         vWaterDepth = uv.x;
-        // Rolling ocean swell damped gently to zero along sandy island beaches AND outer apron boundary (zero T-junction seam!)
-        float borderDamp = 1.0 - smoothstep(420.0, 446.0, max(abs(p.x), abs(p.z)));
-        float swellMask = smoothstep(0.0, 2.2, vWaterDepth) * borderDamp;
-        float swell = (sin(p.x * 0.085 + p.z * 0.062 + time * 1.45) * 0.11
-                     + cos(p.x * 0.14 - p.z * 0.11 + time * 1.95) * 0.055) * swellMask;
-        p.y += swell;
+        // Damped smoothly along sandy island beaches AND outer apron boundary (zero T-junction seam!)
+        float borderDamp = 1.0 - smoothstep(416.0, 446.0, max(abs(p.x), abs(p.z)));
+        float swellMask = smoothstep(0.0, 2.4, vWaterDepth) * borderDamp;
+
+        // 4 Directional Gerstner-inspired open-ocean swells with analytical slope & crest height
+        float ph1 = p.x * 0.072 + p.z * 0.054 + time * 1.38;
+        float ph2 = p.x * -0.108 + p.z * 0.092 + time * 1.82;
+        float ph3 = p.x * 0.165 - p.z * 0.128 + time * 2.25;
+        float ph4 = p.x * -0.046 - p.z * 0.068 + time * 1.05;
+
+        float h = (sin(ph1) * 0.125 + sin(ph2) * 0.075 + sin(ph3) * 0.040 + sin(ph4) * 0.090) * swellMask;
+        float dHx = (cos(ph1) * 0.0090 - cos(ph2) * 0.0081 + cos(ph3) * 0.0066 - cos(ph4) * 0.0041) * swellMask;
+        float dHz = (cos(ph1) * 0.0068 + cos(ph2) * 0.0069 - cos(ph3) * 0.0051 - cos(ph4) * 0.0061) * swellMask;
+
+        // Subtle horizontal trochoidal chop displacement in open ocean
+        p.x += (cos(ph1) * 0.10 - cos(ph2) * 0.06) * swellMask;
+        p.z += (cos(ph1) * 0.07 + cos(ph2) * 0.05) * swellMask;
+        p.y += h;
+
+        vSwellSlope = vec2(dHx, dHz);
+        vSwellCrest = clamp(h * 3.2 + 0.5, 0.0, 1.0);
         vec4 wp = world * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = worldViewProjection * vec4(p, 1.0);
@@ -1121,36 +1332,14 @@ export class TerrainSystem {
       precision highp float;
       varying vec3 vWorldPos;
       varying float vWaterDepth;
+      varying vec2 vSwellSlope;
+      varying float vSwellCrest;
       uniform vec3 cameraPos;
       uniform vec3 sunDir;
       uniform float time;
       uniform float uThermal;
       uniform float uFogDensity;
-
-      float hash(vec2 p) {
-        return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-      }
-      float vnoise(vec2 p) {
-        vec2 i = floor(p);
-        vec2 f = fract(p);
-        vec2 u = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
-          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
-          u.y
-        );
-      }
-      float waterFbm(vec2 p) {
-        float v = 0.0;
-        float a = 0.5;
-        mat2 rot = mat2(0.80, 0.60, -0.60, 0.80);
-        for (int i = 0; i < 3; i++) {
-          v += a * vnoise(p);
-          p = rot * p * 2.08 + vec2(1.7, 3.2);
-          a *= 0.5;
-        }
-        return v;
-      }
+      uniform sampler2D uRippleTex;
 
       void main(void) {
         // Strictly discard dry island interior fragments -> zero water bleed under beaches or bridges!
@@ -1158,74 +1347,103 @@ export class TerrainSystem {
 
         vec2 p = vWorldPos.xz;
         float dist = length(cameraPos - vWorldPos);
-        float macroFade = 1.0 / (1.0 + dist * 0.0028);
-        float microFade = 1.0 / (1.0 + dist * 0.025);
+        float macroFade = 1.0 / (1.0 + dist * 0.0038);
+        float microFade = 1.0 / (1.0 + dist * 0.032);
 
-        float w1 = waterFbm(p * vec2(0.16, 0.13) + vec2(time * 0.18, time * 0.28));
-        float w2 = waterFbm(p * vec2(0.46, 0.38) - vec2(time * 0.22, -time * 0.34));
-        float w3 = vnoise(p * 1.9 + vec2(time * 0.42, time * 0.72));
-        float swellBand = waterFbm(p * vec2(0.08, 0.065) + vec2(time * 0.12, time * 0.16));
+        // Smooth counter-scrolling mipmapped Sobel ripple normal octaves with non-orthogonal UV rotations (zero high-alt grid!)
+        vec2 p2 = mat2(0.80, 0.60, -0.60, 0.80) * p;
+        vec2 p3 = mat2(-0.50, 0.866, -0.866, -0.50) * p;
+        vec4 r1 = texture2D(uRippleTex, p * 0.023 + vec2(time * 0.017, time * 0.024));
+        vec4 r2 = texture2D(uRippleTex, p2 * 0.059 - vec2(time * 0.024, -time * 0.019));
+        vec4 r3 = texture2D(uRippleTex, p3 * 0.137 + vec2(-time * 0.031, time * 0.027));
 
-        // Translucent turquoise coastal shallows smoothly transitioning to opaque deep pelagic ocean (zero seabed edge!)
-        float edgeAlpha = smoothstep(0.04, 0.85, vWaterDepth) * (0.94 + 0.06 * smoothstep(2.5, 8.5, vWaterDepth));
-
-        // Underwater upward view (Snell's window backlit wave surface when submerged in a Submarine!)
-        if (cameraPos.y < -0.10) {
-          vec3 underCol = mix(vec3(0.05, 0.26, 0.36), vec3(0.28, 0.64, 0.74), clamp(w1 * 0.65 + w2 * 0.5, 0.0, 1.0));
-          float uFog = clamp(1.0 - exp(-dist * 0.011), 0.0, 0.90);
-          underCol = mix(underCol, vec3(0.04, 0.20, 0.30), uFog);
-          gl_FragColor = vec4(underCol, 0.88);
-          return;
-        }
-
-        // Cold thermal FLIR signature for ocean water
-        if (uThermal > 0.5) {
-          float ripple = ((w1 - 0.5) * 0.022 + (w2 - 0.5) * 0.016) * macroFade;
-          vec3 coldWater = vec3(0.028, 0.034, 0.031) + vec3(ripple);
-          float fogT = clamp(1.0 - exp(-pow(dist * 0.0012, 2.0)), 0.0, 0.82);
-          coldWater = mix(coldWater, vec3(0.09, 0.11, 0.10), fogT);
-          gl_FragColor = vec4(coldWater, edgeAlpha);
-          return;
-        }
-
+        vec2 n1 = (r1.xy * 2.0 - 1.0) * 0.32 * macroFade;
+        vec2 n2r = (r2.xy * 2.0 - 1.0) * 0.24 * macroFade;
+        vec2 n2 = vec2(0.80 * n2r.x - 0.60 * n2r.y, 0.60 * n2r.x + 0.80 * n2r.y);
+        vec2 n3r = (r3.xy * 2.0 - 1.0) * 0.13 * microFade;
+        vec2 n3 = vec2(-0.50 * n3r.x - 0.866 * n3r.y, 0.866 * n3r.x - 0.50 * n3r.y);
         vec3 N = normalize(vec3(
-          ((w1 - 0.5) * 0.38 + (w2 - 0.5) * 0.34) * macroFade + (w3 - 0.5) * 0.06 * microFade,
+          n1.x + n2.x + n3.x - vSwellSlope.x * 5.2,
           1.0,
-          ((w1 - 0.5) * 0.34 + (w2 - 0.5) * 0.36) * macroFade + (w3 - 0.5) * 0.06 * microFade
+          n1.y + n2.y + n3.y - vSwellSlope.y * 5.2
         ));
+        float foamNoise = r2.a * 0.55 + r3.a * 0.45;
+
         vec3 V = normalize(cameraPos - vWorldPos);
         vec3 L = normalize(sunDir);
 
-        // Rich coastal turquoise shoals -> deep emerald-teal mid -> deep pelagic sapphire-navy ocean!
-        float ndv = max(dot(N, V), 0.0);
-        float fresnelMask = smoothstep(0.08, 1.4, vWaterDepth);
-        float fresnel = pow(1.0 - ndv, 3.6) * fresnelMask;
-        vec3 shallowTurq = vec3(0.06, 0.24, 0.26);
-        vec3 midTeal     = vec3(0.022, 0.105, 0.155);
-        vec3 deepNavy    = vec3(0.010, 0.042, 0.086);
-        vec3 baseWater = mix(shallowTurq, midTeal, smoothstep(0.25, 3.8, vWaterDepth));
-        baseWater = mix(baseWater, deepNavy, smoothstep(3.5, 13.0, vWaterDepth));
-        baseWater *= 0.90 + 0.20 * swellBand;
+        // Underwater upward view: TRUE 48.6-degree Snell's Window critical refraction cone + seamless underwater fog!
+        if (cameraPos.y < -0.10) {
+          float cosTheta = clamp(abs(V.y) + (n1.x + n2.y) * 0.20, 0.0, 1.0);
+          float snellWin = smoothstep(0.56, 0.74, cosTheta);
+          float sunRefr = pow(max(dot(-V, L), 0.0), 12.0) * snellWin;
+          vec3 tirCol = mix(vec3(0.022, 0.12, 0.20), vec3(0.055, 0.24, 0.34), clamp(r1.a * 0.6 + r2.a * 0.4, 0.0, 1.0));
+          vec3 skyWinCol = mix(vec3(0.18, 0.56, 0.68), vec3(0.76, 0.90, 0.94), smoothstep(0.68, 0.94, cosTheta));
+          skyWinCol += vec3(1.0, 0.88, 0.62) * sunRefr * 0.85;
+          vec3 underCol = mix(tirCol, skyWinCol, snellWin);
+          float uFog = clamp(1.0 - exp(-dist * 0.0135), 0.0, 0.96);
+          underCol = mix(underCol, vec3(0.038, 0.205, 0.320), uFog);
+          float farFade = 1.0 - smoothstep(140.0, 260.0, dist);
+          gl_FragColor = vec4(underCol, mix(0.95, 0.82, snellWin) * max(0.05, farFade));
+          return;
+        }
+
+        // Physical Beer-Lambert optical alpha: crystal-translucent sandy shallows -> deep opaque pelagic ocean!
+        float beerAlpha = 1.0 - exp(-vWaterDepth * 0.78);
+        float edgeAlpha = smoothstep(0.04, 0.38, vWaterDepth) * mix(0.42, 0.99, beerAlpha);
+
+        // Cold thermal FLIR signature for ocean water
+        if (uThermal > 0.5) {
+          float ripple = (r1.a - 0.5) * 0.028 * macroFade;
+          vec3 coldWater = vec3(0.026, 0.032, 0.030) + vec3(ripple);
+          float fogT = clamp(1.0 - exp(-pow(dist * 0.0012, 2.0)), 0.0, 0.82);
+          coldWater = mix(coldWater, vec3(0.09, 0.11, 0.10), fogT);
+          gl_FragColor = vec4(coldWater, clamp(edgeAlpha + 0.35, 0.0, 1.0));
+          return;
+        }
+
+        // Physical Beer-Lambert spectral depth transmittance (red absorbs first -> natural turquoise coastal shoals -> deep cobalt!)
+        vec3 transmit = exp(-vWaterDepth * vec3(0.52, 0.155, 0.062));
+        vec3 deepPelagic = vec3(0.008, 0.036, 0.074);
+        vec3 midCoastal  = vec3(0.020, 0.105, 0.148);
+        vec3 shallowSand = vec3(0.088, 0.215, 0.205);
+        vec3 baseWater = mix(deepPelagic, midCoastal, clamp(transmit.g * 1.08, 0.0, 1.0));
+        baseWater = mix(baseWater, shallowSand, clamp(transmit.r * 0.78, 0.0, 1.0));
+
+        // Wave-crest backlit emerald subsurface scattering (SSS) when looking toward the golden sun!
+        float sssView = pow(clamp(dot(V, -L + N * 0.45), 0.0, 1.0), 3.0);
+        float sssCrest = smoothstep(0.35, 0.92, vSwellCrest) * smoothstep(1.2, 6.0, vWaterDepth);
+        baseWater += vec3(0.02, 0.20, 0.17) * sssView * sssCrest * 0.55;
+
+        // TRUE Schlick Fresnel active ALL the way to the beach (F0 = 0.02 -> eliminates flat neon-cyan shoreline band!)
+        float ndv = max(dot(N, V), 0.001);
+        float schlick = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+        float reflWeight = clamp(schlick * 0.88, 0.02, 0.86);
 
         vec3 R = reflect(-V, N);
-        float sunRefl = pow(max(dot(R, L), 0.0), 10.0);
-        vec3 skyRefl   = mix(vec3(0.11, 0.28, 0.48), vec3(0.38, 0.56, 0.72), smoothstep(0.0, 0.58, R.y));
-        vec3 goldenRefl = vec3(0.95, 0.74, 0.44);
-        vec3 reflCol   = mix(skyRefl, goldenRefl, clamp(sunRefl * 0.58, 0.0, 0.68));
-        vec3 color     = mix(baseWater, reflCol, clamp(fresnel * 0.76 + 0.06 * fresnelMask, 0.0, 0.84));
+        float sunRefl = pow(max(dot(R, L), 0.0), 12.0);
+        float sunSideRefl = max(dot(normalize(vec3(R.x, 0.0, R.z) + vec3(0.0001)), normalize(vec3(L.x, 0.0, L.z))), 0.0);
+        vec3 skyRefl   = mix(vec3(0.10, 0.26, 0.46), vec3(0.44, 0.60, 0.76), smoothstep(0.0, 0.55, max(R.y, 0.0)));
+        vec3 goldenRefl = vec3(1.0, 0.76, 0.46);
+        vec3 reflCol   = mix(skyRefl, goldenRefl, clamp(sunRefl * 0.64 + sunSideRefl * 0.14, 0.0, 0.76));
+        vec3 color     = mix(baseWater, reflCol, reflWeight);
 
-        // Crisp sun specular sparkle on ocean swells
+        // Smooth silky golden-hour sun sparkles & shimmer path across ocean ripples
         vec3 H = normalize(L + V);
         float ndh = max(dot(N, H), 0.0);
-        float specPin   = pow(ndh, 140.0) * 1.25 * macroFade * fresnelMask;
-        float specGlint = pow(ndh, 36.0) * 0.24 * (0.45 + 0.55 * macroFade) * fresnelMask;
-        color += vec3(1.0, 0.86, 0.58) * (specPin + specGlint);
+        float specPin   = pow(ndh, 110.0) * 1.15 * macroFade;
+        float specGlint = pow(ndh, 32.0) * 0.24 * (0.40 + 0.60 * macroFade);
+        color += vec3(1.0, 0.88, 0.62) * (specPin + specGlint);
 
-        // Animated coastal beach surf foam & open-ocean whitecap flecks
-        float shoreWave = 0.5 + 0.5 * sin(vWaterDepth * 4.5 - time * 2.4 + w2 * 3.0);
-        float shallowFoam = (1.0 - smoothstep(0.08, 1.35, vWaterDepth)) * smoothstep(0.36, 0.82, shoreWave * (0.65 + w2 * 0.45)) * 0.46;
-        float whitecap = smoothstep(0.74, 0.92, swellBand * (0.72 + w2 * 0.55)) * smoothstep(4.0, 11.0, vWaterDepth) * 0.16 * macroFade;
-        color = mix(color, vec3(0.78, 0.84, 0.86), clamp(shallowFoam + whitecap, 0.0, 0.52));
+        // Domain-warped lacy breaking shoreline surf foam + subtle deep-water crest whitecaps
+        float surfPhase = sin(vWaterDepth * 5.2 - time * 2.3 + r1.a * 4.2);
+        float surfLace = smoothstep(0.32, 0.78, (0.5 + 0.5 * surfPhase) * (0.58 + foamNoise * 0.72));
+        float shallowFoam = (1.0 - smoothstep(0.05, 1.45, vWaterDepth)) * surfLace * 0.58;
+        float kissFoam = (1.0 - smoothstep(0.04, 0.28, vWaterDepth)) * (0.45 + 0.55 * foamNoise) * 0.48;
+        float whitecap = smoothstep(0.68, 0.92, vSwellCrest * (0.65 + foamNoise * 0.65)) * smoothstep(3.5, 11.0, vWaterDepth) * 0.18 * macroFade;
+        float totalFoam = clamp(shallowFoam + kissFoam + whitecap, 0.0, 0.70);
+        color = mix(color, vec3(0.86, 0.90, 0.92), totalFoam);
+        edgeAlpha = clamp(edgeAlpha + totalFoam * 0.45, 0.0, 1.0);
 
         // Match live scene exponential aerial perspective fog cleanly from sea level up to 1040m stratosphere!
         float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 1.0);
@@ -1268,24 +1486,22 @@ export class TerrainSystem {
         const b = a + 1;
         const c = a + (N + 1);
         const d = c + 1;
-        // Skip interior dry-island quads (all 4 corners dry) for extra GPU fill-rate savings!
         if (uvs[a * 2] <= 0 && uvs[b * 2] <= 0 && uvs[c * 2] <= 0 && uvs[d * 2] <= 0) continue;
         indices.push(a, b, c);
         indices.push(b, d, c);
       }
     }
 
-    // Seamless outer open-ocean border strips extending from ±innerHalf to ±outerHalf (4 big quads = 8 tris!)
     const addOceanQuad = (x0: number, z0: number, x1: number, z1: number) => {
       const base = positions.length / 3;
       positions.push(x0, waterY, z0, x1, waterY, z0, x0, waterY, z1, x1, waterY, z1);
       uvs.push(21.5, 0, 21.5, 1, 21.5, 0, 21.5, 1);
       indices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
     };
-    addOceanQuad(-outerHalf, -outerHalf, outerHalf, -innerHalf); // South ocean
-    addOceanQuad(-outerHalf, innerHalf, outerHalf, outerHalf);   // North ocean
-    addOceanQuad(-outerHalf, -innerHalf, -innerHalf, innerHalf); // West ocean
-    addOceanQuad(innerHalf, -innerHalf, outerHalf, innerHalf);   // East ocean
+    addOceanQuad(-outerHalf, -outerHalf, outerHalf, -innerHalf);
+    addOceanQuad(-outerHalf, innerHalf, outerHalf, outerHalf);
+    addOceanQuad(-outerHalf, -innerHalf, -innerHalf, innerHalf);
+    addOceanQuad(innerHalf, -innerHalf, outerHalf, innerHalf);
 
     const normals = new Float32Array(positions.length);
     for (let i = 0; i < normals.length; i += 3) {
@@ -1310,13 +1526,15 @@ export class TerrainSystem {
       {
         attributes: ['position', 'uv'],
         uniforms: ['worldViewProjection', 'world', 'cameraPos', 'sunDir', 'time', 'uThermal', 'uFogDensity'],
+        samplers: ['uRippleTex'],
         needAlphaBlending: true,
       }
     );
+    wMat.setTexture('uRippleTex', rippleNorTex);
     wMat.setVector3('sunDir', this.sunDirection);
     wMat.setFloat('time', 0);
     wMat.setFloat('uThermal', 0);
-    wMat.setFloat('uFogDensity', 0.00105);
+    wMat.setFloat('uFogDensity', 0.00078);
     wMat.backFaceCulling = false;
     water.material = wMat;
     water.isPickable = false;
@@ -1340,7 +1558,8 @@ export class TerrainSystem {
     this.splatPlugin.resetCraters();
   }
 
-  public update(elapsedSec: number, cameraPos: Vector3, fogDensity = 0.00105): void {
+  public update(elapsedSec: number, cameraPos: Vector3, fogDensity = 0.00078): void {
+    this.splatPlugin.timeSec = elapsedSec;
     this.skyMat.setFloat('time', elapsedSec);
     this.skyMat.setFloat('uUnderwater', cameraPos.y < this.waterLevel - 0.08 ? 1.0 : 0.0);
     this.waterMat.setFloat('time', elapsedSec);

@@ -1624,6 +1624,14 @@ export class VehicleSystem {
     const periscopeNode = built.periscopeNode;
     const wakeMesh = built.wakeMesh;
 
+    // Register primary naval hull, superstructure, deck & turret meshes as shadow casters for crisp self-shadowing!
+    for (let mi = 0; mi < allVehMeshes.length; mi++) {
+      const m = allVehMeshes[mi];
+      if (m !== wakeMesh && m instanceof Mesh && !m.name.includes('_nav_') && !m.name.includes('_pennant')) {
+        this.shadowCasters.push(m);
+      }
+    }
+
     root.position.set(clearSpot.x, clearSpot.y, clearSpot.z);
     root.rotation.y = yaw;
     this.assets.forceUpdateHierarchy(root);

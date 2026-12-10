@@ -1141,25 +1141,113 @@ export class WorldBuilder {
     const runway = MeshBuilder.CreateGround('airfield_runway', { width: 20, height: 112 }, this.scene);
     runway.position.set(obj.x + 12, baseY + 0.08, obj.z - 4);
     runway.rotation.y = 0.28;
-    const rwTex = new DynamicTexture('runway_tex', { width: 256, height: 512 }, this.scene, false);
-    const ctx = rwTex.getContext();
-    ctx.fillStyle = '#2a2f36';
-    ctx.fillRect(0, 0, 256, 512);
-    ctx.fillStyle = '#c8cdd4';
-    ctx.fillRect(16, 0, 6, 512);
-    ctx.fillRect(234, 0, 6, 512);
-    for (let y = 30; y < 480; y += 52) ctx.fillRect(123, y, 10, 28);
-    for (let x = 36; x <= 204; x += 24) {
-      ctx.fillRect(x, 12, 12, 34);
-      ctx.fillRect(x, 466, 12, 34);
+    const rwTex = new DynamicTexture('runway_tex', { width: 512, height: 1024 }, this.scene, true);
+    const ctx = rwTex.getContext() as unknown as CanvasRenderingContext2D;
+    // Weathered sun-faded charcoal-grey military asphalt base (kills MS-Paint navy rectangle!)
+    ctx.fillStyle = '#3c4044';
+    ctx.fillRect(0, 0, 512, 1024);
+
+    let rSeed = 77311;
+    const rRnd = () => {
+      rSeed = (rSeed * 1664525 + 1013904223) >>> 0;
+      return rSeed / 4294967296;
+    };
+    // Subtle dusty gravel apron border feathering along runway edges
+    const edgeL = ctx.createLinearGradient(0, 0, 28, 0);
+    edgeL.addColorStop(0, 'rgba(94, 88, 76, 0.72)');
+    edgeL.addColorStop(1, 'rgba(94, 88, 76, 0)');
+    ctx.fillStyle = edgeL;
+    ctx.fillRect(0, 0, 28, 1024);
+    const edgeR = ctx.createLinearGradient(512, 0, 484, 0);
+    edgeR.addColorStop(0, 'rgba(94, 88, 76, 0.72)');
+    edgeR.addColorStop(1, 'rgba(94, 88, 76, 0)');
+    ctx.fillStyle = edgeR;
+    ctx.fillRect(484, 0, 28, 1024);
+
+    // Asphalt aggregate grit & tonal concrete paving slab joints
+    for (let i = 0; i < 4200; i++) {
+      const v = 44 + Math.floor(rRnd() * 34);
+      ctx.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
+      ctx.fillRect(rRnd() * 512, rRnd() * 1024, 2 + rRnd() * 5, 2 + rRnd() * 6);
     }
+    ctx.strokeStyle = 'rgba(22, 24, 26, 0.42)';
+    ctx.lineWidth = 2;
+    for (let y = 64; y < 1024; y += 64) {
+      ctx.beginPath(); ctx.moveTo(14, y); ctx.lineTo(498, y); ctx.stroke();
+    }
+    for (let x = 128; x < 512; x += 128) {
+      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 1024); ctx.stroke();
+    }
+    // Weathered tar-sealed surface cracks
+    ctx.strokeStyle = 'rgba(16, 18, 20, 0.55)';
+    ctx.lineWidth = 1.6;
+    for (let c = 0; c < 28; c++) {
+      let cx = 40 + rRnd() * 432;
+      let cy = 30 + rRnd() * 960;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      for (let s = 0; s < 5; s++) {
+        cx += (rRnd() - 0.5) * 34;
+        cy += (rRnd() - 0.5) * 42;
+        ctx.lineTo(cx, cy);
+      }
+      ctx.stroke();
+    }
+
+    // Faded chipped NATO runway markings: edge stripes, centerline dashes, piano-key thresholds, aiming blocks & 09/27 stencils
+    ctx.fillStyle = 'rgba(208, 206, 198, 0.82)';
+    ctx.fillRect(32, 0, 10, 1024);
+    ctx.fillRect(470, 0, 10, 1024);
+    for (let y = 138; y < 884; y += 84) ctx.fillRect(249, y, 14, 46);
+    for (let x = 68; x <= 418; x += 42) {
+      if (Math.abs(x - 243) < 28) continue;
+      ctx.fillRect(x, 22, 22, 68);
+      ctx.fillRect(x, 934, 22, 68);
+    }
+    // Aiming-point touchdown blocks
+    ctx.fillRect(128, 210, 44, 72);
+    ctx.fillRect(340, 210, 44, 72);
+    ctx.fillRect(128, 742, 44, 72);
+    ctx.fillRect(340, 742, 44, 72);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '900 54px "Arial Narrow", sans-serif';
+    ctx.fillText('09', 256, 134);
+    ctx.save();
+    ctx.translate(256, 890);
+    ctx.rotate(Math.PI);
+    ctx.fillText('27', 0, 0);
+    ctx.restore();
+
+    // Heavy dark rubber touchdown tire skid marks in BOTH landing zones (instant photorealism!)
+    for (const tzY of [235, 765]) {
+      for (let k = 0; k < 55; k++) {
+        const sx = 256 + (rRnd() - 0.5) * 165;
+        const sy = tzY + (rRnd() - 0.5) * 135;
+        const sh = 50 + rRnd() * 110;
+        const g = ctx.createLinearGradient(sx, sy - sh * 0.5, sx, sy + sh * 0.5);
+        g.addColorStop(0, 'rgba(18, 19, 21, 0)');
+        g.addColorStop(0.5, `rgba(18, 19, 21, ${(0.12 + rRnd() * 0.22).toFixed(2)})`);
+        g.addColorStop(1, 'rgba(18, 19, 21, 0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(sx, sy - sh * 0.5, 4 + rRnd() * 10, sh);
+      }
+    }
+    // Fine wear speckles breaking up fresh paint lines
+    for (let i = 0; i < 650; i++) {
+      ctx.fillStyle = 'rgba(60, 64, 68, 0.45)';
+      ctx.fillRect(rRnd() * 512, rRnd() * 1024, 3 + rRnd() * 6, 3 + rRnd() * 5);
+    }
+
     rwTex.update();
     const rwMat = new PBRMaterial('runway_mat', this.scene);
     rwMat.albedoTexture = rwTex;
     rwMat.bumpTexture = this.assets.textures.asphaltNor;
-    rwMat.bumpTexture.level = 0.4;
-    rwMat.metallic = 0.05;
-    rwMat.roughness = 0.84;
+    rwMat.bumpTexture.level = 0.62;
+    rwMat.metallic = 0.04;
+    rwMat.roughness = 0.88;
+    rwMat.specularIntensity = 0.16;
     this.runwayMat = rwMat;
     runway.material = rwMat;
     runway.receiveShadows = true;
@@ -1669,19 +1757,29 @@ export class WorldBuilder {
     const mat = new Matrix();
     const tmpSc = new Vector3();
     const tmpQ = new Quaternion();
+    const pineChunks: [string, typeof transforms, Mesh, Mesh][] = [];
     let firstPine = true;
-    let gPineIdx = 0;
     for (const [gid, list] of pineByIsl) {
-      const tMesh = firstPine ? trunk : trunk.clone(`caspian_pine_trunk_${gid}`, null, true)!;
-      const cMesh = firstPine ? canopy : canopy.clone(`caspian_pine_canopy_${gid}`, null, true)!;
-      if (!firstPine) {
-        tMesh.material = trunk.material;
-        cMesh.material = canopy.material;
-      } else {
+      let tMesh: Mesh;
+      let cMesh: Mesh;
+      if (firstPine) {
+        tMesh = trunk;
+        cMesh = canopy;
         tMesh.name = `caspian_pine_trunk_${gid}`;
         cMesh.name = `caspian_pine_canopy_${gid}`;
+      } else {
+        tMesh = trunk.clone(`caspian_pine_trunk_${gid}`, null, true)!;
+        tMesh.makeGeometryUnique();
+        tMesh.material = trunk.material;
+        cMesh = canopy.clone(`caspian_pine_canopy_${gid}`, null, true)!;
+        cMesh.makeGeometryUnique();
+        cMesh.material = canopy.material;
       }
       firstPine = false;
+      pineChunks.push([gid, list, tMesh, cMesh]);
+    }
+    let gPineIdx = 0;
+    for (const [, list, tMesh, cMesh] of pineChunks) {
 
       const buf = new Float32Array(list.length * 16);
       const colBuf = new Float32Array(list.length * 4);
@@ -1993,19 +2091,29 @@ export class WorldBuilder {
     const mat = new Matrix();
     const tmpSc = new Vector3();
     const tmpQ = new Quaternion();
+    const birchChunks: [string, typeof transforms, Mesh, Mesh][] = [];
     let firstBirch = true;
-    let gBirchIdx = 0;
     for (const [gid, list] of birchByIsl) {
-      const tMesh = firstBirch ? birchTrunk : birchTrunk.clone(`caspian_birch_trunk_${gid}`, null, true)!;
-      const cMesh = firstBirch ? birchCanopy : birchCanopy.clone(`caspian_birch_canopy_${gid}`, null, true)!;
-      if (!firstBirch) {
-        tMesh.material = birchBarkMat;
-        cMesh.material = leafMat;
-      } else {
+      let tMesh: Mesh;
+      let cMesh: Mesh;
+      if (firstBirch) {
+        tMesh = birchTrunk;
+        cMesh = birchCanopy;
         tMesh.name = `caspian_birch_trunk_${gid}`;
         cMesh.name = `caspian_birch_canopy_${gid}`;
+      } else {
+        tMesh = birchTrunk.clone(`caspian_birch_trunk_${gid}`, null, true)!;
+        tMesh.makeGeometryUnique();
+        tMesh.material = birchBarkMat;
+        cMesh = birchCanopy.clone(`caspian_birch_canopy_${gid}`, null, true)!;
+        cMesh.makeGeometryUnique();
+        cMesh.material = leafMat;
       }
       firstBirch = false;
+      birchChunks.push([gid, list, tMesh, cMesh]);
+    }
+    let gBirchIdx = 0;
+    for (const [, list, tMesh, cMesh] of birchChunks) {
 
       const buf = new Float32Array(list.length * 16);
       const colBuf = new Float32Array(list.length * 4);
@@ -2157,13 +2265,23 @@ export class WorldBuilder {
     const mat = new Matrix();
     const tmpSc = new Vector3();
     const tmpQ = new Quaternion();
+    const grassChunks: [string, typeof transforms, Mesh][] = [];
     let firstGrass = true;
-    let gi = 0;
     for (const [gid, list] of grassByIsl) {
-      const chunkMesh = firstGrass ? tuft : tuft.clone(`caspian_wild_grass_${gid}`, null, true)!;
-      if (!firstGrass) chunkMesh.material = grassMat;
-      else chunkMesh.name = `caspian_wild_grass_${gid}`;
+      let chunkMesh: Mesh;
+      if (firstGrass) {
+        chunkMesh = tuft;
+        chunkMesh.name = `caspian_wild_grass_${gid}`;
+      } else {
+        chunkMesh = tuft.clone(`caspian_wild_grass_${gid}`, null, true)!;
+        chunkMesh.makeGeometryUnique();
+        chunkMesh.material = grassMat;
+      }
       firstGrass = false;
+      grassChunks.push([gid, list, chunkMesh]);
+    }
+    let gi = 0;
+    for (const [, list, chunkMesh] of grassChunks) {
 
       const buf = new Float32Array(list.length * 16);
       const colBuf = new Float32Array(list.length * 4);
@@ -2324,12 +2442,22 @@ export class WorldBuilder {
     const mat = new Matrix();
     const tmpSc = new Vector3();
     const tmpQ = new Quaternion();
+    const shrubChunks: [string, typeof transforms, Mesh][] = [];
     let first = true;
     for (const [gid, list] of byIsl) {
-      const m = first ? bush : bush.clone(`caspian_woodland_shrub_${gid}`, null, true)!;
-      if (!first) m.material = shrubMat;
-      else m.name = `caspian_woodland_shrub_${gid}`;
+      let m: Mesh;
+      if (first) {
+        m = bush;
+        m.name = `caspian_woodland_shrub_${gid}`;
+      } else {
+        m = bush.clone(`caspian_woodland_shrub_${gid}`, null, true)!;
+        m.makeGeometryUnique();
+        m.material = shrubMat;
+      }
       first = false;
+      shrubChunks.push([gid, list, m]);
+    }
+    for (const [, list, m] of shrubChunks) {
 
       const buf = new Float32Array(list.length * 16);
       let sumX = 0;
@@ -2787,7 +2915,7 @@ export class WorldBuilder {
 
   /** Periodic F-16D/F-15E supersonic air-superiority flybys sweeping across the 880m Iron Archipelago! */
   private setupAmbientF15(): void {
-    const inst = this.assets.instantiate('jet_f15', 'flyby_f15', false);
+    const inst = this.assets.instantiate('jet_f15', 'flyby_f15', true);
     if (!inst) return;
     const kept: Mesh[] = [];
     const oldMats = new Set<any>();
@@ -2825,6 +2953,9 @@ export class WorldBuilder {
         km.material = flyMat;
         km.isPickable = false;
       }
+      inst.root.scaling.set(1, 1, 1);
+      inst.root.position.set(0, 0, 0);
+      inst.root.rotation.set(0, 0, 0);
       const mergedJet = kept.length === 1 ? kept[0] : Mesh.MergeMeshes(kept, true, true, undefined, false, false);
       if (mergedJet) {
         mergedJet.name = 'flyby_f15_merged';

@@ -119,7 +119,7 @@ export class BattlefieldGame {
     this.scene.collisionsEnabled = false;
     this.scene.fogMode = Scene.FOGMODE_EXP2;
     this.scene.fogColor = new Color3(0.68, 0.74, 0.79);
-    this.scene.fogDensity = 0.00105;
+    this.scene.fogDensity = 0.00078;
 
     this.camera = new FreeCamera('main_cam', new Vector3(-160, 78, -200), this.scene);
     this.camera.minZ = 0.08;
@@ -620,7 +620,7 @@ export class BattlefieldGame {
     this.scene.environmentIntensity = 0.82;
     this.scene.clearColor.set(0.68, 0.74, 0.79, 1);
     this.scene.fogColor.set(0.68, 0.74, 0.79);
-    this.scene.fogDensity = 0.00105;
+    this.scene.fogDensity = 0.00078;
     this.updatePostProcessIP((ip) => {
       ip.exposure = 1.08;
       ip.contrast = 1.18;
@@ -978,10 +978,10 @@ export class BattlefieldGame {
 
   private stepSimulation(dt: number): void {
     this.elapsedSec += dt;
-    let liveFogDensity = 0.00105;
+    let liveFogDensity = 0.00078;
     if (!this.lastThermalState && !this.lastUnderwaterState) {
       const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 880));
-      liveFogDensity = 0.00105 * (1 - altT * 0.48);
+      liveFogDensity = 0.00078 * (1 - altT * 0.48);
       if (Math.abs(this.scene.fogDensity - liveFogDensity) > 1e-6) {
         this.scene.fogDensity = liveFogDensity;
       }
