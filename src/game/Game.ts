@@ -461,6 +461,9 @@ export class BattlefieldGame {
       n.startsWith('hangar_') ||
       n.startsWith('thin_dest_') ||
       n.startsWith('flagpole_') ||
+      n.startsWith('radar_dish_') ||
+      n.startsWith('ord_') ||
+      n === 'veh_wreck_char_pbr' ||
       n.startsWith('ph_') ||
       n.includes('boulder') ||
       n.includes('rock') ||

@@ -1622,10 +1622,28 @@ export class VehicleSystem {
     const periscopeNode = built.periscopeNode;
     const wakeMesh = built.wakeMesh;
 
-    // Register primary naval hull, superstructure, deck & turret meshes as shadow casters for crisp self-shadowing!
+    // Register primary naval hull/turret silhouettes as shadow casters & classify close-range micro-details for distant LOD culling!
     for (let mi = 0; mi < allVehMeshes.length; mi++) {
       const m = allVehMeshes[mi];
-      if (m !== wakeMesh && m instanceof Mesh && !m.name.includes('_nav_') && !m.name.includes('_pennant')) {
+      if (m === wakeMesh) continue;
+      const mn = m.name;
+      if (
+        mn.includes('_nav_') ||
+        mn.includes('_pennant') ||
+        mn.includes('_hpad_deck') ||
+        mn.includes('_vls_top') ||
+        mn.includes('_spy_merged') ||
+        mn.includes('_glass_merged')
+      ) {
+        detailMeshes.push(m);
+      }
+      if (
+        m instanceof Mesh &&
+        (mn.includes('_hull_merged') ||
+          mn.includes('_gun_merged') ||
+          mn.includes('_turret_merged') ||
+          mn.includes('_periscope_merged'))
+      ) {
         this.shadowCasters.push(m);
       }
     }
@@ -4249,10 +4267,16 @@ export class VehicleSystem {
     // Whenever any base pad is vacated for 5.0s, spawn a fresh replacement on that pad WITHOUT deleting or
     // teleporting the old vehicle — even if nobody is inside it!
     let totalAliveCount = 0;
+    let extraCloneAliveCount = 0;
     for (let i = 0; i < this.vehicles.length; i++) {
-      if (this.vehicles[i].alive) totalAliveCount++;
+      if (this.vehicles[i].alive) {
+        totalAliveCount++;
+        if (this.vehicles[i].isExtraClone) extraCloneAliveCount++;
+      }
     }
-    const MAX_TOTAL_LIVE_VEHICLES = 24;
+    const MAX_TOTAL_LIVE_VEHICLES = 21;
+    const MAX_EXTRA_CLONES = 5;
+    let spawnedCloneThisTick = false;
 
     for (let pi = 0; pi < this.spawnPads.length; pi++) {
       const pad = this.spawnPads[pi];
@@ -4286,12 +4310,20 @@ export class VehicleSystem {
         if (deadPoolVeh) {
           this.respawnVehicleNow(deadPoolVeh);
           totalAliveCount++;
+          if (deadPoolVeh.isExtraClone) extraCloneAliveCount++;
           pad.respawnTimer = 0;
         } else {
           const maxForPad = pad.template.type === 'jet' ? 3 : 2;
-          if (liveForPad < maxForPad && totalAliveCount < MAX_TOTAL_LIVE_VEHICLES) {
+          if (
+            !spawnedCloneThisTick &&
+            liveForPad < maxForPad &&
+            totalAliveCount < MAX_TOTAL_LIVE_VEHICLES &&
+            extraCloneAliveCount < MAX_EXTRA_CLONES
+          ) {
             this.cloneVehicleFromTemplate(pad);
             totalAliveCount++;
+            extraCloneAliveCount++;
+            spawnedCloneThisTick = true;
             pad.respawnTimer = 0;
           } else {
             pad.respawnTimer = 5.0;
@@ -4665,9 +4697,9 @@ export class VehicleSystem {
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
       const submergedCam = Boolean(camPos && camPos.y < -3.5);
       const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
-      const airCull = submergedCam ? 42 : v.hasLiftedOff ? 1350 : isZoomed ? 460 : isUnmannedClone ? 220 : 380;
-      const navalCull = submergedCam ? 165 : isUnmannedClone ? (isZoomed ? 290 : 210) : isZoomed ? 540 : 480;
-      const groundCull = submergedCam ? 42 : isUnmannedClone ? (isZoomed ? 240 : 180) : isZoomed ? 390 : 320;
+      const airCull = submergedCam ? 42 : v.hasLiftedOff ? 1350 : isZoomed ? 460 : isUnmannedClone ? 165 : 380;
+      const navalCull = submergedCam ? 165 : isUnmannedClone ? (isZoomed ? 220 : 145) : isZoomed ? 540 : 480;
+      const groundCull = submergedCam ? 42 : isUnmannedClone ? (isZoomed ? 190 : 135) : isZoomed ? 390 : 320;
       const showRoot =
         !hideFor1P &&
         (v.driverId === 'player' ||
@@ -4677,7 +4709,8 @@ export class VehicleSystem {
       if (v.root.isEnabled() !== showRoot) {
         v.root.setEnabled(showRoot);
       }
-      const showDetails = showRoot && (isPlayer3P || distSq < 14 * 14);
+      const detailDist = v.type === 'warship' ? 165 : isNavalVehicle(v.type) ? 130 : 14;
+      const showDetails = showRoot && (isPlayer3P || distSq < detailDist * detailDist);
       for (const dm of v.detailMeshes) {
         if (dm.isEnabled() !== showDetails) dm.setEnabled(showDetails);
       }

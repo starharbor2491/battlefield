@@ -151,7 +151,8 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           uniform sampler2D bfCausticsSampler;
 
           vec3 bfToLinear(vec3 srgb) {
-            return pow(max(srgb, vec3(0.0001)), vec3(2.2));
+            vec3 c = max(srgb, vec3(0.0));
+            return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
           }
         `,
         CUSTOM_FRAGMENT_UPDATE_ALBEDO: `
@@ -167,64 +168,92 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           // Crisp near-field micro-detail grain for ground-level infantry sharpness
           float microGrain = 0.94 + 0.12 * sin(vBfWorldPos.x * 3.7 + vBfWorldPos.z * 2.9) * cos(vBfWorldPos.x * 2.3 - vBfWorldPos.z * 4.1);
 
-          // Rich sunlit Caspian Valley meadow grass + dry golden highland + deep olive forest floor
-          float dryHill = smoothstep(7.5, 16.5, vBfWorldPos.y);
-          vec3 grassCol = surfaceAlbedo.rgb * mix(vec3(0.84, 0.94, 0.72), vec3(1.02, 0.88, 0.62), dryHill) * macroVar;
-
-          vec3 mudNear = bfToLinear(texture2D(bfMudSampler, uvNear * 1.15).rgb);
-          vec3 mudFar  = bfToLinear(texture2D(bfMudSampler, uvFar).rgb);
-          vec3 mudCol  = mix(mudNear, mudFar, 0.36) * vec3(0.70, 0.62, 0.52);
-
-          vec3 roadNear = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.16).rgb);
-          vec3 roadFar  = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.045 + vec2(0.19, 0.43)).rgb);
-          vec3 roadCol  = mix(roadNear, roadFar, 0.35) * vec3(0.68, 0.69, 0.71) * (0.93 + 0.14 * sin(vBfWorldPos.x * 0.38 + vBfWorldPos.z * 0.31)) * microGrain;
-
-          // True Triplanar Poly Haven volcanic basalt-granite cliff strata on steep bluffs & Tower Ridge E (ZERO vertical texture stretching!)
+          // Compute all splat weights FIRST so flat meadow/water fragments branch-skip unused mud/asphalt/rock texture fetches!
           float slopeFactor = 1.0 - smoothstep(0.72, 0.95, clamp(vBfWorldNorm.y, 0.0, 1.0));
-          vec3 rockTop = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.055).rgb);
-          vec3 rockNear = rockTop;
-          if (slopeFactor > 0.08) {
-            vec3 triW = abs(vBfWorldNorm);
-            triW = triW * triW;
-            triW = triW * triW;
-            triW /= max(triW.x + triW.y + triW.z, 0.0001);
-            vec3 rockXY = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xy * vec2(0.055, 0.072)).rgb);
-            vec3 rockZY = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.zy * vec2(0.055, 0.072)).rgb);
-            rockNear = rockXY * triW.z + rockZY * triW.x + rockTop * triW.y;
-          }
-          vec3 rockFar = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.016 + vec2(0.21, vBfWorldPos.y * 0.015)).rgb);
-          float strataBand = 0.80 + 0.24 * sin(vBfWorldPos.y * 1.65 + macroWave * 2.2);
-          vec3 rockBase = mix(rockNear, rockFar, 0.34);
-          float rockLum = dot(rockBase, vec3(0.299, 0.587, 0.114));
-          vec3 slateRock = mix(rockBase * vec3(0.58, 0.60, 0.64), vec3(rockLum) * vec3(0.54, 0.58, 0.63), 0.55);
-          vec3 rockCol = slateRock * strataBand * microGrain;
-          float highScree = smoothstep(28.0, 44.0, vBfWorldPos.y) * smoothstep(0.62, 0.90, clamp(vBfWorldNorm.y, 0.0, 1.0));
-          rockCol = mix(rockCol, vec3(0.46, 0.49, 0.52), highScree * 0.35);
-
           float highPeakRock = smoothstep(16.0, 26.0, vBfWorldPos.y) * (0.62 + 0.38 * clamp(macroWave, 0.0, 1.0));
           float rockWeight = clamp(slopeFactor * 1.52 + highPeakRock * 0.72, 0.0, 0.96);
           float beachBand = (1.0 - smoothstep(0.6, 3.1, vBfWorldPos.y)) * smoothstep(-3.2, -0.1, vBfWorldPos.y);
           float seabedMask = 1.0 - smoothstep(-6.5, -0.8, vBfWorldPos.y);
-          vec3 beachSandCol = mix(mudCol, vec3(0.56, 0.49, 0.37), 0.64) * (0.92 + 0.14 * macroWave) * microGrain;
-          vec3 seabedCol = mix(rockCol, vec3(0.055, 0.145, 0.185), 0.56);
           float mudWeight = clamp(bfMask.g * 0.72, 0.0, 1.0);
           float roadWeight = smoothstep(0.28, 0.82, bfMask.r) * smoothstep(1.2, 2.6, vBfWorldPos.y);
           float shoulderWeight = smoothstep(0.04, 0.30, bfMask.r) * (1.0 - roadWeight) * smoothstep(1.0, 2.4, vBfWorldPos.y);
           float concreteWeight = bfMask.b * smoothstep(1.5, 3.0, vBfWorldPos.y);
 
-          // Weathered airfield/base tarmac concrete & dusty gravel road verges
-          vec3 tarmacCol = roadNear * vec3(0.66, 0.65, 0.62) * (0.85 + 0.25 * rockNear.r);
-          vec3 gravelCol = mix(mudCol, rockCol, 0.52) * vec3(0.96, 0.92, 0.84);
-          float roadWear = 0.86 + 0.24 * smoothstep(0.42, 0.92, bfMask.r);
-          vec3 weatheredRoad = mix(gravelCol, roadCol * roadWear, smoothstep(0.26, 0.66, bfMask.r));
+          // Rich sunlit Caspian Valley meadow grass + dry golden highland + deep olive forest floor
+          float dryHill = smoothstep(7.5, 16.5, vBfWorldPos.y);
+          vec3 grassCol = surfaceAlbedo.rgb * mix(vec3(0.84, 0.94, 0.72), vec3(1.02, 0.88, 0.62), dryHill) * macroVar;
+
+          vec3 mudCol = vec3(0.22, 0.19, 0.15);
+          if (mudWeight + beachBand + shoulderWeight + roadWeight > 0.005) {
+            vec3 mudNear = bfToLinear(texture2D(bfMudSampler, uvNear * 1.15).rgb);
+            vec3 mudFar  = bfToLinear(texture2D(bfMudSampler, uvFar).rgb);
+            mudCol = mix(mudNear, mudFar, 0.36) * vec3(0.70, 0.62, 0.52);
+          }
+
+          vec3 roadNear = vec3(0.22);
+          vec3 roadCol = vec3(0.15, 0.155, 0.16);
+          if (roadWeight + concreteWeight > 0.005) {
+            roadNear = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.16).rgb);
+            if (roadWeight > 0.005) {
+              vec3 roadFar = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.045 + vec2(0.19, 0.43)).rgb);
+              roadCol = mix(roadNear, roadFar, 0.35) * vec3(0.68, 0.69, 0.71) * (0.93 + 0.14 * sin(vBfWorldPos.x * 0.38 + vBfWorldPos.z * 0.31)) * microGrain;
+            }
+          }
+
+          // True Triplanar Poly Haven volcanic basalt-granite cliff strata on steep bluffs & Tower Ridge E (ZERO vertical texture stretching!)
+          vec3 rockNear = vec3(0.25);
+          vec3 rockCol = vec3(0.18, 0.19, 0.21);
+          if (rockWeight + seabedMask + shoulderWeight + roadWeight + concreteWeight > 0.005) {
+            vec3 rockTop = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.055).rgb);
+            rockNear = rockTop;
+            if (slopeFactor > 0.08) {
+              vec3 triW = abs(vBfWorldNorm);
+              triW = triW * triW;
+              triW = triW * triW;
+              triW /= max(triW.x + triW.y + triW.z, 0.0001);
+              vec3 rockXY = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xy * vec2(0.055, 0.072)).rgb);
+              vec3 rockZY = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.zy * vec2(0.055, 0.072)).rgb);
+              rockNear = rockXY * triW.z + rockZY * triW.x + rockTop * triW.y;
+            }
+            if (rockWeight + seabedMask + shoulderWeight + roadWeight > 0.005) {
+              vec3 rockFar = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.016 + vec2(0.21, vBfWorldPos.y * 0.015)).rgb);
+              float strataBand = 0.80 + 0.24 * sin(vBfWorldPos.y * 1.65 + macroWave * 2.2);
+              vec3 rockBase = mix(rockNear, rockFar, 0.34);
+              float rockLum = dot(rockBase, vec3(0.299, 0.587, 0.114));
+              vec3 slateRock = mix(rockBase * vec3(0.58, 0.60, 0.64), vec3(rockLum) * vec3(0.54, 0.58, 0.63), 0.55);
+              rockCol = slateRock * strataBand * microGrain;
+              float highScree = smoothstep(28.0, 44.0, vBfWorldPos.y) * smoothstep(0.62, 0.90, clamp(vBfWorldNorm.y, 0.0, 1.0));
+              rockCol = mix(rockCol, vec3(0.46, 0.49, 0.52), highScree * 0.35);
+            }
+          }
 
           vec3 col = mix(grassCol, mudCol, mudWeight);
-          col = mix(col, beachSandCol, beachBand * 0.92);
-          col = mix(col, rockCol, rockWeight);
-          col = mix(col, seabedCol, seabedMask * 0.88);
-          col = mix(col, gravelCol, shoulderWeight * 0.82);
-          col = mix(col, weatheredRoad, roadWeight);
-          col = mix(col, tarmacCol, concreteWeight * 0.86);
+          if (beachBand > 0.005) {
+            vec3 beachSandCol = mix(mudCol, vec3(0.56, 0.49, 0.37), 0.64) * (0.92 + 0.14 * macroWave) * microGrain;
+            col = mix(col, beachSandCol, beachBand * 0.92);
+          }
+          if (rockWeight > 0.005) {
+            col = mix(col, rockCol, rockWeight);
+          }
+          if (seabedMask > 0.005) {
+            vec3 seabedCol = mix(rockCol, vec3(0.055, 0.145, 0.185), 0.56);
+            col = mix(col, seabedCol, seabedMask * 0.88);
+          }
+          if (shoulderWeight + roadWeight > 0.005) {
+            vec3 gravelCol = mix(mudCol, rockCol, 0.52) * vec3(0.96, 0.92, 0.84);
+            if (shoulderWeight > 0.005) {
+              col = mix(col, gravelCol, shoulderWeight * 0.82);
+            }
+            if (roadWeight > 0.005) {
+              float roadWear = 0.86 + 0.24 * smoothstep(0.42, 0.92, bfMask.r);
+              vec3 weatheredRoad = mix(gravelCol, roadCol * roadWear, smoothstep(0.26, 0.66, bfMask.r));
+              col = mix(col, weatheredRoad, roadWeight);
+            }
+          }
+          if (concreteWeight > 0.005) {
+            vec3 tarmacCol = roadNear * vec3(0.66, 0.65, 0.62) * (0.85 + 0.25 * rockNear.r);
+            col = mix(col, tarmacCol, concreteWeight * 0.86);
+          }
 
           // Darken wet surf-washed shoreline sand right along the waterline
           float wetBand = (1.0 - smoothstep(-0.25, 0.85, vBfWorldPos.y)) * smoothstep(-4.0, -0.4, vBfWorldPos.y);

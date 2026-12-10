@@ -406,11 +406,18 @@ export class HUDController {
   private lastHeliCollB = '';
   private lastHeliCannonHeatW = '';
   private lastHeliRocketsCount = -1;
+  private lastLockDiamondTf = '';
+  private hitmarkerPopAlt = false;
+  private feedTimers = new Set<number>();
 
-  // Pooled 3D world marker elements for zero DOM thrashing
+  // Pooled 3D world marker elements for zero DOM thrashing (JS-cached CSSOM state avoids Chromium normalization mismatches!)
   private flagMarkers = new Map<string, HTMLDivElement>();
   private dynamicMarkers: HTMLDivElement[] = [];
   private markerPosCache = new WeakMap<HTMLElement, { x: number; y: number }>();
+  private markerStyleCache = new WeakMap<
+    HTMLElement,
+    { disp: string; op: string; z: string; tf: string; sk: string; vid: string; vdist: number }
+  >();
   private topoCanvas: HTMLCanvasElement | null = null;
   private rangefinderTimer = 0;
   private minimapTimer = 0;
@@ -1019,11 +1026,12 @@ export class HUDController {
   }
 
   public showHitmarker(headshot: boolean, kill: boolean): void {
-    this.hitmarkerEl.classList.remove('hidden', 'headshot', 'kill', 'pop');
+    this.hitmarkerPopAlt = !this.hitmarkerPopAlt;
+    const popCls = this.hitmarkerPopAlt ? 'pop-a' : 'pop-b';
+    this.hitmarkerEl.classList.remove('hidden', 'headshot', 'kill', 'pop', 'pop-a', 'pop-b');
     if (kill) this.hitmarkerEl.classList.add('kill');
     else if (headshot) this.hitmarkerEl.classList.add('headshot');
-    void this.hitmarkerEl.offsetWidth;
-    this.hitmarkerEl.classList.add('pop');
+    this.hitmarkerEl.classList.add(popCls);
     this.hitmarkerTimer = kill ? 0.28 : 0.16;
   }
 
@@ -1034,7 +1042,11 @@ export class HUDController {
     row.innerHTML = `<span>${label}</span><span class="sf-pts">+${points}</span>`;
     feed.appendChild(row);
     while (feed.children.length > 5) feed.removeChild(feed.firstChild!);
-    setTimeout(() => row.remove(), 3200);
+    const tid = window.setTimeout(() => {
+      this.feedTimers.delete(tid);
+      row.remove();
+    }, 3200);
+    this.feedTimers.add(tid);
   }
 
   public pushKillFeed(killer: string, killerTeam: Team, victim: string, victimTeam: Team, weapon: string, headshot: boolean): void {
@@ -1050,7 +1062,11 @@ export class HUDController {
     `;
     kf.prepend(row);
     while (kf.children.length > 5) kf.removeChild(kf.lastChild!);
-    setTimeout(() => row.remove(), 5500);
+    const tid = window.setTimeout(() => {
+      this.feedTimers.delete(tid);
+      row.remove();
+    }, 5500);
+    this.feedTimers.add(tid);
   }
 
   public showCenterBanner(kicker: string, title: string, alert = false, priority = false): void {
@@ -1066,6 +1082,10 @@ export class HUDController {
 
   /** Clears all live Match 1 HUD banners, kill feed, score rows, and resets default deploy spawn to US HQ! */
   public resetForNewMatch(): void {
+    for (const tid of this.feedTimers) {
+      window.clearTimeout(tid);
+    }
+    this.feedTimers.clear();
     this.selectedSpawnId = 'HQ_US';
     this.bannerTimer = 0;
     this.bannerPriorityActive = false;
@@ -1093,8 +1113,9 @@ export class HUDController {
     this.el.centerBanner.classList.remove('alert');
     this.el.killFeed.innerHTML = '';
     this.el.scoreFeed.innerHTML = '';
-    this.hitmarkerEl.classList.remove('show', 'kill', 'headshot', 'pop');
+    this.hitmarkerEl.classList.remove('show', 'kill', 'headshot', 'pop', 'pop-a', 'pop-b');
     this.hitmarkerEl.classList.add('hidden');
+    this.lastLockDiamondTf = '';
     this.el.lockDiamond.classList.add('hidden');
     this.el.missileLockHud.classList.add('hidden');
     this.el.capBanner.classList.add('hidden');
@@ -1349,12 +1370,21 @@ export class HUDController {
     options.forEach((opt, i) => {
       const btn = nodesEl.children[i] as HTMLButtonElement;
       const [px, py] = toPx(opt.x, opt.z);
-      btn.style.left = `${(px / W) * 100}%`;
-      btn.style.top = `${(py / H) * 100}%`;
+      const leftStr = `${((px / W) * 100).toFixed(2)}%`;
+      const topStr = `${((py / H) * 100).toFixed(2)}%`;
+      if (btn.dataset.left !== leftStr) {
+        btn.dataset.left = leftStr;
+        btn.style.left = leftStr;
+      }
+      if (btn.dataset.top !== topStr) {
+        btn.dataset.top = topStr;
+        btn.style.top = topStr;
+      }
       const labelTop = opt.id === 'OBJ_B' || opt.id === 'HQ_US' ? 'label-top' : '';
-      btn.className = `spawn-node ${labelTop} ${opt.owner === 'US' ? 'us' : opt.owner === 'RU' ? 'ru' : ''} ${
+      const cls = `spawn-node ${labelTop} ${opt.owner === 'US' ? 'us' : opt.owner === 'RU' ? 'ru' : ''} ${
         opt.id === this.selectedSpawnId ? 'selected' : ''
       } ${!opt.available ? 'disabled' : ''}`;
+      if (btn.className !== cls) btn.className = cls;
     });
   }
 
@@ -1491,11 +1521,54 @@ export class HUDController {
     const prev = this.markerPosCache.get(el);
     if (!prev) {
       this.markerPosCache.set(el, { x: rx, y: ry });
-      el.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -100%)`;
+      el.style.transform = `translate3d(${rx}px, ${ry}px, 0px) translate(-50%, -100%)`;
     } else if (prev.x !== rx || prev.y !== ry) {
       prev.x = rx;
       prev.y = ry;
-      el.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -100%)`;
+      el.style.transform = `translate3d(${rx}px, ${ry}px, 0px) translate(-50%, -100%)`;
+    }
+  }
+
+  private getMarkerStyle(
+    el: HTMLElement
+  ): { disp: string; op: string; z: string; tf: string; sk: string; vid: string; vdist: number } {
+    let s = this.markerStyleCache.get(el);
+    if (!s) {
+      s = { disp: '', op: '', z: '', tf: '', sk: '', vid: '', vdist: -1 };
+      this.markerStyleCache.set(el, s);
+    }
+    return s;
+  }
+
+  private setMarkerDisplay(el: HTMLElement, disp: string): void {
+    const s = this.getMarkerStyle(el);
+    if (s.disp !== disp) {
+      s.disp = disp;
+      el.style.display = disp;
+    }
+  }
+
+  private setMarkerOpacity(el: HTMLElement, op: string): void {
+    const s = this.getMarkerStyle(el);
+    if (s.op !== op) {
+      s.op = op;
+      el.style.opacity = op;
+    }
+  }
+
+  private setMarkerZ(el: HTMLElement, z: string): void {
+    const s = this.getMarkerStyle(el);
+    if (s.z !== z) {
+      s.z = z;
+      el.style.zIndex = z;
+    }
+  }
+
+  private setFlagTransform(el: HTMLElement, tf: string): void {
+    const s = this.getMarkerStyle(el);
+    if (s.tf !== tf) {
+      s.tf = tf;
+      el.style.transform = tf;
     }
   }
 
@@ -1942,7 +2015,11 @@ export class HUDController {
           const maxY = Math.round(this.viewportH * 0.5 + 160);
           ly = Math.max(minY, Math.min(maxY, ly));
         }
-        e.lockDiamond.style.transform = `translate3d(${lx}px, ${ly}px, 0) translate(-50%, -35%)`;
+        const ldTf = `translate3d(${lx}px, ${ly}px, 0px) translate(-50%, -35%)`;
+        if (this.lastLockDiamondTf !== ldTf) {
+          this.lastLockDiamondTf = ldTf;
+          e.lockDiamond.style.transform = ldTf;
+        }
         const isLocked = player.lockState === 'locked';
         this.setToggle(e.lockDiamond, 'locked', isLocked);
         this.setText(
@@ -3073,8 +3150,8 @@ export class HUDController {
         if (el.className !== cls) el.className = cls;
         this.setText(el.children[1] as HTMLElement, `${dist}m`);
         visibleFlags.push({ el, x: this.tmpWmProj.x, y: this.tmpWmProj.y, dist, baseOp, scale });
-      } else if (el.style.display !== 'none') {
-        el.style.display = 'none';
+      } else {
+        this.setMarkerDisplay(el, 'none');
       }
     }
 
@@ -3108,18 +3185,15 @@ export class HUDController {
 
       const el = f.el;
       if (!isInsideSafeViewport(f.x, fy, 34)) {
-        if (el.style.display !== 'none') el.style.display = 'none';
+        this.setMarkerDisplay(el, 'none');
         continue;
       }
       f.y = fy;
       placedBoxes.push({ cx: f.x, cy: fy, hw, hh });
-      if (el.style.display !== 'flex') el.style.display = 'flex';
-      const tf = `translate3d(${Math.round(f.x)}px, ${Math.round(fy)}px, 0) translate(-50%, -50%) scale(${f.scale})`;
-      if (el.style.transform !== tf) el.style.transform = tf;
-      const opStr = op.toFixed(2);
-      if (el.style.opacity !== opStr) el.style.opacity = opStr;
-      const zStr = String(10 - i);
-      if (el.style.zIndex !== zStr) el.style.zIndex = zStr;
+      this.setMarkerDisplay(el, 'flex');
+      this.setFlagTransform(el, `translate3d(${Math.round(f.x)}px, ${Math.round(fy)}px, 0px) translate(-50%, -50%) scale(${f.scale})`);
+      this.setMarkerOpacity(el, op.toFixed(2));
+      this.setMarkerZ(el, String(10 - i));
     }
 
     // 2. Dynamic markers (LOS-verified / Spotted RU Doritos + nearby US Friendlies + AABB-deconflicted Vehicle Tags!)
@@ -3127,13 +3201,13 @@ export class HUDController {
     const allocMarker = (): HTMLDivElement => {
       if (used < this.dynamicMarkers.length) {
         const m = this.dynamicMarkers[used++];
-        if (m.style.display !== 'flex') m.style.display = 'flex';
-        if (m.style.opacity !== '1') m.style.opacity = '1';
+        this.setMarkerDisplay(m, 'flex');
         return m;
       }
       const m = document.createElement('div');
       this.worldMarkersEl.appendChild(m);
       this.dynamicMarkers.push(m);
+      this.setMarkerDisplay(m, 'flex');
       used++;
       return m;
     };
@@ -3173,11 +3247,16 @@ export class HUDController {
         const cDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
         if (isNearbyUs) {
           const fOp = player.isAds && cDist < 120 ? '0.18' : cDist < 65 ? '0.35' : '0.92';
-          if (m.style.opacity !== fOp) m.style.opacity = fOp;
+          this.setMarkerOpacity(m, fOp);
+        } else {
+          this.setMarkerOpacity(m, '1');
         }
         const stateKey = isVisibleRu ? 'ru-spot' : 'us-fr';
-        if (m.dataset.stateKey !== stateKey) {
-          m.dataset.stateKey = stateKey;
+        const st = this.getMarkerStyle(m);
+        if (st.sk !== stateKey) {
+          st.sk = stateKey;
+          st.vid = '';
+          st.vdist = -1;
           if (isVisibleRu) {
             m.className = 'wm-spot';
             m.innerHTML = `<span class="wm-spot-dorito"></span>`;
@@ -3250,9 +3329,9 @@ export class HUDController {
           if (Math.abs(c.x - b.cx) < vhw + b.hw && Math.abs(vcy - b.cy) < vhh + b.hh) {
             const tryUp = b.cy - (vhh + b.hh) + 11;
             const tryDown = b.cy + (vhh + b.hh) + 11;
-            if (isInsideSafeViewport(c.x, tryUp, 68)) {
+            if (isInsideSafeViewport(c.x, tryUp, 96)) {
               vy = tryUp;
-            } else if (isInsideSafeViewport(c.x, tryDown, 68)) {
+            } else if (isInsideSafeViewport(c.x, tryDown, 96)) {
               vy = tryDown;
             } else {
               clear = false;
@@ -3264,7 +3343,7 @@ export class HUDController {
         if (!hitBox || !clear) break;
       }
 
-      if (!clear || !isInsideSafeViewport(c.x, vy, 68)) continue;
+      if (!clear || !isInsideSafeViewport(c.x, vy, 96)) continue;
       // Final verification that resolved position doesn't collide with any already-placed box
       let finalConflict = false;
       for (let j = 0; j < placedBoxes.length; j++) {
@@ -3290,25 +3369,24 @@ export class HUDController {
       } else if (c.centerDist < 105) {
         vOp = '0.18';
       }
-      if (m.style.opacity !== vOp) m.style.opacity = vOp;
+      this.setMarkerOpacity(m, vOp);
 
       const veh = c.veh;
       const cls = veh.team === 'US' ? 'wm-vehicle us' : veh.team === 'RU' ? 'wm-vehicle ru' : 'wm-vehicle';
       const distInt = Math.round(c.dist);
       this.setMarkerPos(m, c.x, vy);
       if (m.className !== cls) m.className = cls;
-      if (m.dataset.stateKey !== 'veh' || m.dataset.vehId !== veh.id || m.dataset.vehDist !== String(distInt)) {
-        m.dataset.vehId = veh.id;
-        m.dataset.vehDist = String(distInt);
-        m.dataset.stateKey = 'veh';
+      const st = this.getMarkerStyle(m);
+      if (st.sk !== 'veh' || st.vid !== veh.id || st.vdist !== distInt) {
+        st.sk = 'veh';
+        st.vid = veh.id;
+        st.vdist = distInt;
         m.textContent = `${veh.name} ${distInt}m`;
       }
     }
 
     for (let i = used; i < this.dynamicMarkers.length; i++) {
-      if (this.dynamicMarkers[i].style.display !== 'none') {
-        this.dynamicMarkers[i].style.display = 'none';
-      }
+      this.setMarkerDisplay(this.dynamicMarkers[i], 'none');
     }
   }
 }

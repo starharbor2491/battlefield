@@ -497,7 +497,7 @@ export class WeaponBallistics {
 
     if (kind === 'rocket') {
       // Sculpted realistic RPG-7 / Bazooka HEAT Rocket oriented strictly along +Z (warhead tip +Z, stabilizer fins & exhaust -Z!)
-      const rInst = this.assets.instantiate('weapon_rocket', `pool_rkt_${seq}`, true);
+      const rInst = this.assets.instantiate('weapon_rocket', `pool_rkt_${seq}`, false);
       if (rInst) {
         const rawNorm = this.assets.normalizeTransform(rInst.root, { targetHeight: 0.92, groundAtZero: false });
         if (rawNorm.size.y >= Math.max(rawNorm.size.x, rawNorm.size.z) * 1.15) {
@@ -745,7 +745,7 @@ export class WeaponBallistics {
     }
 
     // M67 Frag Grenade
-    const gInst = this.assets.instantiate('weapon_grenade', `pool_frag_${seq}`, true);
+    const gInst = this.assets.instantiate('weapon_grenade', `pool_frag_${seq}`, false);
     if (gInst) {
       this.assets.normalizeTransform(gInst.root, { targetHeight: 0.22, groundAtZero: false });
       gInst.root.parent = pivot;

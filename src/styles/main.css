@@ -2055,11 +2055,21 @@ html, body {
   top: 0;
 }
 
-#hitmarker.pop {
-  animation: hmPop 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+#hitmarker.pop,
+#hitmarker.pop-a {
+  animation: hmPopA 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
-@keyframes hmPop {
+#hitmarker.pop-b {
+  animation: hmPopB 0.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes hmPopA {
+  0% { transform: scale(1.42); opacity: 1; }
+  100% { transform: scale(1.0); opacity: 0.95; }
+}
+
+@keyframes hmPopB {
   0% { transform: scale(1.42); opacity: 1; }
   100% { transform: scale(1.0); opacity: 0.95; }
 }
