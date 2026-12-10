@@ -1,10 +1,12 @@
 import { Camera, Matrix, Ray, Scene, Vector3, Viewport } from './babylon';
 import { AISystem } from './AISystem';
+import { AudioManager } from './AudioManager';
 import {
   ARCHIPELAGO_BRIDGES,
   CLASSES,
   ClassId,
   CombatantStats,
+  DeathRecapInfo,
   GADGET_DEFS,
   GamePhase,
   GameSettings,
@@ -37,12 +39,23 @@ export interface SpawnPointOption {
   owner: Team | null;
 }
 
+const STANCE_SVG_PATHS: Record<'stand' | 'crouch' | 'swim' | 'chute', string> = {
+  stand:
+    '<circle cx="12" cy="4.2" r="2.2"/><path d="M9.5 8h5l1.2 6h-1.8l-.6-3.5-.3 9.5h-1.8l-.5-5.5-.5 5.5H8.4l-.3-9.5L7.5 14H5.7z"/>',
+  crouch:
+    '<circle cx="13" cy="7.2" r="2.1"/><path d="M9.5 10.6h5.5l1.5 3.4-1.7.9-1-2.2-2.2.8 3.2 2.8v3.7h-2v-2.7l-3.4-2.1-2.3 3.3-1.6-1.1 2.5-4.3z"/>',
+  swim:
+    '<circle cx="16.8" cy="8.2" r="2"/><path d="M6 12.2l5.6-2.4 3.4 2 2.8-1.1.8 1.6-4 1.8-2.8-1.4-4.8 1.5z"/><path d="M3 16.5q2.2-1.8 4.5 0t4.5 0 4.5 0 4.5 0" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>',
+  chute:
+    '<path d="M4 10a8 8 0 0 1 16 0H4z"/><path d="M6 10l6 6m6-6l-6 6m0-6v6" stroke="currentColor" stroke-width="1.3" fill="none"/><circle cx="12" cy="17.5" r="1.5"/><path d="M10.5 19.5h3l.6 2.5h-4.2z"/>',
+};
+
 /**
  * Complete Battlefield UI / Frontend UX Controller:
- * Drives Loading, Live Main Menu, Interactive Tactical Deploy Map & Loadout Customizer (Land, Air & Naval),
- * Combat HUD, Rotating Minimap, AABB-Deconflicted 3D World Markers,
+ * Drives Loading, Live Main Menu, 2-Column War-Room Tactical Deploy Map & Loadout Customizer (Land, Air & Naval),
+ * Combat HUD, Death Recap Killcam, Rotating Minimap, AABB-Deconflicted 3D World Markers,
  * Variable-Zoom Sniper, See-Through LMG & Javelin CLU Thermal Scopes, Stinger/Javelin Lock-On Brackets,
- * Optional Parachute/Freefall Telemetry, Tank Gunner Optic, Heli/Jet Avionics, Naval/Submarine Periscope HUD, Scoreboard, Pause & End-of-Round.
+ * Optional Parachute/Freefall Telemetry, Tank Gunner Optic, Heli/Jet Avionics, Naval/Submarine Periscope & Depth Ladder HUD, Scoreboard, Pause & End-of-Round.
  */
 export class HUDController {
   // Selected deployment & customizable loadout state (purely in-memory; zero persistent storage!)
@@ -64,6 +77,7 @@ export class HUDController {
   private mainMenu = document.getElementById('main-menu')!;
   private deployScreen = document.getElementById('deploy-screen')!;
   private combatHud = document.getElementById('combat-hud')!;
+  private deathOverlay = document.getElementById('death-overlay')!;
   private scoreboardEl = document.getElementById('scoreboard')!;
   private pauseMenu = document.getElementById('pause-menu')!;
   private gameoverScreen = document.getElementById('gameover-screen')!;
@@ -80,6 +94,7 @@ export class HUDController {
 
   private damageVig = document.getElementById('damage-vignette')!;
   private suppressVig = document.getElementById('suppression-vignette')!;
+  private flashOverlay = document.getElementById('flash-overlay')!;
 
   private minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
   private minimapCtx = this.minimapCanvas.getContext('2d')!;
@@ -90,6 +105,9 @@ export class HUDController {
   private hitmarkerTimer = 0;
   private bannerTimer = 0;
   private bannerPriorityActive = false;
+  private concussionFlash = 0;
+  private rwrAudioTimer = 0;
+  private deathRecapActive = false;
   private compassTapeEl = document.getElementById('compass-tape')!;
   private compassDegEl = document.getElementById('compass-deg')!;
 
@@ -101,6 +119,14 @@ export class HUDController {
     cbKicker: document.getElementById('cb-kicker')!,
     cbTitle: document.getElementById('cb-title')!,
     dmgRing: document.getElementById('damage-indicator-ring')!,
+    dmgWedges: [
+      document.getElementById('dmg-wedge-0') as unknown as SVGGElement,
+      document.getElementById('dmg-wedge-1') as unknown as SVGGElement,
+      document.getElementById('dmg-wedge-2') as unknown as SVGGElement,
+      document.getElementById('dmg-wedge-3') as unknown as SVGGElement,
+    ],
+    vehRwrAlert: document.getElementById('veh-rwr-alert')!,
+    vehRwrText: document.getElementById('veh-rwr-text')!,
     hudTimer: document.getElementById('hud-timer')!,
     hudFps: document.getElementById('hud-fps')!,
     hudTicketsUs: document.getElementById('hud-tickets-us')!,
@@ -117,6 +143,7 @@ export class HUDController {
     capRu: document.getElementById('cap-ru-count')!,
     hudSector: document.getElementById('hud-sector-name')!,
     hudClass: document.getElementById('hud-class-badge')!,
+    minimapShell: document.querySelector('.minimap-shell') as HTMLElement | null,
     quickControls: document.querySelector('.quick-controls-strip') as HTMLElement | null,
     crosshair: document.getElementById('crosshair')!,
     scopeZoom: document.getElementById('scope-zoom')!,
@@ -157,6 +184,7 @@ export class HUDController {
     tankOpticCoaxStatus: document.getElementById('tank-optic-coax-status')!,
     tankOpticSpeed: document.getElementById('tank-optic-speed')!,
     tankOpticGear: document.getElementById('tank-optic-gear')!,
+    tankOpticSmoke: document.getElementById('tank-optic-smoke')!,
     tankTurretSvg: document.getElementById('tank-turret-svg')!,
     // Tank 3P Commander HUD & Telemetry Strip
     tank3pReloadRing: document.getElementById('tank-3p-reload-ring') as unknown as SVGCircleElement,
@@ -169,6 +197,7 @@ export class HUDController {
     tank3pDeg: document.getElementById('tank-3p-deg')!,
     tank3pSpeed: document.getElementById('tank-3p-speed')!,
     tank3pGear: document.getElementById('tank-3p-gear')!,
+    tank3pSmoke: document.getElementById('tank-3p-smoke')!,
     tank3pWater: document.getElementById('tank-3p-water')!,
     tank3pShellStatus: document.getElementById('tank-3p-shell-status')!,
     tank3pReloadFill: document.getElementById('tank-3p-reload-fill') as HTMLElement,
@@ -191,7 +220,12 @@ export class HUDController {
     // Naval Fleet Command HUD & Helm Dash (Patrol Boat, Warship, Submarine)
     navalVesselTag: document.getElementById('naval-vessel-tag')!,
     navalReticleStatus: document.getElementById('naval-reticle-status')!,
+    navalRangePill: document.getElementById('naval-range-pill')!,
     navalDepthPill: document.getElementById('naval-depth-pill')!,
+    subDepthLadder: document.getElementById('sub-depth-ladder')!,
+    subDepthCursor: document.getElementById('sub-depth-cursor') as HTMLElement,
+    subDepthCursorVal: document.getElementById('sub-depth-cursor-val')!,
+    subVlsZonePill: document.getElementById('sub-vls-zone-pill')!,
     navalCtrlBar: document.getElementById('naval-ctrl-bar')!,
     navalDash: document.getElementById('naval-dash')!,
     navalTurretSvg: document.getElementById('naval-turret-svg')!,
@@ -199,6 +233,7 @@ export class HUDController {
     navalTurretDeg: document.getElementById('naval-turret-deg')!,
     navalSpeed: document.getElementById('naval-speed')!,
     navalGear: document.getElementById('naval-gear')!,
+    navalSmokeStatus: document.getElementById('naval-smoke-status')!,
     navalDepthBadge: document.getElementById('naval-depth-badge')!,
     navalPriLbl: document.getElementById('naval-pri-lbl')!,
     navalPriStatus: document.getElementById('naval-pri-status')!,
@@ -217,6 +252,7 @@ export class HUDController {
     heliSpd: document.getElementById('heli-spd')!,
     heliWpnSecondaryTag: document.getElementById('heli-wpn-secondary-tag')!,
     heliWpnPrimaryTag: document.getElementById('heli-wpn-primary-tag')!,
+    heliRocketRack: document.getElementById('heli-rocket-rack') as HTMLElement,
     heliRocketPips: Array.from(document.querySelectorAll('#heli-rocket-rack .hydra-pip')) as HTMLElement[],
     heliRockets: document.getElementById('heli-rockets')!,
     heliCannonHeatFill: document.getElementById('heli-cannon-heat-fill') as HTMLElement,
@@ -226,8 +262,12 @@ export class HUDController {
     heliFlare: document.getElementById('heli-flare-badge')!,
     heliHorizon: document.getElementById('heli-horizon-bar') as HTMLElement,
     heliCtrlBar: document.getElementById('heli-ctrl-bar')!,
-    // Vitals & Loadout
+    // Vitals & Loadout + Tactical Callouts
+    airstrikeReadyBadge: document.getElementById('airstrike-ready-badge')!,
+    c4ArmedBadge: document.getElementById('c4-armed-badge')!,
+    c4ArmedText: document.getElementById('c4-armed-text')!,
     vehVitals: document.getElementById('vehicle-vitals-panel')!,
+    vehExtraRow: document.getElementById('veh-extra-row')!,
     infVitals: document.getElementById('infantry-vitals-panel')!,
     vehName: document.getElementById('veh-hud-name')!,
     vehSeat: document.getElementById('veh-hud-seat')!,
@@ -237,10 +277,15 @@ export class HUDController {
     vehCm: document.getElementById('veh-cm-status')!,
     weaponName: document.getElementById('hud-weapon-name')!,
     fireMode: document.getElementById('hud-fire-mode')!,
+    hudReloadWrap: document.getElementById('hud-reload-wrap')!,
+    hudReloadFill: document.getElementById('hud-reload-fill') as HTMLElement,
+    hudReloadTime: document.getElementById('hud-reload-time')!,
     ammoMag: document.getElementById('hud-ammo-mag')!,
     ammoReserve: document.getElementById('hud-ammo-reserve')!,
     hudSlots: document.getElementById('hud-slots')!,
     slotGadgetItem: document.getElementById('slot-gadget-item')!,
+    slot2Cd: document.getElementById('slot-2-cd') as HTMLElement,
+    slot4Cd: document.getElementById('slot-4-cd') as HTMLElement,
     slot4Name: document.getElementById('slot-4-name')!,
     slotNames: [
       document.getElementById('slot-0-name')!,
@@ -253,10 +298,26 @@ export class HUDController {
       document.querySelector('#hud-slots .slot-item[data-slot="1"]') as HTMLElement,
       document.querySelector('#hud-slots .slot-item[data-slot="2"]') as HTMLElement,
     ],
+    hudStanceWrap: document.getElementById('hud-stance-wrap')!,
+    hudStanceSvg: document.getElementById('hud-stance-svg') as unknown as SVGSVGElement,
     healthVal: document.getElementById('hud-health-val')!,
     healthFill: document.getElementById('hud-health-fill') as HTMLElement,
     interactPrompt: document.getElementById('interact-prompt')!,
     interactText: document.getElementById('interact-text')!,
+    // Death Recap Killcam Overlay
+    deathCard: document.getElementById('death-card')!,
+    deathKicker: document.getElementById('death-kicker')!,
+    deathHsBadge: document.getElementById('death-hs-badge')!,
+    deathVehBadge: document.getElementById('death-veh-badge')!,
+    deathKillerName: document.getElementById('death-killer-name')!,
+    deathWeaponName: document.getElementById('death-weapon-name')!,
+    deathDistance: document.getElementById('death-distance')!,
+    deathHpCol: document.getElementById('death-hp-col')!,
+    deathKillerHpVal: document.getElementById('death-killer-hp-val')!,
+    deathKillerHpFill: document.getElementById('death-killer-hp-fill') as HTMLElement,
+    deathCountdownLabel: document.getElementById('death-countdown-label')!,
+    deathTimerFill: document.getElementById('death-timer-fill') as HTMLElement,
+    // Deploy Screen & Direct Vehicle Staging
     deployTicketsUs: document.getElementById('deploy-tickets-us')!,
     deployTicketsRu: document.getElementById('deploy-tickets-ru')!,
     deploySelectedLabel: document.getElementById('deploy-selected-label')!,
@@ -275,6 +336,12 @@ export class HUDController {
     vehCntBoat: document.getElementById('veh-cnt-boat')!,
     vehCntShip: document.getElementById('veh-cnt-ship')!,
     vehCntSub: document.getElementById('veh-cnt-sub')!,
+    // Scoreboard & Pause Context
+    sbFooterHint: document.getElementById('sb-footer-hint')!,
+    btnSbClose: document.getElementById('btn-sb-close')!,
+    btnResume: document.getElementById('btn-resume')!,
+    btnRedeploy: document.getElementById('btn-redeploy')!,
+    pauseEyebrow: document.querySelector('.pause-eyebrow') as HTMLElement,
     scoreFeed: document.getElementById('score-feed')!,
     killFeed: document.getElementById('kill-feed')!,
   };
@@ -286,6 +353,14 @@ export class HUDController {
   private lastChuteHintMode = '';
   private lastJavLockW = '';
   private lastMlhLockW = '';
+  private lastReloadW = '';
+  private lastStanceKey = '';
+  private lastSubCursorTop = '';
+  private lastSlot2CdH = '';
+  private lastSlot4CdH = '';
+  private lastFlashOp = '';
+  private lastWedgeOp = ['0', '0', '0', '0'];
+  private lastWedgeTf = ['', '', '', ''];
 
   // Dirty-checking helpers for textContent, class toggles & CSSOM writes (ZERO redundant mutations at 120-240 FPS!)
   private setText(node: HTMLElement, text: string): void {
@@ -302,8 +377,6 @@ export class HUDController {
 
   private lastDmgVigOp = '';
   private lastSupVigOp = '';
-  private lastDmgRingOp = '';
-  private lastDmgRingTf = '';
   private lastCompassTx = '';
   private lastBarUsW = '';
   private lastBarRuW = '';
@@ -344,6 +417,7 @@ export class HUDController {
   private deployTimer = 0;
   private cachedScopeRange = '250m';
   private cachedTankRange = '---M';
+  private cachedNavalRange = '---M';
 
   // Resize-cached CSS viewport size -> ZERO per-frame canvas.clientWidth forced synchronous DOM layout reflows!
   private viewportW = window.innerWidth || 1280;
@@ -354,6 +428,9 @@ export class HUDController {
   private callbacks: {
     onEnterDeploy: () => void;
     onDeployNow: (classId: ClassId, spawnId: string, loadout: PlayerLoadout) => void;
+    onOpenSettingsFromDeploy: () => void;
+    onDeathDeployNow: () => void;
+    onToggleGameOverScoreboard: (show: boolean) => void;
     onResume: () => void;
     onRedeploy: () => void;
     onReturnMenu: () => void;
@@ -595,10 +672,43 @@ export class HUDController {
     document.getElementById('btn-deploy-now')!.addEventListener('click', () =>
       this.callbacks.onDeployNow(this.selectedClass, this.selectedSpawnId, this.getSelectedLoadout())
     );
+    document.getElementById('btn-deploy-settings')!.addEventListener('click', () =>
+      this.callbacks.onOpenSettingsFromDeploy()
+    );
+    document.getElementById('btn-deploy-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+    document.getElementById('btn-death-deploy')!.addEventListener('click', () => this.callbacks.onDeathDeployNow());
     document.getElementById('btn-resume')!.addEventListener('click', () => this.callbacks.onResume());
     document.getElementById('btn-redeploy')!.addEventListener('click', () => this.callbacks.onRedeploy());
     document.getElementById('btn-back-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
     document.getElementById('btn-play-again')!.addEventListener('click', () => this.callbacks.onPlayAgain());
+    document.getElementById('btn-go-scoreboard')!.addEventListener('click', () =>
+      this.callbacks.onToggleGameOverScoreboard(true)
+    );
+    document.getElementById('btn-go-menu')!.addEventListener('click', () => this.callbacks.onReturnMenu());
+    document.getElementById('btn-sb-close')!.addEventListener('click', () =>
+      this.callbacks.onToggleGameOverScoreboard(false)
+    );
+
+    // Pause Modal Tabs (Settings vs Controls Reference)
+    document.querySelectorAll('.pause-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const key = (tab as HTMLElement).dataset.ptab;
+        document.querySelectorAll('.pause-tab').forEach((t) => t.classList.toggle('active', t === tab));
+        document.getElementById('pause-tab-settings')!.classList.toggle('hidden', key !== 'settings');
+        document.getElementById('pause-tab-controls')!.classList.toggle('hidden', key !== 'controls');
+      });
+    });
+
+    // Pause Controls Sub-Tabs (Infantry / Armor / Aircraft / Naval)
+    document.querySelectorAll('.ctrl-subtab').forEach((sub) => {
+      sub.addEventListener('click', () => {
+        const key = (sub as HTMLElement).dataset.ctab;
+        document.querySelectorAll('.ctrl-subtab').forEach((s) => s.classList.toggle('active', s === sub));
+        document.querySelectorAll('.ctrl-ref-pane').forEach((p) => {
+          p.classList.toggle('hidden', (p as HTMLElement).dataset.cpane !== key);
+        });
+      });
+    });
 
     // Interactive Deploy Screen Loadout Customizer (Primary, Launcher [RPG-7/Bazooka/Stinger/Javelin], Gadget)
     document.querySelectorAll('#loadout-primary-opts .dlb-btn').forEach((btn) => {
@@ -648,7 +758,7 @@ export class HUDController {
     bindVehDeploy(this.el.vehBtnShip, 'VEH_SHIP');
     bindVehDeploy(this.el.vehBtnSub, 'VEH_SUB');
 
-    // Bind sliders & quality selectors cleanly (session-only state, no storage!)
+    // Bind full 7-setting parity across Main Menu & Pause Modal (purely in-memory; ZERO storage writes!)
     const bindQuality = (groupId: string) => {
       const grp = document.getElementById(groupId)!;
       grp.querySelectorAll('button').forEach((btn) => {
@@ -674,9 +784,29 @@ export class HUDController {
 
     bindRange('menu-sens', (v) => (this.settings.sensitivity = v));
     bindRange('pause-sens', (v) => (this.settings.sensitivity = v));
+    bindRange('menu-ads-sens', (v) => (this.settings.adsSensMult = v / 100));
+    bindRange('pause-ads-sens', (v) => (this.settings.adsSensMult = v / 100));
+    bindRange('menu-fov', (v) => (this.settings.fov = v));
+    bindRange('pause-fov', (v) => (this.settings.fov = v));
     bindRange('menu-vol', (v) => (this.settings.volume = v / 100));
     bindRange('pause-vol', (v) => (this.settings.volume = v / 100));
-    bindRange('pause-fov', (v) => (this.settings.fov = v));
+
+    const bindToggle = (ids: string[], onToggle: () => void) => {
+      ids.forEach((id) => {
+        document.getElementById(id)!.addEventListener('click', () => {
+          onToggle();
+          this.syncSettingsUI();
+          this.callbacks.onSettingsChanged();
+        });
+      });
+    };
+    bindToggle(['menu-invert-y', 'pause-invert-y'], () => {
+      this.settings.invertY = !this.settings.invertY;
+    });
+    bindToggle(['menu-invert-flight', 'pause-invert-flight'], () => {
+      this.settings.invertFlightY = !this.settings.invertFlightY;
+    });
+
     this.syncSettingsUI();
   }
 
@@ -689,14 +819,39 @@ export class HUDController {
     document.getElementById('menu-sens-val')!.textContent = this.settings.sensitivity.toFixed(1);
     document.getElementById('pause-sens-val')!.textContent = this.settings.sensitivity.toFixed(1);
 
+    const adsPct = Math.round(this.settings.adsSensMult * 100);
+    (document.getElementById('menu-ads-sens') as HTMLInputElement).value = String(adsPct);
+    (document.getElementById('pause-ads-sens') as HTMLInputElement).value = String(adsPct);
+    document.getElementById('menu-ads-sens-val')!.textContent = `${adsPct}%`;
+    document.getElementById('pause-ads-sens-val')!.textContent = `${adsPct}%`;
+
+    (document.getElementById('menu-fov') as HTMLInputElement).value = String(this.settings.fov);
+    (document.getElementById('pause-fov') as HTMLInputElement).value = String(this.settings.fov);
+    document.getElementById('menu-fov-val')!.textContent = `${this.settings.fov}°`;
+    document.getElementById('pause-fov-val')!.textContent = `${this.settings.fov}°`;
+
     const volPct = Math.round(this.settings.volume * 100);
     (document.getElementById('menu-vol') as HTMLInputElement).value = String(volPct);
     (document.getElementById('pause-vol') as HTMLInputElement).value = String(volPct);
     document.getElementById('menu-vol-val')!.textContent = `${volPct}%`;
     document.getElementById('pause-vol-val')!.textContent = `${volPct}%`;
 
-    (document.getElementById('pause-fov') as HTMLInputElement).value = String(this.settings.fov);
-    document.getElementById('pause-fov-val')!.textContent = `${this.settings.fov}°`;
+    const syncChip = (id: string, prefix: string, on: boolean) => {
+      const btn = document.getElementById(id)!;
+      btn.textContent = `${prefix}: ${on ? 'ON' : 'OFF'}`;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-pressed', String(on));
+    };
+    syncChip('menu-invert-y', 'LOOK Y', this.settings.invertY);
+    syncChip('pause-invert-y', 'LOOK Y', this.settings.invertY);
+    syncChip('menu-invert-flight', 'FLIGHT', this.settings.invertFlightY);
+    syncChip('pause-invert-flight', 'FLIGHT', this.settings.invertFlightY);
+  }
+
+  public setPauseContext(fromDeploy: boolean): void {
+    this.setText(this.el.pauseEyebrow, fromDeploy ? 'DEPLOYMENT SETTINGS' : 'TACTICAL PAUSE');
+    this.setText(this.el.btnResume, fromDeploy ? 'BACK TO DEPLOY' : 'RESUME COMBAT');
+    this.setToggle(this.el.btnRedeploy, 'hidden', fromDeploy);
   }
 
   public setLoadingProgress(pct: number, status: string): void {
@@ -705,10 +860,58 @@ export class HUDController {
     this.loadingPct.textContent = `${Math.round(pct)}%`;
   }
 
-  public setPhase(phase: GamePhase): void {
+  public triggerConcussionFlash(strength: number): void {
+    this.concussionFlash = Math.max(this.concussionFlash, Math.min(0.72, strength * 0.65));
+  }
+
+  public showDeathRecap(recap: DeathRecapInfo, durationSec = 2.6): void {
+    this.deathRecapActive = true;
+    const e = this.el;
+    this.setToggle(this.worldMarkersEl, 'hidden', true);
+    if (e.minimapShell) this.setToggle(e.minimapShell, 'hidden', true);
+    this.deathOverlay.classList.remove('hidden');
+    e.deathCard.classList.toggle('self-kill', recap.isSelfKill);
+    this.setText(e.deathKicker, recap.isSelfKill ? 'SELF-ELIMINATED' : 'KILLED IN ACTION');
+    this.setToggle(e.deathHsBadge, 'hidden', !recap.headshot);
+    this.setToggle(e.deathVehBadge, 'hidden', !recap.isVehicleKill);
+    this.setText(e.deathKillerName, recap.killerName);
+    this.setText(e.deathWeaponName, recap.weaponName);
+    this.setText(e.deathDistance, recap.distanceMeters > 0 ? `${Math.round(recap.distanceMeters)}M` : 'CLOSE RANGE');
+    const showHp = !recap.isSelfKill && recap.killerMaxHp > 0;
+    this.setToggle(e.deathHpCol, 'hidden', !showHp);
+    if (showHp) {
+      const pct = Math.max(0, Math.min(100, Math.round((recap.killerHp / recap.killerMaxHp) * 100)));
+      this.setText(e.deathKillerHpVal, `${pct}%`);
+      e.deathKillerHpFill.style.width = `${pct}%`;
+    }
+    this.updateDeathRecap(durationSec, durationSec);
+  }
+
+  public updateDeathRecap(remainingSec: number, durationSec: number): void {
+    if (!this.deathRecapActive) return;
+    const rem = Math.max(0, remainingSec);
+    const pct = Math.max(0, Math.min(100, (rem / Math.max(0.1, durationSec)) * 100));
+    this.setText(this.el.deathCountdownLabel, `RETURNING TO TACTICAL MAP IN ${rem.toFixed(1)}S`);
+    this.el.deathTimerFill.style.width = `${pct.toFixed(1)}%`;
+  }
+
+  public hideDeathRecap(): void {
+    this.deathRecapActive = false;
+    this.deathOverlay.classList.add('hidden');
+  }
+
+  public setPhase(phase: GamePhase, preserveVehSelection = false): void {
     this.deployTimer = 0;
     this.minimapTimer = 0;
-    if (phase === 'DEPLOY' && this.selectedSpawnId.startsWith('VEH_')) {
+    if (phase !== 'PLAYING') {
+      this.hideDeathRecap();
+      this.concussionFlash = 0;
+      if (this.lastFlashOp !== '0') {
+        this.lastFlashOp = '0';
+        this.flashOverlay.style.opacity = '0';
+      }
+    }
+    if (phase === 'DEPLOY' && !preserveVehSelection && this.selectedSpawnId.startsWith('VEH_')) {
       this.selectedSpawnId = 'HQ_US';
     }
     this.loadingScreen.classList.toggle('hidden', phase !== 'LOADING');
@@ -718,6 +921,7 @@ export class HUDController {
     this.pauseMenu.classList.toggle('hidden', phase !== 'PAUSED');
     this.gameoverScreen.classList.toggle('hidden', phase !== 'GAMEOVER');
     this.worldMarkersEl.classList.toggle('hidden', phase !== 'PLAYING');
+    if (this.el.minimapShell) this.el.minimapShell.classList.remove('hidden');
     if (phase !== 'PLAYING') {
       this.sniperScopeEl.classList.add('hidden');
       this.lmgScopeEl.classList.add('hidden');
@@ -725,6 +929,9 @@ export class HUDController {
       this.el.lockDiamond.classList.add('hidden');
       this.el.missileLockHud.classList.add('hidden');
       this.el.airborneChuteBadge.classList.add('hidden');
+      this.el.vehRwrAlert.classList.add('hidden');
+      this.el.airstrikeReadyBadge.classList.add('hidden');
+      this.el.c4ArmedBadge.classList.add('hidden');
       this.tankOpticEl.classList.add('hidden');
       this.tankOpticEl.classList.remove('flir-active');
       this.tank3pHudEl.classList.add('hidden');
@@ -737,6 +944,8 @@ export class HUDController {
       this.navalHudEl.classList.remove('naval-1p', 'naval-sub-periscope', 'naval-sub-sonar', 'flir-active');
       this.el.navalDash.classList.add('hidden');
       this.el.navalVesselTag.classList.add('hidden');
+      this.el.subDepthLadder.classList.add('hidden');
+      this.el.navalRangePill.classList.add('hidden');
       this.heliHudEl.classList.add('hidden');
       this.heliHudEl.classList.remove('heli-1p');
       this.el.heliAirframeTag.classList.add('hidden');
@@ -750,12 +959,22 @@ export class HUDController {
     }
   }
 
-  public setScoreboardVisible(show: boolean, conquest: ConquestMode, player: PlayerController, ai: AISystem): void {
+  public setScoreboardVisible(
+    show: boolean,
+    conquest: ConquestMode,
+    player: PlayerController,
+    ai: AISystem,
+    fromGameOver = false
+  ): void {
     this.scoreboardEl.classList.toggle('hidden', !show);
     if (!show) return;
 
     document.getElementById('sb-us-tickets')!.textContent = String(Math.round(conquest.tickets.US));
     document.getElementById('sb-ru-tickets')!.textContent = String(Math.round(conquest.tickets.RU));
+    this.setToggle(this.el.btnSbClose, 'hidden', !fromGameOver);
+    this.el.sbFooterHint.innerHTML = fromGameOver
+      ? 'END-OF-ROUND SCOREBOARD • CLICK <b>CLOSE</b> OR PRESS <kbd>ESC</kbd>'
+      : 'HOLD <kbd>TAB</kbd> TO VIEW • RELEASE <kbd>TAB</kbd> TO CLOSE';
 
     const classTag: Record<ClassId, string> = {
       assault: 'AST',
@@ -763,23 +982,36 @@ export class HUDController {
       support: 'SUP',
       recon: 'RCN',
     };
+    const vehGlyph = (vt: VehicleType | null): string => {
+      if (!vt) return '';
+      if (vt === 'tank') return '<span class="sb-veh-ico" title="Tank">■</span>';
+      if (vt === 'jeep') return '<span class="sb-veh-ico" title="Scout">▲</span>';
+      if (vt === 'helicopter') return '<span class="sb-veh-ico" title="Heli">✕</span>';
+      if (vt === 'jet') return '<span class="sb-veh-ico" title="Jet">✈</span>';
+      return '<span class="sb-veh-ico" title="Naval">⚓</span>';
+    };
 
-    const allStats: CombatantStats[] = [player.stats, ...ai.bots.map((b) => b.stats)];
+    const entries: { stats: CombatantStats; vehType: VehicleType | null }[] = [
+      { stats: player.stats, vehType: player.currentVehicle?.type ?? null },
+      ...ai.bots.map((b) => ({ stats: b.stats, vehType: b.vehicle?.type ?? null })),
+    ];
     const renderCol = (team: Team, containerId: string) => {
-      const list = allStats.filter((s) => s.team === team).sort((a, b) => b.score - a.score);
+      const list = entries.filter((item) => item.stats.team === team).sort((a, b) => b.stats.score - a.stats.score);
       const el = document.getElementById(containerId)!;
       el.innerHTML = list
-        .map(
-          (s) => `
-          <div class="sb-row ${s.isPlayer ? 'is-player' : ''}">
-            <span>${s.name}</span>
+        .map(({ stats: s, vehType }) => {
+          const deadCls = !s.alive ? 'is-dead' : '';
+          const statusTag = !s.alive ? '<span class="sb-kia">KIA</span>' : vehGlyph(vehType);
+          return `
+          <div class="sb-row ${s.isPlayer ? 'is-player' : ''} ${deadCls}">
+            <span>${s.name}${statusTag}</span>
             <span>${classTag[s.classId]}</span>
             <span>${s.kills}</span>
             <span>${s.deaths}</span>
             <span>${s.captures}</span>
             <span>${s.score}</span>
-          </div>`
-        )
+          </div>`;
+        })
         .join('');
     };
     renderCol('US', 'sb-rows-us');
@@ -787,9 +1019,11 @@ export class HUDController {
   }
 
   public showHitmarker(headshot: boolean, kill: boolean): void {
-    this.hitmarkerEl.classList.remove('hidden', 'headshot', 'kill');
+    this.hitmarkerEl.classList.remove('hidden', 'headshot', 'kill', 'pop');
     if (kill) this.hitmarkerEl.classList.add('kill');
     else if (headshot) this.hitmarkerEl.classList.add('headshot');
+    void this.hitmarkerEl.offsetWidth;
+    this.hitmarkerEl.classList.add('pop');
     this.hitmarkerTimer = kill ? 0.28 : 0.16;
   }
 
@@ -806,7 +1040,9 @@ export class HUDController {
   public pushKillFeed(killer: string, killerTeam: Team, victim: string, victimTeam: Team, weapon: string, headshot: boolean): void {
     const kf = this.el.killFeed;
     const row = document.createElement('div');
-    row.className = 'kf-entry';
+    const isSelfDeath = victim.startsWith('YOU');
+    const isSelfKill = !isSelfDeath && killer.startsWith('YOU');
+    row.className = `kf-entry${isSelfKill ? ' kf-self-kill' : isSelfDeath ? ' kf-self-death' : ''}`;
     row.innerHTML = `
       <span class="${killerTeam === 'US' ? 'kf-us' : 'kf-ru'}">${killer}</span>
       <span class="kf-weapon">${weapon}${headshot ? ' <b class="kf-hs">⌖HS</b>' : ''}</span>
@@ -834,6 +1070,12 @@ export class HUDController {
     this.bannerTimer = 0;
     this.bannerPriorityActive = false;
     this.hitmarkerTimer = 0;
+    this.concussionFlash = 0;
+    this.hideDeathRecap();
+    if (this.lastFlashOp !== '0') {
+      this.lastFlashOp = '0';
+      this.flashOverlay.style.opacity = '0';
+    }
     this.lastHealthHp = 100;
     this.lastHealthW = '100%';
     this.el.healthFill.style.transition = 'none';
@@ -851,13 +1093,16 @@ export class HUDController {
     this.el.centerBanner.classList.remove('alert');
     this.el.killFeed.innerHTML = '';
     this.el.scoreFeed.innerHTML = '';
-    this.hitmarkerEl.classList.remove('show', 'kill', 'headshot');
+    this.hitmarkerEl.classList.remove('show', 'kill', 'headshot', 'pop');
     this.hitmarkerEl.classList.add('hidden');
     this.el.lockDiamond.classList.add('hidden');
     this.el.missileLockHud.classList.add('hidden');
     this.el.capBanner.classList.add('hidden');
     this.el.interactPrompt.classList.add('hidden');
     this.el.airborneChuteBadge.classList.add('hidden');
+    this.el.vehRwrAlert.classList.add('hidden');
+    this.el.airstrikeReadyBadge.classList.add('hidden');
+    this.el.c4ArmedBadge.classList.add('hidden');
   }
 
   public showGameOver(winner: Team, conquest: ConquestMode, player: PlayerController): void {
@@ -877,7 +1122,7 @@ export class HUDController {
     `;
   }
 
-  /** Renders live Topographic Tactical Deploy Map, Direct HQ/Harbor/Airfield Vehicle Deploy & clickable objective/HQ spawn nodes (15 Hz) */
+  /** Renders live 1:1 Square Topographic Tactical Deploy Map, Direct HQ/Harbor/Airfield Vehicle Deploy + Live Targeting Reticle (15 Hz) */
   public updateDeployScreen(conquest: ConquestMode, terrain: TerrainSystem, ai: AISystem, vehicles: VehicleSystem, dt = 0.066): void {
     this.deployTimer -= dt;
     if (this.deployTimer > 0) return;
@@ -926,14 +1171,14 @@ export class HUDController {
       })),
     ];
 
-    const vehLabels: Record<string, { label: string; avail: boolean }> = {
-      VEH_TANK: { label: 'US BASE — M1A2 ABRAMS', avail: availTank > 0 },
-      VEH_JEEP: { label: 'US BASE — M1151 HUMVEE', avail: availJeep > 0 },
-      VEH_HELI: { label: 'US BASE — AH-64D APACHE', avail: availHeli > 0 },
-      VEH_JET: { label: 'AIRFIELD D — F-16C FIGHTING FALCON', avail: availJet > 0 },
-      VEH_BOAT: { label: 'US PIER — RCB-90 PATROL BOAT', avail: availBoat > 0 },
-      VEH_SHIP: { label: 'US HARBOR — ARLEIGH BURKE DDG', avail: availShip > 0 },
-      VEH_SUB: { label: 'US DEEP BERTH — VIRGINIA-CLASS SSN', avail: availSub > 0 },
+    const vehLabels: Record<string, { label: string; type: VehicleType; avail: boolean }> = {
+      VEH_TANK: { label: 'US BASE — M1A2 ABRAMS', type: 'tank', avail: availTank > 0 },
+      VEH_JEEP: { label: 'US BASE — M1151 HUMVEE', type: 'jeep', avail: availJeep > 0 },
+      VEH_HELI: { label: 'US BASE — AH-64D APACHE', type: 'helicopter', avail: availHeli > 0 },
+      VEH_JET: { label: 'AIRFIELD D — F-16C FIGHTING FALCON', type: 'jet', avail: availJet > 0 },
+      VEH_BOAT: { label: 'US PIER — RCB-90 PATROL BOAT', type: 'patrol_boat', avail: availBoat > 0 },
+      VEH_SHIP: { label: 'US HARBOR — ARLEIGH BURKE DDG', type: 'warship', avail: availShip > 0 },
+      VEH_SUB: { label: 'US DEEP BERTH — VIRGINIA-CLASS SSN', type: 'submarine', avail: availSub > 0 },
     };
 
     const vehChoice = vehLabels[this.selectedSpawnId];
@@ -958,26 +1203,45 @@ export class HUDController {
     const H = this.deployRadarCanvas.height;
     ctx.clearRect(0, 0, W, H);
 
-    // Draw real 880m Iron Archipelago bathymetric + 7-island + 6-bridge topographic map!
+    // Draw real 880m Iron Archipelago bathymetric + 7-island + 6-bridge topographic map (true 1:1 aspect ratio!)
     const topo = this.ensureTopoCanvas(terrain);
-    ctx.globalAlpha = 0.92;
+    ctx.globalAlpha = 0.94;
     ctx.drawImage(topo, 0, 0, W, H);
     ctx.globalAlpha = 1.0;
 
     // Subtle military sector grid
     ctx.strokeStyle = 'rgba(180, 210, 238, 0.10)';
     ctx.lineWidth = 1;
-    for (let x = 0; x < W; x += 68) {
+    const gridStep = W / 8;
+    for (let x = gridStep; x < W; x += gridStep) {
       ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, H); ctx.stroke();
-    }
-    for (let y = 0; y < H; y += 55) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(W, y); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(0, x); ctx.lineTo(W, x); ctx.stroke();
     }
 
     const toPx = (wx: number, wz: number): [number, number] => [
       ((wx + MAP_HALF) / MAP_SIZE) * W,
       (1 - (wz + MAP_HALF) / MAP_SIZE) * H,
     ];
+
+    // Helper to resolve clean non-overlapping canvas coordinates for parked HQ/Airfield vehicles
+    const getVehicleMapPos = (v: VehicleSystem['vehicles'][number]): [number, number] => {
+      let [px, py] = toPx(v.position.x, v.position.z);
+      const nearUsHq = Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < 42;
+      const nearRuHq = Math.hypot(v.position.x - HQ_SPAWNS.RU.x, v.position.z - HQ_SPAWNS.RU.z) < 42;
+      if (nearUsHq) {
+        if (v.type === 'helicopter') { px += 30; py -= 24; }
+        else if (v.type === 'tank') { px += 28; py += 16; }
+        else if (v.type === 'jeep') { px -= 22; py += 20; }
+      } else if (nearRuHq) {
+        if (v.type === 'helicopter') { px -= 24; py -= 16; }
+        else if (v.type === 'tank') { px -= 26; py += 14; }
+        else if (v.type === 'jeep') { px += 20; py += 16; }
+      } else if (v.type === 'jet' && Math.hypot(v.position.x - OBJECTIVES[3].x, v.position.z - OBJECTIVES[3].z) < 55) {
+        px += 26;
+        py -= 18;
+      }
+      return [px, py];
+    };
 
     // Draw live AI soldiers & distinct Land/Air/Naval vehicle silhouettes on the deploy map!
     for (const bot of ai.bots) {
@@ -990,17 +1254,7 @@ export class HUDController {
     }
     for (const v of vehicles.vehicles) {
       if (!v.alive) continue;
-      let [px, py] = toPx(v.position.x, v.position.z);
-      if (v.type === 'helicopter' && Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < 42) {
-        px += 16;
-        py -= 14;
-      } else if (v.type === 'helicopter' && Math.hypot(v.position.x - HQ_SPAWNS.RU.x, v.position.z - HQ_SPAWNS.RU.z) < 42) {
-        px -= 24;
-        py -= 10;
-      } else if (v.type === 'jet' && Math.hypot(v.position.x - OBJECTIVES[3].x, v.position.z - OBJECTIVES[3].z) < 55) {
-        px += 26;
-        py -= 16;
-      }
+      const [px, py] = getVehicleMapPos(v);
       const icoColor = isNavalVehicle(v.type)
         ? v.homeTeam === 'US'
           ? '#22d3ee'
@@ -1011,23 +1265,67 @@ export class HUDController {
       this.drawVehicleIcon(ctx, px, py, v.type, icoColor);
     }
 
+    // Pulsing amber targeting reticle on the live vehicle selected via Direct Vehicle Deploy!
+    if (vehChoice && vehChoice.avail) {
+      const vt = vehChoice.type;
+      const hqRadius = isNavalVehicle(vt) ? 195 : 80;
+      const targetVeh =
+        vehicles.vehicles.find(
+          (v) =>
+            v.alive &&
+            v.homeTeam === 'US' &&
+            v.type === vt &&
+            !v.driverId &&
+            Vector3.DistanceSquared(v.position, v.spawnPos) < 22 * 22
+        ) ??
+        vehicles.vehicles.find(
+          (v) =>
+            v.alive &&
+            v.homeTeam === 'US' &&
+            v.type === vt &&
+            !v.driverId &&
+            Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < hqRadius
+        ) ??
+        vehicles.vehicles.find((v) => v.alive && v.homeTeam === 'US' && v.type === vt && !v.driverId) ??
+        vehicles.vehicles.find((v) => v.alive && v.homeTeam === 'US' && v.type === vt && v.driverId !== 'player');
+      if (targetVeh) {
+        const [tx, ty] = getVehicleMapPos(targetVeh);
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.007);
+        const rad = 14 + pulse * 4;
+        ctx.save();
+        ctx.strokeStyle = `rgba(251, 191, 36, ${(0.72 + pulse * 0.28).toFixed(2)})`;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(tx, ty, rad, 0, Math.PI * 2);
+        ctx.stroke();
+        // 4 tactical cross-ticks
+        ctx.beginPath();
+        ctx.moveTo(tx - rad - 5, ty); ctx.lineTo(tx - rad + 2, ty);
+        ctx.moveTo(tx + rad - 2, ty); ctx.lineTo(tx + rad + 5, ty);
+        ctx.moveTo(tx, ty - rad - 5); ctx.lineTo(tx, ty - rad + 2);
+        ctx.moveTo(tx, ty + rad - 2); ctx.lineTo(tx, ty + rad + 5);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
     // Draw RU NAVAL BASE stronghold indicator at top-right island!
     const [ruX, ruY] = toPx(HQ_SPAWNS.RU.x, HQ_SPAWNS.RU.z);
     ctx.fillStyle = 'rgba(104, 24, 15, 0.90)';
     ctx.strokeStyle = '#ff5a36';
     ctx.lineWidth = 2;
-    ctx.fillRect(ruX - 16, ruY - 14, 32, 28);
-    ctx.strokeRect(ruX - 16, ruY - 14, 32, 28);
+    ctx.fillRect(ruX - 15, ruY - 13, 30, 26);
+    ctx.strokeRect(ruX - 15, ruY - 13, 30, 26);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 12px Barlow Condensed, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText('RU', ruX, ruY + 0.5);
     ctx.fillStyle = 'rgba(8, 13, 20, 0.90)';
-    ctx.fillRect(ruX - 44, ruY - 31, 88, 14);
+    ctx.fillRect(ruX - 44, ruY - 30, 88, 14);
     ctx.fillStyle = '#fca5a5';
     ctx.font = 'bold 9px JetBrains Mono, monospace';
-    ctx.fillText('RU NAVAL BASE', ruX, ruY - 23.5);
+    ctx.fillText('RU NAVAL BASE', ruX, ruY - 22.5);
 
     // Sync clickable spawn buttons
     const nodesEl = this.el.deploySpawnNodes;
@@ -1212,7 +1510,9 @@ export class HUDController {
     destruction: DestructionSystem,
     ai: AISystem,
     vehicles: VehicleSystem,
-    camera: Camera
+    camera: Camera,
+    incomingMissileDist = -1,
+    audio?: AudioManager
   ): void {
     const e = this.el;
 
@@ -1229,8 +1529,18 @@ export class HUDController {
       }
     }
 
+    // Concussion Flash decay (dirty-checked!)
+    if (this.concussionFlash > 0) {
+      this.concussionFlash = Math.max(0, this.concussionFlash - dt * 1.45);
+    }
+    const flOp = this.concussionFlash > 0.005 ? this.concussionFlash.toFixed(3) : '0';
+    if (flOp !== this.lastFlashOp) {
+      this.lastFlashOp = flOp;
+      this.flashOverlay.style.opacity = flOp;
+    }
+
     // Screen Damage & Suppression Vignettes (dirty-checked for zero redundant CSSOM mutations at 240 FPS!)
-    const lowHpFactor = player.hp < 35 ? (1 - player.hp / 35) * 0.65 : 0;
+    const lowHpFactor = player.alive && player.hp < 35 ? (1 - player.hp / 35) * 0.65 : 0;
     const dmgOp = Math.min(0.92, Math.max(player.damageFlash * 0.75, lowHpFactor)).toFixed(3);
     if (dmgOp !== this.lastDmgVigOp) {
       this.lastDmgVigOp = dmgOp;
@@ -1240,23 +1550,6 @@ export class HUDController {
     if (supOp !== this.lastSupVigOp) {
       this.lastSupVigOp = supOp;
       this.suppressVig.style.opacity = supOp;
-    }
-
-    // Directional Damage Ring (dirty-checked!)
-    if (player.lastDamageTimer > 0) {
-      const drOp = Math.min(1, player.lastDamageTimer).toFixed(2);
-      if (drOp !== this.lastDmgRingOp) {
-        this.lastDmgRingOp = drOp;
-        e.dmgRing.style.opacity = drOp;
-      }
-      const drTf = `rotate(${((player.lastDamageAngle * 180) / Math.PI).toFixed(1)}deg)`;
-      if (drTf !== this.lastDmgRingTf) {
-        this.lastDmgRingTf = drTf;
-        e.dmgRing.style.transform = drTf;
-      }
-    } else if (this.lastDmgRingOp !== '0') {
-      this.lastDmgRingOp = '0';
-      e.dmgRing.style.opacity = '0';
     }
 
     // Exact pixel-locked Compass Tape driven by actual active camera forward direction (zero-GC getForwardRayToRef!)
@@ -1270,6 +1563,28 @@ export class HUDController {
     if (compassTx !== this.lastCompassTx) {
       this.lastCompassTx = compassTx;
       this.compassTapeEl.style.transform = compassTx;
+    }
+
+    // 4-Slot Multi-Directional SVG Damage Wedges (tracks up to 4 simultaneous incoming fire bearings cleanly!)
+    for (let wi = 0; wi < 4; wi++) {
+      const dSlot = player.damageIndicators[wi];
+      const wedge = e.dmgWedges[wi];
+      if (dSlot && dSlot.timer > 0 && player.alive) {
+        const wOp = Math.min(1, dSlot.timer / Math.max(0.25, dSlot.maxTimer * 0.65)).toFixed(2);
+        if (wOp !== this.lastWedgeOp[wi]) {
+          this.lastWedgeOp[wi] = wOp;
+          wedge.setAttribute('opacity', wOp);
+        }
+        const relDeg = (((dSlot.worldYaw - camYaw) * 180) / Math.PI).toFixed(1);
+        const wTf = `rotate(${relDeg} 90 90)`;
+        if (wTf !== this.lastWedgeTf[wi]) {
+          this.lastWedgeTf[wi] = wTf;
+          wedge.setAttribute('transform', wTf);
+        }
+      } else if (this.lastWedgeOp[wi] !== '0') {
+        this.lastWedgeOp[wi] = '0';
+        wedge.setAttribute('opacity', '0');
+      }
     }
 
     // Match Timer & FPS
@@ -1303,6 +1618,48 @@ export class HUDController {
       if (pill.className !== cls) pill.className = cls;
     }
 
+    // Keep Killcam / Death Recap overlay crisp & uncluttered while dead!
+    if (this.deathRecapActive || !player.alive) {
+      this.setToggle(this.worldMarkersEl, 'hidden', true);
+      if (e.minimapShell) this.setToggle(e.minimapShell, 'hidden', true);
+      this.setToggle(this.sniperScopeEl, 'hidden', true);
+      this.setToggle(this.lmgScopeEl, 'hidden', true);
+      this.setToggle(this.javelinScopeEl, 'hidden', true);
+      this.setToggle(this.tankOpticEl, 'hidden', true);
+      this.setToggle(this.tank3pHudEl, 'hidden', true);
+      this.setToggle(e.tank3pCompass, 'hidden', true);
+      this.setToggle(this.jeepHudEl, 'hidden', true);
+      this.setToggle(e.jeepDash, 'hidden', true);
+      this.setToggle(e.jeep1pBadge, 'hidden', true);
+      this.setToggle(this.navalHudEl, 'hidden', true);
+      this.setToggle(e.navalDash, 'hidden', true);
+      this.setToggle(e.navalVesselTag, 'hidden', true);
+      this.setToggle(e.subDepthLadder, 'hidden', true);
+      this.setToggle(e.navalRangePill, 'hidden', true);
+      this.setToggle(this.heliHudEl, 'hidden', true);
+      this.setToggle(e.heliAirframeTag, 'hidden', true);
+      this.setToggle(e.vehVitals, 'hidden', true);
+      this.setToggle(e.infVitals, 'hidden', true);
+      this.setToggle(e.airstrikeReadyBadge, 'hidden', true);
+      this.setToggle(e.c4ArmedBadge, 'hidden', true);
+      this.setToggle(e.vehRwrAlert, 'hidden', true);
+      this.setToggle(e.aimLockBanner, 'hidden', true);
+      this.setToggle(e.capBanner, 'hidden', true);
+      this.setToggle(e.centerBanner, 'hidden', true);
+      this.setToggle(e.interactPrompt, 'hidden', true);
+      this.setToggle(e.lockDiamond, 'hidden', true);
+      this.setToggle(e.missileLockHud, 'hidden', true);
+      this.setToggle(e.airborneChuteBadge, 'hidden', true);
+      if (e.quickControls) this.setToggle(e.quickControls, 'hidden', true);
+      if (this.lastCrosshairOp !== '0') {
+        this.lastCrosshairOp = '0';
+        e.crosshair.style.opacity = '0';
+      }
+      return;
+    }
+    this.setToggle(this.worldMarkersEl, 'hidden', false);
+    if (e.minimapShell) this.setToggle(e.minimapShell, 'hidden', false);
+
     // Active Vehicle & Mode Classification
     const v = player.currentVehicle;
     const activeWep = player.getActiveWeapon();
@@ -1318,6 +1675,24 @@ export class HUDController {
     const navalHudOn = Boolean(v && isNavalVehicle(v.type));
     const naval1pOn = Boolean(navalHudOn && v?.isFirstPersonCam);
     const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
+
+    // Vehicle Radar Warning Receiver (RWR) Alert when a guided missile is homing on player's vehicle!
+    if (v && incomingMissileDist >= 0) {
+      const urgent = incomingMissileDist < 85;
+      const cmLabel =
+        v.type === 'helicopter' || v.type === 'jet' ? 'FLARES' : v.type === 'submarine' ? 'DECOY' : 'SMOKE';
+      this.setToggle(e.vehRwrAlert, 'hidden', false);
+      this.setToggle(e.vehRwrAlert, 'urgent', urgent);
+      this.setText(e.vehRwrText, `MISSILE INBOUND (${Math.round(incomingMissileDist)}M) — [X] ${cmLabel}`);
+      this.rwrAudioTimer -= dt;
+      if (this.rwrAudioTimer <= 0) {
+        this.rwrAudioTimer = urgent ? 0.24 : 0.48;
+        audio?.playRwrAlert(urgent);
+      }
+    } else {
+      this.setToggle(e.vehRwrAlert, 'hidden', true);
+      this.rwrAudioTimer = 0;
+    }
 
     // Pointer-Lock Tactical Pill (context-aware for infantry, ground, air & naval!)
     const showAimLock = !player.pointerLocked && this.bannerTimer <= 0;
@@ -1427,20 +1802,19 @@ export class HUDController {
     this.setToggle(this.heliHudEl, 'hidden', !heliHudOn);
     this.setToggle(this.heliHudEl, 'heli-1p', Boolean(heliHudOn && v?.isFirstPersonCam));
 
-    // Suppress top-center vehicle tags ONLY when a banner actually occupies that top slot!
-    // (In aircraft & 1P optics #center-banner is hidden, so #heli-airframe-tag stays crisply visible during bannerTimer!)
-    // Keep vehicle top badges visible during flag captures (#capture-banner shifts cleanly below via .in-optic!)
-    this.setToggle(e.jeep1pBadge, 'hidden', !jeep1pOn);
-    this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn);
-    this.setToggle(e.navalVesselTag, 'hidden', !navalHudOn || (!naval1pOn && this.bannerTimer > 0));
-
-    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG/Javelin Scope!
-    if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || anyScoped);
-
     // Never allow center alert banner to obstruct Scopes, 1P Optics, or Air Avionics!
     if (anyScoped || tankOpticOn || heliHudOn || jeep1pOn || naval1pOn) {
       this.setToggle(e.centerBanner, 'hidden', true);
     }
+
+    // Suppress top-center vehicle tags ONLY when #center-banner is actively visible in that top slot!
+    const bannerShowing = this.bannerTimer > 0 && !e.centerBanner.classList.contains('hidden');
+    this.setToggle(e.jeep1pBadge, 'hidden', !jeep1pOn);
+    this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn);
+    this.setToggle(e.navalVesselTag, 'hidden', !navalHudOn || (!naval1pOn && bannerShowing));
+
+    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG/Javelin Scope!
+    if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || anyScoped);
 
     // Generic Infantry Crosshair visibility & spread: hidden in ALL vehicles, ADS, scoped, and swimming!
     const hideCrosshair = Boolean(v) || anyScoped || player.isAds || player.isSwimming;
@@ -1459,7 +1833,7 @@ export class HUDController {
 
     this.rangefinderTimer -= dt;
     const doRangePick = this.rangefinderTimer <= 0;
-    if (doRangePick && (anyScoped || tankOpticOn)) {
+    if (doRangePick && (anyScoped || tankOpticOn || (naval1pOn && !subSonar1p))) {
       this.rangefinderTimer = 0.12;
     }
 
@@ -1540,7 +1914,7 @@ export class HUDController {
       }
     }
 
-    // 3D Screen-Projected IR Seeker Lock-On Target Diamond (works in hip, ADS & Javelin CLU!)
+    // 3D Screen-Projected IR Seeker Lock-On Target Diamond (clamped away from Javelin CLU side readout!)
     const showLockDiamond =
       !v && (player.lockState === 'locking' || player.lockState === 'locked') && Boolean(player.lockTargetVehicleId);
     if (showLockDiamond) {
@@ -1556,8 +1930,18 @@ export class HUDController {
         this.tmpWmProj.y <= this.viewportH - 24;
       this.setToggle(e.lockDiamond, 'hidden', !inBounds);
       if (inBounds) {
-        const lx = Math.round(this.tmpWmProj.x);
-        const ly = Math.round(this.tmpWmProj.y);
+        let lx = Math.round(this.tmpWmProj.x);
+        let ly = Math.round(this.tmpWmProj.y);
+        if (javelinScoped) {
+          // .jav-bezel is min(740px, 62vw); .jav-side-readout sits inside right edge (~140px) & label extends ~105px right of center
+          const bezelHalfW = Math.min(370, this.viewportW * 0.31);
+          const minX = Math.round(this.viewportW * 0.5 - bezelHalfW + 108);
+          const maxX = Math.round(this.viewportW * 0.5 + bezelHalfW - 266);
+          lx = Math.max(minX, Math.min(maxX, lx));
+          const minY = Math.round(this.viewportH * 0.5 - 175);
+          const maxY = Math.round(this.viewportH * 0.5 + 160);
+          ly = Math.max(minY, Math.min(maxY, ly));
+        }
         e.lockDiamond.style.transform = `translate3d(${lx}px, ${ly}px, 0) translate(-50%, -35%)`;
         const isLocked = player.lockState === 'locked';
         this.setToggle(e.lockDiamond, 'locked', isLocked);
@@ -1636,6 +2020,9 @@ export class HUDController {
       const isFwd = !isRev && (spdKmh > 1.5 || v.throttleInput > 0.15);
       this.setText(e.tankOpticGear, isRev ? 'REV' : isFwd ? 'FWD' : 'NEUT');
       this.setClass(e.tankOpticGear, isRev ? 'gear-pill rev' : isFwd ? 'gear-pill fwd' : 'gear-pill neut');
+      const tankOptSmokeReady = v.cmCooldown <= 0;
+      this.setText(e.tankOpticSmoke, tankOptSmokeReady ? '[X] SMOKE' : `SMK ${Math.ceil(v.cmCooldown)}S`);
+      this.setClass(e.tankOpticSmoke, tankOptSmokeReady ? 'smoke-pill ready' : 'smoke-pill cooling');
 
       const relDeg = ((v.turretYaw - v.yaw) * 180) / Math.PI;
       const tankTf = `rotate(${relDeg.toFixed(1)} 40 40)`;
@@ -1689,6 +2076,9 @@ export class HUDController {
       const isFwd = !isRev && (spdKmh > 1.5 || v.throttleInput > 0.15);
       this.setText(e.tank3pGear, isRev ? 'REV' : isFwd ? 'FWD' : 'NEUT');
       this.setClass(e.tank3pGear, isRev ? 'gear-pill rev' : isFwd ? 'gear-pill fwd' : 'gear-pill neut');
+      const tank3pSmokeReady = v.cmCooldown <= 0;
+      this.setText(e.tank3pSmoke, tank3pSmokeReady ? '[X] SMOKE' : `SMK ${Math.ceil(v.cmCooldown)}S`);
+      this.setClass(e.tank3pSmoke, tank3pSmokeReady ? 'smoke-pill ready' : 'smoke-pill cooling');
       this.setToggle(e.tank3pWater, 'hidden', !v.inDeepWater);
 
       const reloadW = `${Math.round(reloadFrac * 100)}%`;
@@ -1793,7 +2183,7 @@ export class HUDController {
           e.navalCtrlBar.innerHTML =
             '<span><b>WASD</b> HELM</span><span><b>SHIFT/CTRL</b> DIVE</span><span><b>LMB</b> TORP</span><span><b>RMB</b> VLS</span><span><b>C</b> SCOPE</span><span><b>T</b> FLIR</span><span><b>X</b> DECOY</span><span><b>E</b> EXIT</span>';
         } else {
-          e.navalCtrlBar.innerHTML = `<span><b>WASD</b> HELM</span><span><b>LMB</b> ${isRu ? '100MM' : '127MM'}</span><span><b>RMB</b> CIWS</span><span><b>C</b> 1P FCS</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>SCROLL</b> ZOOM</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>`;
+          e.navalCtrlBar.innerHTML = `<span><b>WASD</b> HELM</span><span><b>LMB</b> ${isRu ? '100MM' : '127MM'}</span><span><b>RMB</b> CIWS</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>SCROLL</b> ZOOM</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>`;
         }
       }
 
@@ -1816,6 +2206,17 @@ export class HUDController {
         ? 'GUIDED MISSILE CORVETTE'
         : 'AEGIS DESTROYER';
       this.setText(e.navalVesselTag, `${v.name} // ${opticSuffix}`);
+
+      // Live Naval 1P Optical Laser Rangefinder (Warship FCS & Submarine Periscope!)
+      const showNavalRange = naval1pOn && !subSonar1p;
+      this.setToggle(e.navalRangePill, 'hidden', !showNavalRange);
+      if (showNavalRange) {
+        if (doRangePick) {
+          const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 850);
+          this.cachedNavalRange = bestDist < 849 ? `${Math.round(bestDist)}M` : '---M';
+        }
+        this.setText(e.navalRangePill, `RNG ${this.cachedNavalRange}`);
+      }
 
       // Bearing SVG & Speed in Knots
       const relDeg = (((v.turretYaw - v.yaw) * 180) / Math.PI + 540) % 360 - 180;
@@ -1840,9 +2241,17 @@ export class HUDController {
         this.setClass(e.navalGear, isRev ? 'gear-pill rev' : isFwd ? 'gear-pill fwd' : 'gear-pill neut');
       }
 
-      // Submarine Live Depth Readout (both center reticle pill and bottom-right dash badge!)
+      const navalCmReady = v.cmCooldown <= 0;
+      this.setText(
+        e.navalSmokeStatus,
+        navalCmReady ? (isSub ? '[X] DECOY' : '[X] SMOKE') : `${isSub ? 'DCY' : 'SMK'} ${Math.ceil(v.cmCooldown)}S`
+      );
+      this.setClass(e.navalSmokeStatus, navalCmReady ? 'smoke-pill ready' : 'smoke-pill cooling');
+
+      // Submarine Live Depth Readout & Vertical Depth Ladder (0m Surface -> -6m VLS Envelope -> -20m Abyss)
       this.setToggle(e.navalDepthPill, 'hidden', !isSub);
       this.setToggle(e.navalDepthBadge, 'hidden', !isSub);
+      this.setToggle(e.subDepthLadder, 'hidden', !isSub);
       if (isSub) {
         const dStr =
           v.subDepth < 0.8
@@ -1856,6 +2265,15 @@ export class HUDController {
           e.navalDepthBadge,
           v.subDepth < 0.8 ? 'SURF' : v.subDepth <= 6.2 ? `-${v.subDepth.toFixed(0)}M` : `DEEP -${v.subDepth.toFixed(0)}M`
         );
+        const cursorTop = `${Math.max(0, Math.min(100, (v.subDepth / 20) * 100)).toFixed(1)}%`;
+        if (cursorTop !== this.lastSubCursorTop) {
+          this.lastSubCursorTop = cursorTop;
+          e.subDepthCursor.style.top = cursorTop;
+        }
+        this.setText(e.subDepthCursorVal, `${v.subDepth > 0.05 ? '-' : ''}${v.subDepth.toFixed(1)}M`);
+        const vlsOk = v.subDepth <= 6.0;
+        this.setText(e.subVlsZonePill, vlsOk ? 'VLS READY' : 'VLS LOCKED');
+        this.setClass(e.subVlsZonePill, vlsOk ? 'vls-ok' : 'vls-locked');
       }
 
       // Primary & Secondary Naval Weapons Telemetry
@@ -1866,8 +2284,8 @@ export class HUDController {
           this.lastNavalPriW = heatW;
           e.navalPriFill.style.width = heatW;
         }
-        this.setText(e.navalPriLbl, '25MM AUTOCANNON');
-        this.setText(e.navalPriStatus, v.secondaryOverheated ? 'OVERHEAT' : heat > 0.15 ? `${Math.round(heat * 100)}%` : 'READY');
+        this.setText(e.navalPriLbl, '25MM BARREL HEAT');
+        this.setText(e.navalPriStatus, v.secondaryOverheated ? 'OVERHEAT' : heat > 0.15 ? `${Math.round(heat * 100)}%` : 'COOL');
         this.setClass(e.navalPriStatus, v.secondaryOverheated ? 't3p-val overheat' : 't3p-val ready');
         this.setToggle(e.navalPriFill, 'reloading', v.secondaryOverheated);
         this.setText(e.navalReticleStatus, v.secondaryOverheated ? '25MM OVERHEAT' : '25MM / .50 RDY');
@@ -1942,6 +2360,9 @@ export class HUDController {
         this.setToggle(e.navalSecFill, 'warm', warm);
         this.setToggle(e.navalSecFill, 'overheat', v.secondaryOverheated);
       }
+    } else {
+      this.setToggle(e.subDepthLadder, 'hidden', true);
+      this.setToggle(e.navalRangePill, 'hidden', true);
     }
 
     // ==================== ATTACK HELICOPTER & FIGHTER JET AVIONICS HUD ====================
@@ -1965,7 +2386,7 @@ export class HUDController {
         this.lastAirCtrlMode = desiredAirMode;
         e.heliCtrlBar.innerHTML = isJet
           ? `<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-ALPHA</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> ${isRuAir ? '30MM' : '20MM'}</span><span><b>RMB</b> ${isRuAir ? 'KH-29' : 'AGM-65'}</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>`
-          : '<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYCLIC</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB/RMB</b> WPN</span><span><b>H</b> HOVER</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>';
+          : `<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYCLIC</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> 30MM</span><span><b>RMB</b> ${isRuAir ? 'S-8' : 'HYDRA'}</span><span><b>H</b> HOVER</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>`;
       }
 
       const spdKmh = Math.round(Math.abs(v.speedKmh));
@@ -2001,6 +2422,9 @@ export class HUDController {
       }
 
       if (v.rocketsAmmo !== this.lastHeliRocketsCount || v.maxRockets !== this.lastAirMaxRockets) {
+        if (v.maxRockets !== this.lastAirMaxRockets) {
+          e.heliRocketRack.style.gridTemplateColumns = `repeat(${Math.max(1, v.maxRockets)}, 1fr)`;
+        }
         this.lastHeliRocketsCount = v.rocketsAmmo;
         this.lastAirMaxRockets = v.maxRockets;
         this.setText(e.heliRockets, `${v.rocketsAmmo}/${v.maxRockets}`);
@@ -2039,6 +2463,14 @@ export class HUDController {
       const flaresReady = v.cmCooldown <= 0;
       this.setText(e.heliFlare, flaresReady ? 'FLARES: RDY [X]' : `FLARES: ${Math.ceil(v.cmCooldown)}S`);
       this.setToggle(e.heliFlare, 'warn', !flaresReady);
+    }
+
+    // Bottom Right Tactical Infantry Callout Badges (Airstrike Ready & Armed C4)
+    this.setToggle(e.airstrikeReadyBadge, 'hidden', Boolean(v) || !player.airstrikeReady);
+    const armedC4 = !v ? player.armedC4Count : 0;
+    this.setToggle(e.c4ArmedBadge, 'hidden', armedC4 <= 0);
+    if (armedC4 > 0) {
+      this.setText(e.c4ArmedText, `DETONATE C4 (x${armedC4})`);
     }
 
     // Bottom Right Vitals & Weapon
@@ -2107,78 +2539,114 @@ export class HUDController {
       this.setToggle(e.vehArmorFill, 'damaged', pct < 50 && pct >= 25);
       this.setToggle(e.vehArmorFill, 'critical', pct < 25);
       this.setText(e.vehArmorVal, vehArmorW);
-      this.setText(
-        e.vehAmmoPri,
-        v.type === 'tank'
-          ? v.primaryCooldown <= 0
-            ? `${tankCal} READY`
-            : `${tankCal} ${v.primaryCooldown.toFixed(1)}S`
-          : v.type === 'warship'
-          ? v.primaryCooldown <= 0
-            ? `${isRuVeh ? '100MM' : '127MM'} READY`
-            : `${isRuVeh ? '100MM' : '127MM'} ${v.primaryCooldown.toFixed(1)}S`
-          : v.type === 'submarine'
-          ? v.primaryCooldown <= 0
-            ? `TORP RDY • VLS ${v.rocketsAmmo}/${v.maxRockets}`
-            : `TORP ${v.primaryCooldown.toFixed(1)}S`
-          : v.type === 'patrol_boat'
-          ? v.secondaryOverheated
-            ? '25MM OVERHEAT'
-            : '25MM / TWIN .50 RDY'
-          : v.type === 'jet'
-          ? v.secondaryOverheated
-            ? `${isRuVeh ? '30MM' : '20MM'} OVERHEAT`
-            : v.highAlphaActive
-            ? 'HIGH-ALPHA ACTIVE'
-            : `${isRuVeh ? 'KH-29' : 'AGM-65'} ${v.rocketsAmmo}/${v.maxRockets}`
-          : v.type === 'helicopter'
-          ? v.secondaryOverheated
-            ? '30MM OVERHEAT'
-            : `${isRuVeh ? 'S-8' : 'HYDRA'} ${v.rocketsAmmo}/${v.maxRockets}`
-          : v.secondaryOverheated
-          ? '.50 CAL OVERHEAT'
-          : v.isBoosting
-          ? 'TURBO ENGAGED'
-          : '.50 CAL HMG RDY'
-      );
-      this.setText(
-        e.vehCm,
-        v.cmCooldown <= 0
-          ? v.type === 'helicopter' || v.type === 'jet'
-            ? '[X] FLARES RDY'
-            : v.type === 'submarine'
-            ? '[X] DECOY RDY'
-            : '[X] SMOKE RDY'
-          : `[X] ${Math.ceil(v.cmCooldown)}S`
-      );
+
+      // Deduplicate secondary ammo/CM row whenever a dedicated telemetry dash/avionics cluster is already visible!
+      const hasDedicatedVehHud = tankOpticOn || tank3pOn || jeepHudOn || navalHudOn || heliHudOn;
+      this.setToggle(e.vehExtraRow, 'hidden', hasDedicatedVehHud);
+      if (!hasDedicatedVehHud) {
+        this.setText(
+          e.vehAmmoPri,
+          v.type === 'tank'
+            ? v.primaryCooldown <= 0
+              ? `${tankCal} READY`
+              : `${tankCal} ${v.primaryCooldown.toFixed(1)}S`
+            : '.50 CAL HMG RDY'
+        );
+        this.setText(
+          e.vehCm,
+          v.cmCooldown <= 0 ? '[X] SMOKE RDY' : `[X] ${Math.ceil(v.cmCooldown)}S`
+        );
+      }
     } else {
       const slot = player.getActiveSlot();
       const gDef = GADGET_DEFS[player.activeLoadout.gadgetId] ?? CLASSES[player.stats.classId].gadget;
       const hasLauncher = player.slots.length > 2;
       this.setText(e.weaponName, player.isReloading ? 'RELOADING...' : slot.def.name);
-      const fireTag = player.airstrikeReady
-        ? `${slot.def.fireMode} • [5] F-15 STRIKE`
-        : player.isAdsToggled
-        ? `${slot.def.fireMode} • ADS LOCK [V]`
-        : slot.def.fireMode;
+      const fireTag = player.isAdsToggled ? `${slot.def.fireMode} • ADS LOCK [V]` : slot.def.fireMode;
       this.setText(e.fireMode, fireTag);
+
+      // Live Reload Progress Bar + Remaining Seconds
+      this.setToggle(e.hudReloadWrap, 'hidden', !player.isReloading);
+      if (player.isReloading) {
+        const relPct = Math.max(0, Math.min(100, (1 - player.reloadTimer / Math.max(0.1, slot.def.reloadTime)) * 100));
+        const relW = `${Math.round(relPct)}%`;
+        if (relW !== this.lastReloadW) {
+          this.lastReloadW = relW;
+          e.hudReloadFill.style.width = relW;
+        }
+        this.setText(e.hudReloadTime, `${Math.max(0, player.reloadTimer).toFixed(1)}s`);
+      }
+
       this.setText(e.ammoMag, String(slot.mag));
-      this.setToggle(e.ammoMag, 'low', slot.mag <= Math.ceil(slot.def.magSize * 0.25));
+      const isLowAmmo = slot.def.magSize <= 1 ? slot.mag === 0 : slot.mag <= Math.ceil(slot.def.magSize * 0.25);
+      this.setToggle(e.ammoMag, 'low', isLowAmmo);
       this.setText(e.ammoReserve, String(slot.reserve));
 
+      // Gadget Cooldown Sweep & Loadout Slot Strip
       this.setToggle(e.hudSlots, 'has-launcher', hasLauncher);
       this.setToggle(e.slotGadgetItem, 'hidden', !hasLauncher);
       this.setText(e.slotNames[0], player.slots[0]?.def.shortName ?? '');
       this.setText(e.slotNames[1], player.slots[1]?.def.shortName ?? '');
+      const gadgetCooling = player.gadgetCooldown > 0.05;
+      const cdPct = gadgetCooling
+        ? `${Math.max(0, Math.min(100, (player.gadgetCooldown / Math.max(1, gDef.cooldown)) * 100)).toFixed(0)}%`
+        : '0%';
+      const gadgetText = gadgetCooling
+        ? `${Math.ceil(player.gadgetCooldown)}S`
+        : hasLauncher
+        ? `${gDef.shortName}×${player.gadgetCharges}`
+        : `${gDef.shortName} x${player.gadgetCharges}`;
       if (hasLauncher) {
         this.setText(e.slotNames[2], player.slots[2]?.def.shortName ?? '');
-        this.setText(e.slot4Name, `${gDef.shortName} x${player.gadgetCharges}`);
+        this.setText(e.slot4Name, gadgetText);
+        if (this.lastSlot2CdH !== '0%') {
+          this.lastSlot2CdH = '0%';
+          e.slot2Cd.style.height = '0%';
+        }
+        if (this.lastSlot4CdH !== cdPct) {
+          this.lastSlot4CdH = cdPct;
+          e.slot4Cd.style.height = cdPct;
+        }
+        this.setToggle(e.slotItems[2], 'cooling', false);
+        this.setToggle(e.slotGadgetItem, 'cooling', gadgetCooling);
       } else {
-        this.setText(e.slotNames[2], `${gDef.shortName} x${player.gadgetCharges}`);
+        this.setText(e.slotNames[2], gadgetText);
+        if (this.lastSlot2CdH !== cdPct) {
+          this.lastSlot2CdH = cdPct;
+          e.slot2Cd.style.height = cdPct;
+        }
+        if (this.lastSlot4CdH !== '0%') {
+          this.lastSlot4CdH = '0%';
+          e.slot4Cd.style.height = '0%';
+        }
+        this.setToggle(e.slotItems[2], 'cooling', gadgetCooling);
+        this.setToggle(e.slotGadgetItem, 'cooling', false);
       }
       this.setText(e.slotNames[3], `FRAG x${player.grenades}`);
       for (let idx = 0; idx < e.slotItems.length; idx++) {
         this.setToggle(e.slotItems[idx], 'active', idx === player.activeSlot);
+      }
+
+      // Crisp Infantry Stance Indicator SVG (Stand / Crouch / Swim / Parachute)
+      const stanceKey: 'stand' | 'crouch' | 'swim' | 'chute' = player.isParachuting
+        ? 'chute'
+        : player.isSwimming
+        ? 'swim'
+        : player.isCrouching
+        ? 'crouch'
+        : 'stand';
+      if (stanceKey !== this.lastStanceKey) {
+        this.lastStanceKey = stanceKey;
+        e.hudStanceSvg.innerHTML = STANCE_SVG_PATHS[stanceKey];
+        this.setClass(e.hudStanceWrap, stanceKey);
+        e.hudStanceWrap.title =
+          stanceKey === 'chute'
+            ? 'Parachuting'
+            : stanceKey === 'swim'
+            ? 'Swimming'
+            : stanceKey === 'crouch'
+            ? 'Crouching'
+            : 'Standing';
       }
 
       const hpInt = Math.max(0, Math.min(100, Math.ceil(player.hp)));
@@ -2511,7 +2979,9 @@ export class HUDController {
     const cx = cssW * 0.5;
     const cy = cssH * 0.5;
     const v = player.currentVehicle;
-    const isScoped = !v && player.isAds && Boolean(player.getActiveWeapon().isScoped);
+    const activeWep = player.getActiveWeapon();
+    const isScoped = !v && player.isAds && Boolean(activeWep.isScoped);
+    const javelinScoped = Boolean(isScoped && activeWep.scopeType === 'javelin');
     const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
@@ -2557,7 +3027,7 @@ export class HUDController {
       // Protect bottom-left Minimap & bottom-right Vitals + Vehicle Dash Clusters
       if (px < 248 && py > cssH - 278) return false;
       const rightPanelH = tank3pOn || jeepHudOn || navalHudOn ? 278 : 168;
-      if (px > cssW - 338 && py > cssH - rightPanelH) return false;
+      if (px > cssW - 368 && py > cssH - rightPanelH) return false;
       return true;
     };
 
@@ -2669,49 +3139,52 @@ export class HUDController {
     };
 
     const now = performance.now() * 0.001;
+    const deepSubmerged = Boolean(v && v.type === 'submarine' && v.subDepth > 6.2);
 
-    for (let bi = 0; bi < ai.bots.length; bi++) {
-      const bot = ai.bots[bi];
-      if (!bot.alive || bot.vehicle) continue;
-      const dist = Vector3.Distance(player.position, bot.position);
-      if (dist > 155) continue;
+    if (!deepSubmerged) {
+      for (let bi = 0; bi < ai.bots.length; bi++) {
+        const bot = ai.bots[bi];
+        if (!bot.alive || bot.vehicle) continue;
+        const dist = Vector3.Distance(player.position, bot.position);
+        if (dist > 155) continue;
 
-      // Reject by cheap team/range/spotted checks BEFORE running expensive LOS raycast!
-      const explicitlySpotted = bot.spottedUntil > now;
-      const maybeRu = bot.stats.team === 'RU' && (explicitlySpotted || dist < 48);
-      const maybeUs = bot.stats.team === 'US' && dist < 85;
-      if (!maybeRu && !maybeUs) continue;
+        // Reject by cheap team/range/spotted checks BEFORE running expensive LOS raycast!
+        const explicitlySpotted = bot.spottedUntil > now;
+        const maybeRu = bot.stats.team === 'RU' && (explicitlySpotted || dist < 48);
+        const maybeUs = bot.stats.team === 'US' && dist < 85;
+        if (!maybeRu && !maybeUs) continue;
 
-      this.tmpWmPos.set(bot.position.x, bot.position.y + 2.2, bot.position.z);
-      this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
-      const invLen = 1 / (this.tmpWmDelta.length() || 1);
-      const forwardDot =
-        (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
-      if (forwardDot <= 0.14) continue;
+        this.tmpWmPos.set(bot.position.x, bot.position.y + 2.2, bot.position.z);
+        this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
+        const invLen = 1 / (this.tmpWmDelta.length() || 1);
+        const forwardDot =
+          (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
+        if (forwardDot <= 0.14) continue;
 
-      Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
-      if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 16)) continue;
+        Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
+        if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 16)) continue;
 
-      if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
-      const isVisibleRu = maybeRu;
-      const isNearbyUs = maybeUs;
+        if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
+        const isVisibleRu = maybeRu;
+        const isNearbyUs = maybeUs;
 
-      const m = allocMarker();
-      this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
-      const cDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
-      if (isNearbyUs) {
-        const fOp = player.isAds && cDist < 120 ? '0.18' : cDist < 65 ? '0.35' : '0.92';
-        if (m.style.opacity !== fOp) m.style.opacity = fOp;
-      }
-      const stateKey = isVisibleRu ? 'ru-spot' : 'us-fr';
-      if (m.dataset.stateKey !== stateKey) {
-        m.dataset.stateKey = stateKey;
-        if (isVisibleRu) {
-          m.className = 'wm-spot';
-          m.innerHTML = `<span class="wm-spot-dorito"></span>`;
-        } else {
-          m.className = 'wm-friendly';
-          m.innerHTML = '';
+        const m = allocMarker();
+        this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
+        const cDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
+        if (isNearbyUs) {
+          const fOp = player.isAds && cDist < 120 ? '0.18' : cDist < 65 ? '0.35' : '0.92';
+          if (m.style.opacity !== fOp) m.style.opacity = fOp;
+        }
+        const stateKey = isVisibleRu ? 'ru-spot' : 'us-fr';
+        if (m.dataset.stateKey !== stateKey) {
+          m.dataset.stateKey = stateKey;
+          if (isVisibleRu) {
+            m.className = 'wm-spot';
+            m.innerHTML = `<span class="wm-spot-dorito"></span>`;
+          } else {
+            m.className = 'wm-friendly';
+            m.innerHTML = '';
+          }
         }
       }
     }
@@ -2720,34 +3193,37 @@ export class HUDController {
     const vehCandidates = this.vehCandidatesBuf;
     vehCandidates.length = 0;
 
-    for (let vi = 0; vi < vehicles.vehicles.length; vi++) {
-      const veh = vehicles.vehicles[vi];
-      if (!veh.alive || veh === player.currentVehicle) continue;
-      if (veh.type === 'submarine' && veh.subDepth > 2.5 && veh.team === 'RU' && veh.spottedUntil < now) continue;
-      const dist = Vector3.Distance(player.position, veh.position);
-      const maxTagDist = isNavalVehicle(veh.type) ? 260 : 185;
-      if (dist > maxTagDist) continue;
+    if (!javelinScoped) {
+      for (let vi = 0; vi < vehicles.vehicles.length; vi++) {
+        const veh = vehicles.vehicles[vi];
+        if (!veh.alive || veh === player.currentVehicle) continue;
+        if (deepSubmerged && !isNavalVehicle(veh.type)) continue;
+        if (veh.type === 'submarine' && veh.subDepth > 2.5 && veh.team === 'RU' && veh.spottedUntil < now) continue;
+        const dist = Vector3.Distance(player.position, veh.position);
+        const maxTagDist = isNavalVehicle(veh.type) ? 260 : 185;
+        if (dist > maxTagDist) continue;
 
-      const spotted = veh.spottedUntil > now;
-      if (veh.team === 'RU' && !spotted && dist > (isNavalVehicle(veh.type) ? 145 : 95)) continue;
+        const spotted = veh.spottedUntil > now;
+        if (veh.team === 'RU' && !spotted && dist > (isNavalVehicle(veh.type) ? 145 : 95)) continue;
 
-      this.tmpWmPos.set(veh.position.x, veh.position.y + veh.height + 1.6, veh.position.z);
-      this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
-      const invLen = 1 / (this.tmpWmDelta.length() || 1);
-      const forwardDot =
-        (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
-      if (forwardDot <= 0.14) continue;
+        this.tmpWmPos.set(veh.position.x, veh.position.y + veh.height + 1.6, veh.position.z);
+        this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
+        const invLen = 1 / (this.tmpWmDelta.length() || 1);
+        const forwardDot =
+          (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
+        if (forwardDot <= 0.14) continue;
 
-      Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
-      if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 68)) continue;
+        Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
+        if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 96)) continue;
 
-      const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
-      if (isScoped && centerDist < 240) continue;
-      if (player.isAds && centerDist < 120) continue;
+        const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
+        if (isScoped && centerDist < 240) continue;
+        if (player.isAds && centerDist < 120) continue;
 
-      if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
+        if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
 
-      vehCandidates.push({ veh, x: this.tmpWmProj.x, y: this.tmpWmProj.y, dist, centerDist });
+        vehCandidates.push({ veh, x: this.tmpWmProj.x, y: this.tmpWmProj.y, dist, centerDist });
+      }
     }
 
     vehCandidates.sort((a, b) => a.dist - b.dist);

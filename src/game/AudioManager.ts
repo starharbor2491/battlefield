@@ -874,6 +874,35 @@ export class AudioManager {
     }
   }
 
+  /** Synthesized military cockpit/naval Radar Warning Receiver (RWR) inbound missile alert chirp */
+  public playRwrAlert(urgent = false): void {
+    if (!this.canEmitVoice('rwr_alert', urgent ? 190 : 380, true)) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const freqs = urgent ? [1760, 2340] : [1320, 1760];
+    for (let i = 0; i < 2; i++) {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      const t0 = now + i * (urgent ? 0.068 : 0.11);
+      const dur = urgent ? 0.048 : 0.072;
+      osc.frequency.setValueAtTime(freqs[i], t0);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.085, t0 + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = freqs[i];
+      bp.Q.value = 3.5;
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(this.masterGain);
+      this.trackVoice(osc, g);
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    }
+  }
+
   private startAmbientWarzone(): void {
     if (this.ambientStarted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     this.ambientStarted = true;

@@ -19,6 +19,7 @@ import {
   CLASSES,
   ClassId,
   CombatantStats,
+  DeathRecapInfo,
   GADGET_DEFS,
   GameSettings,
   HQ_SPAWNS,
@@ -134,6 +135,12 @@ export class PlayerController {
   public damageFlash = 0;
   public lastDamageAngle = 0;
   public lastDamageTimer = 0;
+  public readonly damageIndicators: { worldYaw: number; timer: number; maxTimer: number }[] = [
+    { worldYaw: 0, timer: 0, maxTimer: 1.2 },
+    { worldYaw: 0, timer: 0, maxTimer: 1.2 },
+    { worldYaw: 0, timer: 0, maxTimer: 1.2 },
+    { worldYaw: 0, timer: 0, maxTimer: 1.2 },
+  ];
   public screenShake = 0;
   public outOfCombatTimer = 0;
   public airstrikeReady = false;
@@ -193,9 +200,33 @@ export class PlayerController {
 
   public onScoreEvent?: (label: string, points: number, isKill?: boolean) => void;
   public onBanner?: (kicker: string, title: string, alert?: boolean) => void;
-  public onPlayerDied?: (killerName: string, weaponName: string, isSelfKill?: boolean) => void;
+  public onPlayerDied?: (recap: DeathRecapInfo) => void;
   public onCallAirstrike?: (targetPos: Vector3) => boolean;
   public onDetonateC4?: () => number;
+
+  public get armedC4Count(): number {
+    return this.ballistics.getPlayerC4Count();
+  }
+
+  private pushDamageDirection(incomingWorldYaw: number): void {
+    // Reuse an existing slot pointing within 28 deg, otherwise pick the slot with smallest remaining timer
+    let bestIdx = 0;
+    let lowestTimer = Infinity;
+    for (let i = 0; i < this.damageIndicators.length; i++) {
+      const slot = this.damageIndicators[i];
+      if (slot.timer > 0 && Math.abs(wrapAnglePi(slot.worldYaw - incomingWorldYaw)) < 0.48) {
+        slot.worldYaw = incomingWorldYaw;
+        slot.timer = slot.maxTimer;
+        return;
+      }
+      if (slot.timer < lowestTimer) {
+        lowestTimer = slot.timer;
+        bestIdx = i;
+      }
+    }
+    this.damageIndicators[bestIdx].worldYaw = incomingWorldYaw;
+    this.damageIndicators[bestIdx].timer = this.damageIndicators[bestIdx].maxTimer;
+  }
 
   constructor(
     private scene: Scene,
@@ -220,7 +251,7 @@ export class PlayerController {
       height: 1.82,
       alive: false,
       isPlayer: true,
-      onHit: (damage, _hs, attackerId, weaponName, hitDir) => {
+      onHit: (damage, hs, attackerId, weaponName, hitDir) => {
         if (!this.alive) return;
         this.hp -= damage;
         this.damageFlash = 0.85;
@@ -229,7 +260,8 @@ export class PlayerController {
 
         const incomingYaw = Math.atan2(-hitDir.x, -hitDir.z);
         this.lastDamageAngle = incomingYaw - this.yaw;
-        this.lastDamageTimer = 1.1;
+        this.lastDamageTimer = 1.2;
+        this.pushDamageDirection(incomingYaw);
 
         if (this.hp <= 0) {
           this.hp = 0;
@@ -241,10 +273,34 @@ export class PlayerController {
           this.viewModel.setVisible(false);
           this.releasePointerLock();
           if (attackerId === 'player') {
-            this.onPlayerDied?.(this.stats.name, weaponName, true);
+            this.onPlayerDied?.({
+              killerName: this.stats.name,
+              killerTeam: 'US',
+              weaponName,
+              distanceMeters: 0,
+              killerHp: 0,
+              killerMaxHp: 100,
+              headshot: false,
+              isVehicleKill: false,
+              isSelfKill: true,
+              killerPos: null,
+            });
           } else {
             const bot = this.ai.bots.find((b) => b.id === attackerId);
-            this.onPlayerDied?.(bot ? bot.stats.name : 'ENEMY FORCES', weaponName, false);
+            const kPos = bot ? bot.position.clone() : null;
+            const distM = kPos ? Math.round(Vector3.Distance(this.position, kPos)) : 0;
+            this.onPlayerDied?.({
+              killerName: bot ? bot.stats.name : 'ENEMY FORCES',
+              killerTeam: bot ? bot.stats.team : 'RU',
+              weaponName,
+              distanceMeters: distM,
+              killerHp: bot ? Math.max(0, Math.round(bot.hp)) : 100,
+              killerMaxHp: bot ? Math.round(bot.maxHp) : 100,
+              headshot: hs,
+              isVehicleKill: Boolean(bot?.vehicle),
+              isSelfKill: false,
+              killerPos: kPos,
+            });
           }
         }
       },
@@ -611,12 +667,14 @@ export class PlayerController {
 
       if (rawDx === 0 && rawDy === 0) return;
 
-      // Smoothly scale sensitivity with live optical zoom FOV (matching UTG feel across 1x–16x magnification!)
+      // Smoothly scale sensitivity with live optical zoom FOV + dedicated ADS multiplier (matching UTG feel across 1x–16x!)
       const liveFovDeg = (this.camera.fov * 180) / Math.PI;
       const liveRatio = Math.max(0.08, Math.min(1.0, liveFovDeg / Math.max(45, this.settings.fov)));
       const fovScale = liveRatio < 0.96 ? liveRatio * (0.90 + 0.10 * liveRatio) : 1.0;
-      const baseSens = 0.0052 * this.settings.sensitivity * fovScale;
+      const adsMult = !this.currentVehicle && this.isAds ? this.settings.adsSensMult : 1.0;
+      const baseSens = 0.0052 * this.settings.sensitivity * fovScale * adsMult;
       const invY = this.settings.invertY ? -1 : 1;
+      const flightInvY = this.settings.invertFlightY ? -1 : 1;
 
       if (this.currentVehicle) {
         const isAircraft = this.currentVehicle.type === 'helicopter' || this.currentVehicle.type === 'jet';
@@ -630,7 +688,7 @@ export class PlayerController {
           // UTG 360° unclamped aircraft flight cursor + R-hold Mouse Roll!
           const airSens = baseSens * 1.15;
           const adx = rawDx * airSens;
-          const ady = rawDy * airSens * invY;
+          const ady = rawDy * airSens * flightInvY;
           if (this.keys.has('KeyR')) {
             this.flightRollDelta -= adx;
           } else {
@@ -1839,6 +1897,11 @@ export class PlayerController {
     }
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 1.9);
     if (this.lastDamageTimer > 0) this.lastDamageTimer = Math.max(0, this.lastDamageTimer - dt);
+    for (let di = 0; di < this.damageIndicators.length; di++) {
+      if (this.damageIndicators[di].timer > 0) {
+        this.damageIndicators[di].timer = Math.max(0, this.damageIndicators[di].timer - dt);
+      }
+    }
     if (this.suppression > 0) this.suppression = Math.max(0, this.suppression - dt * 0.45);
     if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 2.6);
     if (this.coyoteTimer > 0) this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
@@ -1872,10 +1935,34 @@ export class PlayerController {
         this.clearInputs();
         this.releasePointerLock();
         if (v.lastAttackerId === 'player' || v.lastWeaponName === 'DEEP WATER SUBMERSION') {
-          this.onPlayerDied?.(this.stats.name, v.lastWeaponName || 'VEHICLE DESTROYED', true);
+          this.onPlayerDied?.({
+            killerName: this.stats.name,
+            killerTeam: 'US',
+            weaponName: v.lastWeaponName || 'VEHICLE DESTROYED',
+            distanceMeters: 0,
+            killerHp: 0,
+            killerMaxHp: 100,
+            headshot: false,
+            isVehicleKill: true,
+            isSelfKill: true,
+            killerPos: null,
+          });
         } else {
           const killerBot = v.lastAttackerId ? this.ai.bots.find((b) => b.id === v.lastAttackerId) : null;
-          this.onPlayerDied?.(killerBot?.stats.name ?? 'ENEMY FORCES', v.lastWeaponName || 'VEHICLE DESTROYED', false);
+          const kPos = killerBot ? killerBot.position.clone() : null;
+          const distM = kPos ? Math.round(Vector3.Distance(this.position, kPos)) : 0;
+          this.onPlayerDied?.({
+            killerName: killerBot?.stats.name ?? 'ENEMY FORCES',
+            killerTeam: killerBot?.stats.team ?? 'RU',
+            weaponName: v.lastWeaponName || 'VEHICLE DESTROYED',
+            distanceMeters: distM,
+            killerHp: killerBot ? Math.max(0, Math.round(killerBot.hp)) : 100,
+            killerMaxHp: killerBot ? Math.round(killerBot.maxHp) : 100,
+            headshot: false,
+            isVehicleKill: true,
+            isSelfKill: false,
+            killerPos: kPos,
+          });
         }
         return;
       }

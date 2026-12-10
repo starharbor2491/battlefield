@@ -21,6 +21,7 @@ import { AudioManager } from './AudioManager';
 import {
   ARCHIPELAGO_BRIDGES,
   ClassId,
+  DeathRecapInfo,
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
@@ -54,9 +55,11 @@ export class BattlefieldGame {
   public settings: GameSettings = {
     quality: 'high',
     sensitivity: 1.2,
+    adsSensMult: 0.65,
     fov: 78,
     volume: 0.75,
     invertY: false,
+    invertFlightY: false,
   };
 
   public audio: AudioManager;
@@ -83,6 +86,10 @@ export class BattlefieldGame {
   private elapsedSec = 0;
   private menuOrbitAngle = -2.35;
   private scoreboardOpen = false;
+  private pauseReturnPhase: 'PLAYING' | 'DEPLOY' = 'PLAYING';
+  private deathRecapTimer = 0;
+  private readonly deathRecapDuration = 2.6;
+  private deathKillerPos: Vector3 | null = null;
   private smoothedFps = 60;
   private lastThermalState = false;
   private lastUnderwaterState = false;
@@ -138,11 +145,32 @@ export class BattlefieldGame {
         this.audio.unlock();
         this.deployPlayer(classId, spawnId, loadout);
       },
+      onOpenSettingsFromDeploy: () => {
+        this.pauseReturnPhase = 'DEPLOY';
+        this.hud.setPauseContext(true);
+        this.setPhase('PAUSED');
+      },
+      onDeathDeployNow: () => {
+        this.deathRecapTimer = 0;
+        this.deathKillerPos = null;
+        this.hud.hideDeathRecap();
+        this.setPhase('DEPLOY');
+      },
+      onToggleGameOverScoreboard: (show) => {
+        this.scoreboardOpen = show;
+        this.hud.setScoreboardVisible(show, this.conquest, this.player, this.ai, true);
+      },
       onResume: () => {
-        this.setPhase('PLAYING');
-        this.player.requestPointerLock();
+        const target = this.pauseReturnPhase;
+        this.setPhase(target, target === 'DEPLOY');
+        if (target === 'PLAYING') {
+          this.player.requestPointerLock();
+        }
       },
       onRedeploy: () => {
+        this.deathRecapTimer = 0;
+        this.deathKillerPos = null;
+        this.hud.hideDeathRecap();
         this.player.forceLeaveVehicle();
         this.player.clearInputs();
         this.syncThermalPostFX(false);
@@ -153,6 +181,9 @@ export class BattlefieldGame {
         this.setPhase('DEPLOY');
       },
       onReturnMenu: () => {
+        this.deathRecapTimer = 0;
+        this.deathKillerPos = null;
+        this.hud.hideDeathRecap();
         this.player.forceLeaveVehicle();
         this.player.clearInputs();
         this.syncThermalPostFX(false);
@@ -327,20 +358,21 @@ export class BattlefieldGame {
       this.hud.pushScoreEvent(label, pts, isKill);
     };
     this.player.onBanner = (k, t, alert) => this.hud.showCenterBanner(k, t, alert);
-    this.player.onPlayerDied = (killer, weapon, isSelfKill = false) => {
+    this.player.onPlayerDied = (recap: DeathRecapInfo) => {
+      this.player.clearInputs();
+      this.player.releasePointerLock();
       this.conquest.deductTicket('US', 1);
-      if (isSelfKill) {
-        this.hud.pushKillFeed(this.player.stats.name, 'US', this.player.stats.name, 'US', weapon, false);
-        this.hud.showCenterBanner('KILLED IN ACTION', `SELF-ELIMINATED [${weapon}]`, true);
-      } else {
-        this.hud.pushKillFeed(killer, 'RU', this.player.stats.name, 'US', weapon, false);
-        this.hud.showCenterBanner('KILLED IN ACTION', `ELIMINATED BY ${killer} [${weapon}]`, true);
-      }
-      this.scheduleMatchTimer(() => {
-        if (this.phase === 'PLAYING' && !this.player.alive) {
-          this.setPhase('DEPLOY');
-        }
-      }, 2200);
+      this.hud.pushKillFeed(
+        recap.killerName,
+        recap.killerTeam,
+        this.player.stats.name,
+        'US',
+        recap.weaponName,
+        recap.headshot
+      );
+      this.deathRecapTimer = this.deathRecapDuration;
+      this.deathKillerPos = recap.killerPos ? recap.killerPos.clone() : null;
+      this.hud.showDeathRecap(recap, this.deathRecapDuration);
     };
     this.player.onCallAirstrike = (targetPos) => {
       const ok = this.world.callAirstrike(targetPos);
@@ -744,9 +776,9 @@ export class BattlefieldGame {
     }
   }
 
-  public setPhase(phase: GamePhase): void {
+  public setPhase(phase: GamePhase, preserveVehSelection = false): void {
     this.phase = phase;
-    this.hud.setPhase(phase);
+    this.hud.setPhase(phase, preserveVehSelection);
     if (phase !== 'PLAYING') {
       this.scoreboardOpen = false;
       this.syncThermalPostFX(false);
@@ -761,6 +793,9 @@ export class BattlefieldGame {
   }
 
   public deployPlayer(classId: ClassId, spawnId: string, loadout?: PlayerLoadout): void {
+    this.deathRecapTimer = 0;
+    this.deathKillerPos = null;
+    this.hud.hideDeathRecap();
     const activeLoadout = loadout ?? this.hud.getSelectedLoadout(classId);
     let sx = HQ_SPAWNS.US.x + 6;
     let sz = HQ_SPAWNS.US.z + 6;
@@ -858,6 +893,8 @@ export class BattlefieldGame {
       window.clearTimeout(tid);
     }
     this.matchTimers.clear();
+    this.deathRecapTimer = 0;
+    this.deathKillerPos = null;
     this.audio.cancelPendingEffects();
     this.player.forceLeaveVehicle();
     this.syncThermalPostFX(false);
@@ -875,18 +912,53 @@ export class BattlefieldGame {
   }
 
   private handleGlobalKeys(e: KeyboardEvent): void {
-    if (e.code === 'Space' && this.phase === 'DEPLOY' && !e.repeat) {
-      e.preventDefault();
-      this.audio.unlock();
-      this.deployPlayer(this.hud.selectedClass, this.hud.selectedSpawnId, this.hud.getSelectedLoadout());
-      return;
+    if (e.code === 'Space' && !e.repeat) {
+      if (this.phase === 'PLAYING' && !this.player.alive && this.deathRecapTimer > 0) {
+        e.preventDefault();
+        this.deathRecapTimer = 0;
+        this.deathKillerPos = null;
+        this.hud.hideDeathRecap();
+        this.setPhase('DEPLOY');
+        return;
+      }
+      if (this.phase === 'DEPLOY') {
+        const active = document.activeElement as HTMLElement | null;
+        if (
+          active &&
+          (active.id === 'btn-deploy-settings' ||
+            active.id === 'btn-deploy-menu' ||
+            active.tagName === 'SELECT' ||
+            active.tagName === 'INPUT')
+        ) {
+          return;
+        }
+        e.preventDefault();
+        this.audio.unlock();
+        this.deployPlayer(this.hud.selectedClass, this.hud.selectedSpawnId, this.hud.getSelectedLoadout());
+        return;
+      }
     }
     if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
+      if (this.phase === 'GAMEOVER' && this.scoreboardOpen) {
+        this.scoreboardOpen = false;
+        this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai, true);
+        return;
+      }
       if (this.phase === 'PLAYING') {
+        if (!this.player.alive) return;
+        this.pauseReturnPhase = 'PLAYING';
+        this.hud.setPauseContext(false);
+        this.setPhase('PAUSED');
+      } else if (this.phase === 'DEPLOY') {
+        this.pauseReturnPhase = 'DEPLOY';
+        this.hud.setPauseContext(true);
         this.setPhase('PAUSED');
       } else if (this.phase === 'PAUSED') {
-        this.setPhase('PLAYING');
-        this.player.requestPointerLock();
+        const target = this.pauseReturnPhase;
+        this.setPhase(target, target === 'DEPLOY');
+        if (target === 'PLAYING') {
+          this.player.requestPointerLock();
+        }
       }
       return;
     }
@@ -945,7 +1017,12 @@ export class BattlefieldGame {
   private readonly onJetFlybyCb = () => this.audio.playJetFlyby();
   private readonly onAirstrikeBombsCb = (strikeTarget: Vector3) => this.executeAirstrikeBombs(strikeTarget);
   private readonly onPlayerSuppressCb = (amt: number) => this.player.addSuppression(amt);
-  private readonly onPlayerShakeCb = (amt: number) => this.player.addScreenShake(amt);
+  private readonly onPlayerShakeCb = (amt: number) => {
+    this.player.addScreenShake(amt);
+    if (amt >= 0.42 && this.phase === 'PLAYING' && this.player.alive) {
+      this.hud.triggerConcussionFlash(Math.min(1, amt));
+    }
+  };
   private readonly onObjectiveCapturedCb = (obj: any, newOwner: 'US' | 'RU', playerInside: boolean) => {
     const capRad = obj.def.radius + 5;
     for (let i = 0; i < this.ai.bots.length; i++) {
@@ -1091,6 +1168,9 @@ export class BattlefieldGame {
       const playerObj = this.conquest.update(dt, this.elapsedSec, this.cachedCombatants, this.onObjectiveCapturedCb);
 
       if (this.conquest.winner && (this.phase === 'PLAYING' || this.phase === 'DEPLOY')) {
+        this.deathRecapTimer = 0;
+        this.deathKillerPos = null;
+        this.hud.hideDeathRecap();
         this.player.forceLeaveVehicle();
         this.syncThermalPostFX(false);
         this.syncUnderwaterPostFX(false);
@@ -1122,37 +1202,63 @@ export class BattlefieldGame {
         this.camera.fov = (52 * Math.PI) / 180;
         this.hud.updateDeployScreen(this.conquest, this.terrain, this.ai, this.vehicles, dt);
       } else if (this.phase === 'PLAYING') {
-        const cv = this.player.currentVehicle;
-        const javelinCluOn = Boolean(
-          !cv &&
-            this.player.alive &&
-            this.player.isAds &&
-            this.player.slots.length > 0 &&
-            this.player.getActiveWeapon().scopeType === 'javelin'
-        );
-        const thermalOn =
-          javelinCluOn ||
-          Boolean(
-            cv &&
-              cv.isFirstPersonCam &&
-              cv.isThermalOptic &&
-              (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
+        // Tactical Death Recap Killcam countdown & killer camera drift
+        if (!this.player.alive && this.deathRecapTimer > 0) {
+          this.deathRecapTimer -= dt;
+          if (this.deathKillerPos) {
+            (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+            this.camera.upVector.set(0, 1, 0);
+            this.camera.position.y = Math.max(
+              this.terrain.getHeightAt(this.camera.position.x, this.camera.position.z) + 0.85,
+              this.camera.position.y + dt * 0.85
+            );
+            this.camera.setTarget(this.deathKillerPos);
+          }
+          this.hud.updateDeathRecap(this.deathRecapTimer, this.deathRecapDuration);
+          if (this.deathRecapTimer <= 0) {
+            this.deathKillerPos = null;
+            this.hud.hideDeathRecap();
+            this.setPhase('DEPLOY');
+          }
+        }
+
+        if (this.phase === 'PLAYING') {
+          const cv = this.player.currentVehicle;
+          const javelinCluOn = Boolean(
+            !cv &&
+              this.player.alive &&
+              this.player.isAds &&
+              this.player.slots.length > 0 &&
+              this.player.getActiveWeapon().scopeType === 'javelin'
           );
-        const underwaterOn = !thermalOn && this.camera.position.y < this.terrain.waterLevel - 0.08;
-        this.syncThermalPostFX(thermalOn);
-        this.syncUnderwaterPostFX(underwaterOn);
-        this.hud.updateCombatHUD(
-          dt,
-          this.smoothedFps,
-          this.conquest,
-          playerObj,
-          this.player,
-          this.terrain,
-          this.destruction,
-          this.ai,
-          this.vehicles,
-          this.camera
-        );
+          const thermalOn =
+            javelinCluOn ||
+            Boolean(
+              cv &&
+                cv.isFirstPersonCam &&
+                cv.isThermalOptic &&
+                (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
+            );
+          const underwaterOn = !thermalOn && this.camera.position.y < this.terrain.waterLevel - 0.08;
+          this.syncThermalPostFX(thermalOn);
+          this.syncUnderwaterPostFX(underwaterOn);
+          const incomingMissileDist =
+            cv && this.player.alive ? this.ballistics.getIncomingMissileDistance(cv.id, cv.position) : -1;
+          this.hud.updateCombatHUD(
+            dt,
+            this.smoothedFps,
+            this.conquest,
+            playerObj,
+            this.player,
+            this.terrain,
+            this.destruction,
+            this.ai,
+            this.vehicles,
+            this.camera,
+            incomingMissileDist,
+            this.audio
+          );
+        }
       }
 
       // Only re-run vehicle visibility when camera jumped/zoom-toggled since vehicles.update() (eliminates duplicate loop!)
@@ -1423,6 +1529,9 @@ export class BattlefieldGame {
         this.player.pitch = pitch;
       },
       healPlayer: () => {
+        this.deathRecapTimer = 0;
+        this.deathKillerPos = null;
+        this.hud.hideDeathRecap();
         this.player.hp = this.player.maxHp;
         this.player.alive = true;
         this.player.stats.alive = true;
@@ -1651,6 +1760,42 @@ export class BattlefieldGame {
         );
       },
       resetMatch: () => this.resetMatch(),
+      getSettings: () => ({ ...this.settings }),
+      openPause: (fromDeploy = false) => {
+        this.pauseReturnPhase = fromDeploy ? 'DEPLOY' : 'PLAYING';
+        this.hud.setPauseContext(fromDeploy);
+        this.setPhase('PAUSED');
+      },
+      simulateDeathRecap: (headshot = true) => {
+        const killer = this.ai.bots.find((b) => b.alive && b.stats.team === 'RU');
+        this.player.hp = 0;
+        this.player.alive = false;
+        this.player.stats.alive = false;
+        this.player.forceLeaveVehicle();
+        this.viewModel.setVisible(false);
+        this.player.onPlayerDied?.({
+          killerName: killer?.stats.name ?? 'SGT. VOLKOV [ALPHA-2]',
+          killerTeam: 'RU',
+          weaponName: 'AK-12M',
+          distanceMeters: 64,
+          killerHp: 74,
+          killerMaxHp: 100,
+          headshot,
+          isVehicleKill: false,
+          isSelfKill: false,
+          killerPos: killer ? killer.position.clone() : this.player.position.add(new Vector3(12, 2, 18)),
+        });
+      },
+      simulateGameOver: (winner: 'US' | 'RU' = 'US') => {
+        this.deathRecapTimer = 0;
+        this.deathKillerPos = null;
+        this.hud.hideDeathRecap();
+        this.player.forceLeaveVehicle();
+        this.syncThermalPostFX(false);
+        this.syncUnderwaterPostFX(false);
+        this.hud.showGameOver(winner, this.conquest, this.player);
+        this.setPhase('GAMEOVER');
+      },
       setCamera: (x: number, y: number, z: number, tx: number, ty: number, tz: number) => {
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);

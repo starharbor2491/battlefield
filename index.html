@@ -205,7 +205,10 @@
             <span id="tank-optic-speed">00</span>
             <span class="optic-drive-unit">KM/H</span>
           </div>
-          <span id="tank-optic-gear" class="gear-pill neut">NEUT</span>
+          <div class="optic-gear-row">
+            <span id="tank-optic-gear" class="gear-pill neut">NEUT</span>
+            <span id="tank-optic-smoke" class="smoke-pill ready">[X] SMOKE</span>
+          </div>
         </div>
         <div class="optic-hull-widget">
           <svg viewBox="0 0 80 80" width="54" height="54">
@@ -436,8 +439,22 @@
       </svg>
       <div class="naval-reticle-readout">
         <span id="naval-reticle-status">127MM RDY</span>
+        <span id="naval-range-pill" class="hidden">RNG ---M</span>
         <span id="naval-depth-pill" class="hidden">SURFACE 0.0M</span>
       </div>
+    </div>
+    <!-- Submarine Vertical Depth Ladder & VLS Launch Envelope (0m Surface -> -6m VLS Max -> -20m Abyss) -->
+    <div id="sub-depth-ladder" class="hidden">
+      <div class="sdl-head">DEPTH</div>
+      <div class="sdl-scale">
+        <div class="sdl-vls-zone" title="VLS Cruise Missile Launch Depth (0m to -6m)"></div>
+        <span class="sdl-tick" style="top:0%">0M</span>
+        <span class="sdl-tick vls-mark" style="top:30%">-6M VLS</span>
+        <span class="sdl-tick" style="top:60%">-12M</span>
+        <span class="sdl-tick" style="top:100%">-20M</span>
+        <div id="sub-depth-cursor"><span id="sub-depth-cursor-val">0.0M</span></div>
+      </div>
+      <div id="sub-vls-zone-pill" class="vls-ok">VLS READY</div>
     </div>
     <div class="veh-ctrl-dock">
       <div class="veh-ctrl-bar naval-bar" id="naval-ctrl-bar">
@@ -496,6 +513,13 @@
       </div>
     </div>
 
+    <!-- Vehicle Radar Warning Receiver (RWR) Incoming Guided Missile Alert -->
+    <div id="veh-rwr-alert" class="hidden">
+      <span class="rwr-tri">▲</span>
+      <span id="veh-rwr-text">MISSILE INBOUND — [X] FLARES / DECOY</span>
+      <span class="rwr-tri">▲</span>
+    </div>
+
     <!-- Top Right: Kill Feed & Telemetry -->
     <div class="hud-top-right">
       <div class="hud-match-meta">
@@ -506,7 +530,7 @@
       <div id="kill-feed"></div>
     </div>
 
-    <!-- Center Crosshair, Hitmarker, Directional Damage, Prompts -->
+    <!-- Center Crosshair, Hitmarker, 4-Slot Multi-Directional SVG Damage Wedges -->
     <div class="hud-center-reticle">
       <div id="crosshair">
         <span class="ch-tick ch-top"></span>
@@ -521,7 +545,14 @@
         <span class="hm-line hm-bl"></span>
         <span class="hm-line hm-br"></span>
       </div>
-      <div id="damage-indicator-ring"></div>
+      <div id="damage-indicator-ring">
+        <svg class="dmg-wedge-svg" viewBox="0 0 180 180" width="180" height="180">
+          <g id="dmg-wedge-0" opacity="0"><path d="M 60 16 A 78 78 0 0 1 120 16 L 113 27 A 66 66 0 0 0 67 27 Z" fill="#ff3b2f" /></g>
+          <g id="dmg-wedge-1" opacity="0"><path d="M 60 16 A 78 78 0 0 1 120 16 L 113 27 A 66 66 0 0 0 67 27 Z" fill="#ff3b2f" /></g>
+          <g id="dmg-wedge-2" opacity="0"><path d="M 60 16 A 78 78 0 0 1 120 16 L 113 27 A 66 66 0 0 0 67 27 Z" fill="#ff3b2f" /></g>
+          <g id="dmg-wedge-3" opacity="0"><path d="M 60 16 A 78 78 0 0 1 120 16 L 113 27 A 66 66 0 0 0 67 27 Z" fill="#ff3b2f" /></g>
+        </svg>
+      </div>
     </div>
 
     <div id="aim-lock-banner" class="hidden">
@@ -585,6 +616,16 @@
 
     <!-- Bottom Right: Vehicle Telemetry Strips, Vitals, Ammo & Loadout Slots -->
     <div class="hud-bottom-right">
+      <!-- Tactical Infantry Status Badges (Airstrike Ready + Armed C4) -->
+      <div id="airstrike-ready-badge" class="tac-callout-badge hidden">
+        <span class="tcb-key">5</span>
+        <span>F-15 AIRSTRIKE READY</span>
+      </div>
+      <div id="c4-armed-badge" class="tac-callout-badge c4-badge hidden">
+        <span class="tcb-key">F</span>
+        <span id="c4-armed-text">DETONATE C4 (x1)</span>
+      </div>
+
       <!-- Dedicated Tank 3P Commander Telemetry Strip -->
       <div id="tank-3p-compass" class="hidden">
         <div class="t3p-top-row">
@@ -613,6 +654,7 @@
             </div>
             <div class="t3p-gear-row">
               <span id="tank-3p-gear" class="gear-pill neut">NEUT</span>
+              <span id="tank-3p-smoke" class="smoke-pill ready">[X] SMOKE</span>
               <span id="tank-3p-water" class="water-pill hidden">WATER</span>
             </div>
           </div>
@@ -713,6 +755,7 @@
             </div>
             <div class="jd-gear-row">
               <span id="naval-gear" class="gear-pill neut">STOP</span>
+              <span id="naval-smoke-status" class="smoke-pill ready">[X] SMOKE</span>
               <span id="naval-depth-badge" class="water-pill hidden">SURF</span>
             </div>
           </div>
@@ -745,7 +788,7 @@
           <div class="armor-bar-track"><div id="veh-armor-fill" style="width:100%"></div></div>
           <span id="veh-armor-val">100%</span>
         </div>
-        <div class="veh-extra-row">
+        <div class="veh-extra-row" id="veh-extra-row">
           <span id="veh-ammo-primary">120MM READY</span>
           <span id="veh-cm-status">[X] SMOKE READY</span>
         </div>
@@ -756,6 +799,10 @@
           <div class="weapon-meta">
             <span id="hud-weapon-name">M416 CARBINE</span>
             <span id="hud-fire-mode">AUTO</span>
+            <div id="hud-reload-wrap" class="hidden">
+              <div class="hud-reload-track"><div id="hud-reload-fill"></div></div>
+              <span id="hud-reload-time">1.8s</span>
+            </div>
           </div>
           <div class="ammo-display">
             <span id="hud-ammo-mag">30</span>
@@ -767,16 +814,57 @@
         <div class="slot-strip" id="hud-slots">
           <div class="slot-item active" data-slot="0"><span class="slot-key">1</span><span class="slot-name" id="slot-0-name">M416</span></div>
           <div class="slot-item" data-slot="1"><span class="slot-key">2</span><span class="slot-name" id="slot-1-name">M9</span></div>
-          <div class="slot-item" data-slot="2"><span class="slot-key">3</span><span class="slot-name" id="slot-2-name">MEDKIT</span></div>
-          <div class="slot-item hidden" data-slot="4" id="slot-gadget-item"><span class="slot-key">4</span><span class="slot-name" id="slot-4-name">REPAIR</span></div>
+          <div class="slot-item" data-slot="2"><div class="slot-cd-fill" id="slot-2-cd"></div><span class="slot-key">3</span><span class="slot-name" id="slot-2-name">MEDKIT</span></div>
+          <div class="slot-item hidden" data-slot="4" id="slot-gadget-item"><div class="slot-cd-fill" id="slot-4-cd"></div><span class="slot-key">4</span><span class="slot-name" id="slot-4-name">REPAIR</span></div>
           <div class="slot-item" data-slot="3"><span class="slot-key">G</span><span class="slot-name" id="slot-3-name">FRAG x2</span></div>
         </div>
 
         <div class="health-row">
+          <div id="hud-stance-wrap" title="Player Stance">
+            <svg id="hud-stance-svg" viewBox="0 0 24 24" width="18" height="18" fill="currentColor"></svg>
+          </div>
           <span class="health-cross">+</span>
           <div class="health-track"><div id="hud-health-fill" style="width:100%"></div></div>
           <span id="hud-health-val">100</span>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Tactical Death Recap / Killcam Overlay -->
+  <div id="death-overlay" class="hidden">
+    <div class="death-card" id="death-card">
+      <div class="death-top-strip">
+        <span class="death-kicker" id="death-kicker">KILLED IN ACTION</span>
+        <div class="death-badges">
+          <span id="death-hs-badge" class="death-pill hs hidden">⌖ HEADSHOT</span>
+          <span id="death-veh-badge" class="death-pill veh hidden">ARMOR / VEHICLE</span>
+        </div>
+      </div>
+      <div class="death-main-row">
+        <div class="death-killer-col">
+          <div class="death-killer-sub">ELIMINATED BY</div>
+          <div class="death-killer-name" id="death-killer-name">RU SOLDIER</div>
+          <div class="death-weapon-line">
+            <span id="death-weapon-name">AK-12</span>
+            <span class="death-sep">•</span>
+            <span id="death-distance">42M</span>
+          </div>
+        </div>
+        <div class="death-hp-col" id="death-hp-col">
+          <div class="death-hp-head">
+            <span>KILLER HP</span>
+            <strong id="death-killer-hp-val">68%</strong>
+          </div>
+          <div class="death-hp-track"><div id="death-killer-hp-fill" style="width:68%"></div></div>
+        </div>
+      </div>
+      <div class="death-footer">
+        <div class="death-timer-wrap">
+          <span id="death-countdown-label">RETURNING TO TACTICAL MAP IN 2.6S</span>
+          <div class="death-timer-track"><div id="death-timer-fill"></div></div>
+        </div>
+        <button id="btn-death-deploy" class="btn-death-deploy">DEPLOY NOW <kbd>SPACE</kbd></button>
       </div>
     </div>
   </div>
@@ -790,7 +878,7 @@
       <div class="loading-bar-wrap">
         <div class="loading-bar-track"><div id="loading-bar-fill"></div></div>
         <div class="loading-meta">
-          <span id="loading-status">INITIALIZING BABYLON.JS PBR ENGINE...</span>
+          <span id="loading-status">INITIALIZING 3D COMBINED-ARMS ENGINE...</span>
           <span id="loading-pct">0%</span>
         </div>
       </div>
@@ -806,7 +894,7 @@
   <div id="main-menu" class="hidden">
     <div class="menu-gradient-veil"></div>
     <div class="menu-panel">
-      <div class="menu-eyebrow">COMBINED-ARMS LAND • SEA • AIR SANDBOX // BABYLON.JS</div>
+      <div class="menu-eyebrow">TASK FORCE IRON // COMBINED-ARMS CONQUEST</div>
       <h1 class="menu-logo">BATTLEFIELD<span class="logo-sub">IRON HORIZON</span></h1>
       <p class="menu-tagline">32-combatant Conquest Large across the 880m Iron Archipelago. Seven bridge-linked islands, Patrol Boats, Warships, diving Submarines, Tanks, Helicopters, Fighter Jets, destructible cover &amp; Comm Tower Levolution.</p>
 
@@ -827,24 +915,39 @@
           </div>
         </div>
         <div class="setting-block">
-          <label>MOUSE SENSITIVITY <span id="menu-sens-val">1.2</span></label>
+          <label>MOUSE SENS <span id="menu-sens-val">1.2</span></label>
           <input type="range" id="menu-sens" min="0.2" max="4.0" step="0.1" value="1.2" />
+        </div>
+        <div class="setting-block">
+          <label>ADS SENS <span id="menu-ads-sens-val">65%</span></label>
+          <input type="range" id="menu-ads-sens" min="25" max="150" step="5" value="65" />
+        </div>
+        <div class="setting-block">
+          <label>FIELD OF VIEW <span id="menu-fov-val">78°</span></label>
+          <input type="range" id="menu-fov" min="65" max="100" step="1" value="78" />
         </div>
         <div class="setting-block">
           <label>MASTER AUDIO <span id="menu-vol-val">75%</span></label>
           <input type="range" id="menu-vol" min="0" max="100" step="5" value="75" />
+        </div>
+        <div class="setting-block setting-toggles">
+          <label>AXIS INVERSION</label>
+          <div class="toggle-row">
+            <button type="button" id="menu-invert-y" class="toggle-chip" aria-pressed="false">LOOK Y: OFF</button>
+            <button type="button" id="menu-invert-flight" class="toggle-chip" aria-pressed="false">FLIGHT: OFF</button>
+          </div>
         </div>
       </div>
 
       <div class="menu-controls-card">
         <div class="controls-title">FIELD CONTROLS</div>
         <div class="controls-columns">
-          <div><span>WASD / SPACE / CTRL</span> Move / Jump &amp; Chute / Crouch</div>
-          <div><span>LMB / RMB·V / SCROLL</span> Fire / Aim &amp; CLU / Zoom</div>
-          <div><span>1–4 / G / F</span> Weapons / Launcher / Gadget / Frag / C4</div>
-          <div><span>Q / E / TAB / P</span> Spot / Vehicle / Score / Pause</div>
-          <div class="ctrl-wide"><span>VEHICLES &amp; NAVAL</span> [C] 1P/Periscope • [ALT] 360° • [T] FLIR • Sub: [SHIFT/CTRL] Ascend/Dive • [X] Decoys</div>
-          <div class="ctrl-wide"><span>AIRCRAFT</span> Heli: Shift/Ctrl Coll, WASD Cyclic, H Hover • Jet: W/S Thr, Shift Hi-Alpha • Bailout: [SPACE] Chute</div>
+          <div><kbd>WASD</kbd><kbd>SPACE</kbd><kbd>CTRL</kbd> Move / Jump &amp; Chute / Crouch</div>
+          <div><kbd>LMB</kbd><kbd>RMB</kbd><kbd>V</kbd><kbd>SCROLL</kbd> Fire / Aim &amp; CLU / Zoom</div>
+          <div><kbd>1–4</kbd><kbd>G</kbd><kbd>F</kbd> Weapons / Launcher / Gadget / Frag / C4</div>
+          <div><kbd>Q</kbd><kbd>E</kbd><kbd>TAB</kbd><kbd>P</kbd> Spot / Vehicle / Score / Pause</div>
+          <div class="ctrl-wide"><b>VEHICLES &amp; NAVAL:</b> <kbd>C</kbd> 1P/Periscope • <kbd>ALT</kbd> 360° • <kbd>T</kbd> FLIR • Sub <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Dive • <kbd>X</kbd> Smoke/Decoys</div>
+          <div class="ctrl-wide"><b>AIRCRAFT:</b> Heli <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Coll, <kbd>H</kbd> Hover • Jet <kbd>W</kbd>/<kbd>S</kbd> Thr, <kbd>A</kbd>/<kbd>D</kbd> Roll, <kbd>SHIFT</kbd> Hi-Alpha • Bailout <kbd>SPACE</kbd> Chute</div>
         </div>
       </div>
     </div>
@@ -855,7 +958,7 @@
     </div>
   </div>
 
-  <!-- Tactical Deployment Map Screen -->
+  <!-- 2-Column War-Room Tactical Deployment Map Screen -->
   <div id="deploy-screen" class="hidden">
     <div class="deploy-top-bar">
       <div class="deploy-map-info">
@@ -867,90 +970,107 @@
         <span class="dt-vs">VS</span>
         <span class="dt-ru"><strong id="deploy-tickets-ru">250</strong> RU</span>
       </div>
-      <div class="deploy-spawn-hint" id="deploy-selected-label">SPAWN POINT: US NAVAL BASE</div>
+      <div class="deploy-header-right">
+        <div class="deploy-spawn-hint" id="deploy-selected-label">SPAWN POINT: US NAVAL BASE</div>
+        <div class="deploy-header-actions">
+          <button type="button" id="btn-deploy-settings" class="deploy-hdr-btn" title="Open Settings &amp; Controls [ESC]">SETTINGS</button>
+          <button type="button" id="btn-deploy-menu" class="deploy-hdr-btn" title="Return to Main Title">TITLE</button>
+        </div>
+      </div>
     </div>
 
-    <!-- Clickable Tactical Map Spawn Nodes + Direct HQ/Harbor/Airfield Vehicle Deploy over live 3D Iron Archipelago -->
-    <div id="deploy-map-layer">
-      <div class="deploy-center-col">
+    <!-- 2-Column War-Room Body: Left 1:1 Square Tactical Map | Right Class + Loadout + Vehicle Command Dock -->
+    <div class="deploy-warroom-grid">
+      <div class="deploy-map-col">
         <div id="deploy-map-frame">
-          <canvas id="deploy-radar-overlay" width="680" height="440"></canvas>
+          <canvas id="deploy-radar-overlay" width="480" height="480"></canvas>
           <div id="deploy-spawn-nodes"></div>
         </div>
-        <div class="deploy-tactical-strip">
-          <div class="deploy-legend">
-            <span><i class="leg-ico leg-tank">■</i> TANK</span>
-            <span><i class="leg-ico leg-jeep">▲</i> JEEP</span>
-            <span><i class="leg-ico leg-heli">✕</i> HELI</span>
-            <span><i class="leg-ico leg-jet">✈</i> JET</span>
-            <span><i class="leg-ico leg-naval"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10.5,10 6,7.8 1.5,10"/></svg></i> BOAT</span>
-            <span><i class="leg-ico leg-naval"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10,4.2 8.8,11 3.2,11 2,4.2"/></svg></i> WARSHIP</span>
-            <span><i class="leg-ico leg-naval"><svg class="leg-svg" viewBox="0 0 12 12"><ellipse cx="6" cy="7.2" rx="5.2" ry="2.4"/><rect x="4.8" y="2.4" width="2.4" height="3.2"/></svg></i> SUB</span>
-            <span><i class="leg-ico leg-us">●</i> US</span>
-            <span><i class="leg-ico leg-ru">●</i> RU</span>
+        <div class="deploy-legend">
+          <span><i class="leg-ico leg-tank">■</i> TANK</span>
+          <span><i class="leg-ico leg-jeep">▲</i> JEEP</span>
+          <span><i class="leg-ico leg-heli">✕</i> HELI</span>
+          <span><i class="leg-ico leg-jet">✈</i> JET</span>
+          <span><i class="leg-ico leg-naval"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10.5,10 6,7.8 1.5,10"/></svg></i> BOAT</span>
+          <span><i class="leg-ico leg-naval"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10,4.2 8.8,11 3.2,11 2,4.2"/></svg></i> SHIP</span>
+          <span><i class="leg-ico leg-naval"><svg class="leg-svg" viewBox="0 0 12 12"><ellipse cx="6" cy="7.2" rx="5.2" ry="2.4"/><rect x="4.8" y="2.4" width="2.4" height="3.2"/></svg></i> SUB</span>
+          <span><i class="leg-ico leg-us">●</i> US</span>
+          <span><i class="leg-ico leg-ru">●</i> RU</span>
+        </div>
+      </div>
+
+      <div class="deploy-command-col">
+        <!-- 2x2 Tactical Class Cards -->
+        <div class="deploy-section-head">
+          <span>COMBAT SPECIALIZATION</span>
+          <span class="dsh-hint">SELECT CLASS &amp; CUSTOMIZE KIT</span>
+        </div>
+        <div class="class-cards" id="deploy-class-cards"></div>
+
+        <!-- Interactive Loadout Customizer -->
+        <div id="deploy-loadout-bar">
+          <div class="dlb-row">
+            <span class="dlb-label">PRIMARY [1]</span>
+            <div class="dlb-options" id="loadout-primary-opts">
+              <button type="button" class="dlb-btn" data-primary="m416" title="M416 Carbine — 750 RPM balanced assault rifle with EOTech holo">M416</button>
+              <button type="button" class="dlb-btn" data-primary="mp7" title="MP5SD Tactical SMG — 850 RPM high-mobility suppressed CQB">MP5SD</button>
+              <button type="button" class="dlb-btn" data-primary="m249" title="M249 SAW LMG — 120-round belt + 1.8x–6x M145 optical scope">M249</button>
+              <button type="button" class="dlb-btn" data-primary="m98b" title="M98B .338 Lapua — High-velocity bolt sniper + 3x–16x optic">M98B</button>
+            </div>
+            <button type="button" id="btn-loadout-reset" class="dlb-reset-btn" title="Restore Class Default Loadout">RESET</button>
+          </div>
+          <div class="dlb-row">
+            <span class="dlb-label">LAUNCHER [3]</span>
+            <div class="dlb-options" id="loadout-launcher-opts">
+              <button type="button" class="dlb-btn" data-launcher="none" title="No shoulder launcher — faster sprint &amp; gadget on slot [3]">NONE</button>
+              <button type="button" class="dlb-btn" data-launcher="rpg7" title="RPG-7V2 — Heavy unguided HEAT anti-armor &amp; demolition warhead">RPG-7</button>
+              <button type="button" class="dlb-btn" data-launcher="bazooka" title="M9A1 Bazooka — High-velocity direct-fire anti-armor rocket">BAZOOKA</button>
+              <button type="button" class="dlb-btn" data-launcher="stinger" title="FIM-92 Stinger — IR homing surface-to-air anti-aircraft missile">STINGER</button>
+              <button type="button" class="dlb-btn" data-launcher="javelin" title="FGM-148 Javelin — Thermal CLU top-attack lock-on anti-tank &amp; anti-ship ATGM">JAVELIN</button>
+            </div>
+          </div>
+          <div class="dlb-row">
+            <span class="dlb-label" id="loadout-gadget-label">GADGET [4]</span>
+            <div class="dlb-options" id="loadout-gadget-opts">
+              <button type="button" class="dlb-btn" data-gadget="medkit" title="Combat Medkit — Drop healing pack to restore 100 HP">MEDKIT</button>
+              <button type="button" class="dlb-btn" data-gadget="c4" title="C4 Explosives — Toss sticky charges onto armor/structures, [F] to detonate">C4</button>
+              <button type="button" class="dlb-btn" data-gadget="beacon" title="T-UGS Sensor — Deploy tactical motion radar revealing nearby enemies">T-UGS</button>
+              <button type="button" class="dlb-btn" data-gadget="ammo" title="Ammo Crate — Resupply primary, launcher &amp; grenade ammunition">AMMO</button>
+              <button type="button" class="dlb-btn" data-gadget="repair" title="Repair Tool — Field-repair friendly armor, boats &amp; aircraft">REPAIR</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Direct Vehicle Staging Bar (Land, Air & Naval!) -->
+        <div class="deploy-veh-panel">
+          <div class="deploy-section-head">
+            <span>DIRECT VEHICLE DEPLOY</span>
+            <span class="dsh-hint">LIVE AVAILABILITY • CLICK TO TARGET ON MAP</span>
           </div>
           <div class="deploy-veh-bar" id="deploy-veh-bar">
-            <span class="dvb-label">DIRECT DEPLOY:</span>
-            <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank">■ M1A2 <b id="veh-cnt-tank">2</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep">▲ HUMVEE <b id="veh-cnt-jeep">1</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli">✕ APACHE <b id="veh-cnt-heli">1</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet">✈ F-16C <b id="veh-cnt-jet">1</b></button>
-            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_BOAT" id="veh-btn-boat"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10.5,10 6,7.8 1.5,10"/></svg> BOAT <b id="veh-cnt-boat">1</b></button>
-            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SHIP" id="veh-btn-ship"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10,4.2 8.8,11 3.2,11 2,4.2"/></svg> WARSHIP <b id="veh-cnt-ship">1</b></button>
-            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SUB" id="veh-btn-sub"><svg class="leg-svg" viewBox="0 0 12 12"><ellipse cx="6" cy="7.2" rx="5.2" ry="2.4"/><rect x="4.8" y="2.4" width="2.4" height="3.2"/></svg> SUB <b id="veh-cnt-sub">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank" title="Deploy directly into M1A2 Abrams Main Battle Tank at US Base">■ M1A2 <b id="veh-cnt-tank">2</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep" title="Deploy directly into M1151 Humvee Scout (.50 Cal + Turbo) at US Base">▲ HUMVEE <b id="veh-cnt-jeep">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli" title="Deploy directly into AH-64D Apache Attack Helicopter at US Base">✕ APACHE <b id="veh-cnt-heli">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet" title="Deploy directly into F-16C Fighting Falcon on Airfield D Runway">✈ F-16C <b id="veh-cnt-jet">1</b></button>
+            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_BOAT" id="veh-btn-boat" title="Deploy directly into RCB-90 Fast Patrol Boat at US Pier"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10.5,10 6,7.8 1.5,10"/></svg> BOAT <b id="veh-cnt-boat">1</b></button>
+            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SHIP" id="veh-btn-ship" title="Deploy directly into Arleigh Burke Guided-Missile Destroyer at US Harbor"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10,4.2 8.8,11 3.2,11 2,4.2"/></svg> WARSHIP <b id="veh-cnt-ship">1</b></button>
+            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SUB" id="veh-btn-sub" title="Deploy directly into Virginia-Class Nuclear Attack Submarine"><svg class="leg-svg" viewBox="0 0 12 12"><ellipse cx="6" cy="7.2" rx="5.2" ry="2.4"/><rect x="4.8" y="2.4" width="2.4" height="3.2"/></svg> SUB <b id="veh-cnt-sub">1</b></button>
           </div>
         </div>
-      </div>
-    </div>
 
-    <!-- Interactive Loadout Customizer Bar (Primary + Launcher [RPG-7 / Bazooka / Stinger / Javelin] + Field Gadget) -->
-    <div id="deploy-loadout-bar">
-      <div class="dlb-group">
-        <span class="dlb-label">PRIMARY [1]</span>
-        <div class="dlb-options" id="loadout-primary-opts">
-          <button type="button" class="dlb-btn" data-primary="m416">M416</button>
-          <button type="button" class="dlb-btn" data-primary="mp7">MP5SD</button>
-          <button type="button" class="dlb-btn" data-primary="m249">M249</button>
-          <button type="button" class="dlb-btn" data-primary="m98b">M98B</button>
+        <!-- Sticky Deploy CTA Footer -->
+        <div class="deploy-cta-row">
+          <div class="loadout-summary" id="deploy-loadout-summary"></div>
+          <button id="btn-deploy-now" class="btn-deploy-bf">
+            <span>DEPLOY</span>
+            <small>[SPACE / CLICK]</small>
+          </button>
         </div>
-      </div>
-      <div class="dlb-group">
-        <span class="dlb-label">LAUNCHER [3]</span>
-        <div class="dlb-options" id="loadout-launcher-opts">
-          <button type="button" class="dlb-btn" data-launcher="none">NONE</button>
-          <button type="button" class="dlb-btn" data-launcher="rpg7">RPG-7</button>
-          <button type="button" class="dlb-btn" data-launcher="bazooka">BAZOOKA</button>
-          <button type="button" class="dlb-btn" data-launcher="stinger">STINGER</button>
-          <button type="button" class="dlb-btn" data-launcher="javelin">JAVELIN</button>
-        </div>
-      </div>
-      <div class="dlb-group">
-        <span class="dlb-label" id="loadout-gadget-label">GADGET [4]</span>
-        <div class="dlb-options" id="loadout-gadget-opts">
-          <button type="button" class="dlb-btn" data-gadget="medkit">MEDKIT</button>
-          <button type="button" class="dlb-btn" data-gadget="c4">C4</button>
-          <button type="button" class="dlb-btn" data-gadget="beacon">T-UGS</button>
-          <button type="button" class="dlb-btn" data-gadget="ammo">AMMO</button>
-          <button type="button" class="dlb-btn" data-gadget="repair">REPAIR</button>
-        </div>
-      </div>
-      <button type="button" id="btn-loadout-reset" class="dlb-reset-btn" title="Restore Class Default Loadout">RESET</button>
-    </div>
-
-    <!-- Bottom Class Loadout Selector & Deploy Button -->
-    <div class="deploy-bottom-dock">
-      <div class="class-cards" id="deploy-class-cards"></div>
-      <div class="deploy-cta-col">
-        <div class="loadout-summary" id="deploy-loadout-summary"></div>
-        <button id="btn-deploy-now" class="btn-deploy-bf">
-          <span>DEPLOY</span>
-          <small>[SPACE / CLICK]</small>
-        </button>
       </div>
     </div>
   </div>
 
-  <!-- Scoreboard Overlay (Hold TAB) -->
+  <!-- Scoreboard Overlay (Hold TAB or Open from Game Over) -->
   <div id="scoreboard" class="hidden">
     <div class="sb-panel">
       <div class="sb-header">
@@ -975,23 +1095,42 @@
           <div class="sb-rows" id="sb-rows-ru"></div>
         </div>
       </div>
+      <div class="sb-footer">
+        <span id="sb-footer-hint">HOLD <kbd>TAB</kbd> TO VIEW • RELEASE <kbd>TAB</kbd> TO CLOSE</span>
+        <button type="button" id="btn-sb-close" class="btn-sb-close hidden">CLOSE SCOREBOARD</button>
+      </div>
     </div>
   </div>
 
-  <!-- Pause / Settings Modal -->
+  <!-- Pause / Settings & Controls Modal -->
   <div id="pause-menu" class="hidden">
     <div class="pause-panel">
-      <div class="pause-eyebrow">TACTICAL PAUSE</div>
-      <h2>IRON ARCHIPELAGO // CONQUEST</h2>
+      <div class="pause-top-row">
+        <div>
+          <div class="pause-eyebrow">TACTICAL PAUSE</div>
+          <h2>IRON ARCHIPELAGO // CONQUEST</h2>
+        </div>
+        <div class="pause-tabs" role="tablist">
+          <button type="button" class="pause-tab active" data-ptab="settings">SETTINGS</button>
+          <button type="button" class="pause-tab" data-ptab="controls">CONTROLS</button>
+        </div>
+      </div>
+
       <div class="pause-actions">
         <button id="btn-resume" class="btn-primary-bf">RESUME COMBAT</button>
         <button id="btn-redeploy" class="btn-secondary-bf">REDEPLOY / CHANGE CLASS</button>
         <button id="btn-back-menu" class="btn-secondary-bf">RETURN TO TITLE</button>
       </div>
-      <div class="pause-settings">
+
+      <!-- TAB 1: Full 7-Setting Parity -->
+      <div id="pause-tab-settings" class="pause-settings">
         <div class="setting-block">
           <label>SENSITIVITY <span id="pause-sens-val">1.2</span></label>
           <input type="range" id="pause-sens" min="0.2" max="4.0" step="0.1" value="1.2" />
+        </div>
+        <div class="setting-block">
+          <label>ADS SENSITIVITY <span id="pause-ads-sens-val">65%</span></label>
+          <input type="range" id="pause-ads-sens" min="25" max="150" step="5" value="65" />
         </div>
         <div class="setting-block">
           <label>FIELD OF VIEW <span id="pause-fov-val">78°</span></label>
@@ -1009,6 +1148,55 @@
             <button data-q="high" class="active">HIGH</button>
           </div>
         </div>
+        <div class="setting-block setting-toggles">
+          <label>AXIS INVERSION</label>
+          <div class="toggle-row">
+            <button type="button" id="pause-invert-y" class="toggle-chip" aria-pressed="false">LOOK Y: OFF</button>
+            <button type="button" id="pause-invert-flight" class="toggle-chip" aria-pressed="false">FLIGHT: OFF</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: Categorized Controls Reference -->
+      <div id="pause-tab-controls" class="pause-controls hidden">
+        <div class="ctrl-subtabs">
+          <button type="button" class="ctrl-subtab active" data-ctab="infantry">INFANTRY</button>
+          <button type="button" class="ctrl-subtab" data-ctab="armor">ARMOR</button>
+          <button type="button" class="ctrl-subtab" data-ctab="aircraft">AIRCRAFT</button>
+          <button type="button" class="ctrl-subtab" data-ctab="naval">NAVAL</button>
+        </div>
+        <div class="ctrl-ref-pane" data-cpane="infantry">
+          <div class="ctrl-ref-row"><span><kbd>WASD</kbd> + <kbd>SHIFT</kbd></span><span>Move &amp; Sprint</span></div>
+          <div class="ctrl-ref-row"><span><kbd>SPACE</kbd> / <kbd>CTRL</kbd></span><span>Jump · Deploy/Cut Chute / Crouch</span></div>
+          <div class="ctrl-ref-row"><span><kbd>LMB</kbd> / <kbd>RMB</kbd> · <kbd>V</kbd></span><span>Fire / Aim Down Sights &amp; CLU</span></div>
+          <div class="ctrl-ref-row"><span><kbd>SCROLL</kbd> / <kbd>R</kbd></span><span>Variable Scope Zoom / Reload</span></div>
+          <div class="ctrl-ref-row"><span><kbd>1</kbd>–<kbd>4</kbd> / <kbd>G</kbd> / <kbd>F</kbd></span><span>Weapons · Launcher · Gadget / Frag / Detonate C4</span></div>
+          <div class="ctrl-ref-row"><span><kbd>Q</kbd> / <kbd>E</kbd> / <kbd>5</kbd></span><span>Spot Enemy / Enter Vehicle / Call F-15 Airstrike</span></div>
+        </div>
+        <div class="ctrl-ref-pane hidden" data-cpane="armor">
+          <div class="ctrl-ref-row"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Drive &amp; Steer Hull</span></div>
+          <div class="ctrl-ref-row"><span><kbd>LMB</kbd> / <kbd>RMB</kbd></span><span>120/125mm Cannon (Tank) or .50 Cal (Humvee) / Coax</span></div>
+          <div class="ctrl-ref-row"><span><kbd>SHIFT</kbd></span><span>Humvee Turbo Boost</span></div>
+          <div class="ctrl-ref-row"><span><kbd>C</kbd> / <kbd>T</kbd></span><span>Toggle 1P Gunner Optic / White-Hot FLIR Thermal</span></div>
+          <div class="ctrl-ref-row"><span><kbd>ALT</kbd> / <kbd>SCROLL</kbd></span><span>360° Free-Look Orbit / Optic &amp; Chase Zoom</span></div>
+          <div class="ctrl-ref-row"><span><kbd>X</kbd> / <kbd>E</kbd></span><span>Deploy IR Smoke Screen / Exit Vehicle</span></div>
+        </div>
+        <div class="ctrl-ref-pane hidden" data-cpane="aircraft">
+          <div class="ctrl-ref-row"><span><kbd>SHIFT</kbd>/<kbd>CTRL</kbd> (Heli)</span><span>Collective Ascend / Descend • <kbd>H</kbd> Hover Assist</span></div>
+          <div class="ctrl-ref-row"><span><kbd>W</kbd><kbd>S</kbd> / <kbd>A</kbd><kbd>D</kbd> (Jet)</span><span>Afterburner Throttle / Aileron Roll • <kbd>SHIFT</kbd> High-Alpha</span></div>
+          <div class="ctrl-ref-row"><span><kbd>MOUSE</kbd> / <kbd>R</kbd>+Mouse</span><span>360° Pitch &amp; Yaw Flight Cursor / Mouse Roll</span></div>
+          <div class="ctrl-ref-row"><span><kbd>LMB</kbd> / <kbd>RMB</kbd></span><span>20/30mm Autocannon / Hydra Rockets or AGM-65/Kh-29</span></div>
+          <div class="ctrl-ref-row"><span><kbd>X</kbd> / <kbd>C</kbd> / <kbd>ALT</kbd></span><span>Chaff &amp; Flares / 1P Cockpit / 360° Free-Look</span></div>
+          <div class="ctrl-ref-row"><span><kbd>E</kbd> then <kbd>SPACE</kbd></span><span>Momentum-Preserving Eject (Rendezook!) / Optional Chute</span></div>
+        </div>
+        <div class="ctrl-ref-pane hidden" data-cpane="naval">
+          <div class="ctrl-ref-row"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Helm Ahead/Astern &amp; Rudder Turn</span></div>
+          <div class="ctrl-ref-row"><span><kbd>SHIFT</kbd> / <kbd>CTRL</kbd></span><span>Submarine Ascend/Dive (-20m) or Boat Waterjet Flank</span></div>
+          <div class="ctrl-ref-row"><span><kbd>LMB</kbd> / <kbd>RMB</kbd></span><span>Deck Gun/25mm/Torpedoes / CIWS/Twin .50/VLS (&le;6m depth)</span></div>
+          <div class="ctrl-ref-row"><span><kbd>C</kbd> / <kbd>T</kbd></span><span>1P Bridge FCS or Periscope Optic / White-Hot FLIR</span></div>
+          <div class="ctrl-ref-row"><span><kbd>ALT</kbd> / <kbd>SCROLL</kbd></span><span>360° Free-Look Orbit / Optical Zoom</span></div>
+          <div class="ctrl-ref-row"><span><kbd>X</kbd> / <kbd>E</kbd></span><span>Naval Smoke or Acoustic Decoy / Disembark</span></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1024,7 +1212,13 @@
         <span class="ru">RU: <strong id="go-ru-tickets">0</strong></span>
       </div>
       <div class="go-stats-grid" id="go-stats-grid"></div>
-      <button id="btn-play-again" class="btn-primary-bf">DEPLOY NEW MATCH ▸</button>
+      <div class="go-actions">
+        <button id="btn-play-again" class="btn-primary-bf">DEPLOY NEW MATCH ▸</button>
+        <div class="go-secondary-row">
+          <button type="button" id="btn-go-scoreboard" class="btn-secondary-bf">VIEW SCOREBOARD</button>
+          <button type="button" id="btn-go-menu" class="btn-secondary-bf">RETURN TO TITLE</button>
+        </div>
+      </div>
     </div>
   </div>
 

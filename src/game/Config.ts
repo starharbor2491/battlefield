@@ -17,9 +17,24 @@ export function isAirVehicle(type: VehicleType): boolean {
 export interface GameSettings {
   quality: GraphicsQuality;
   sensitivity: number;
+  adsSensMult: number;
   fov: number;
   volume: number;
   invertY: boolean;
+  invertFlightY: boolean;
+}
+
+export interface DeathRecapInfo {
+  killerName: string;
+  killerTeam: Team;
+  weaponName: string;
+  distanceMeters: number;
+  killerHp: number;
+  killerMaxHp: number;
+  headshot: boolean;
+  isVehicleKill: boolean;
+  isSelfKill: boolean;
+  killerPos: Vector3 | null;
 }
 
 export interface WeaponDef {

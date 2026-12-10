@@ -2216,6 +2216,30 @@ export class WeaponBallistics {
     return out;
   }
 
+  /** Zero-GC scan returning the nearest active non-spoofed homing/top-attack missile distance (m) locked onto `vehicleId`, or -1 if clear! */
+  public getIncomingMissileDistance(vehicleId: string, vehiclePos: Vector3): number {
+    let bestSq = Infinity;
+    for (let i = 0; i < this.activeCount; i++) {
+      const p = this.pool[i];
+      if (p.spoofed || p.guidance === 'none' || p.lockTargetVehicleId !== vehicleId) continue;
+      const dx = p.pos.x - vehiclePos.x;
+      const dy = p.pos.y - vehiclePos.y;
+      const dz = p.pos.z - vehiclePos.z;
+      const dSq = dx * dx + dy * dy + dz * dz;
+      if (dSq < bestSq) bestSq = dSq;
+    }
+    return bestSq < Infinity ? Math.sqrt(bestSq) : -1;
+  }
+
+  /** Returns number of live armed C4 packs planted by the player. */
+  public getPlayerC4Count(): number {
+    let count = 0;
+    for (let i = 0; i < this.c4Packs.length; i++) {
+      if (this.c4Packs[i].ownerId === 'player') count++;
+    }
+    return count;
+  }
+
   /** Clears all in-flight projectiles, tracers, and planted C4 packs cleanly on match reset. */
   public reset(): void {
     while (this.activeCount > 0) {
