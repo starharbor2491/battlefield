@@ -89,7 +89,7 @@ export class ViewModelSystem {
     this.muzzleFlashMesh.setEnabled(false);
   }
 
-  /** Creates a crisp illuminated crimson EOTech 65-MOA segmented ring + 1-MOA dot reticle texture */
+  /** Creates a razor-sharp illuminated crimson EOTech 65-MOA segmented ring + 1-MOA laser dot reticle */
   private createHoloReticleMaterial(): StandardMaterial {
     const tex = new DynamicTexture('fp_eotech_reticle_tex', 256, this.scene, false);
     tex.hasAlpha = true;
@@ -98,28 +98,28 @@ export class ViewModelSystem {
     const cx = 128;
     const cy = 128;
 
-    // Subtle crimson holographic laser bloom halo (bright & clean, never clouds the glass window!)
-    const glow = ctx.createRadialGradient(cx, cy, 3, cx, cy, 78);
-    glow.addColorStop(0.0, 'rgba(255, 56, 26, 0.42)');
-    glow.addColorStop(0.55, 'rgba(255, 28, 12, 0.14)');
+    // Subtle micro laser bloom ONLY around center dot (crystal-clear unobstructed glass window!)
+    const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, 24);
+    glow.addColorStop(0.0, 'rgba(255, 72, 36, 0.34)');
+    glow.addColorStop(0.45, 'rgba(255, 32, 14, 0.10)');
     glow.addColorStop(1.0, 'rgba(255, 16, 8, 0.0)');
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, 256, 256);
 
-    // Bold, unmistakable 65-MOA outer holographic crimson ring
-    ctx.strokeStyle = 'rgba(255, 36, 16, 1.0)';
-    ctx.lineWidth = 5.4;
+    // Crisp razor-thin 65-MOA outer holographic crimson ring
+    ctx.strokeStyle = 'rgba(255, 44, 20, 0.96)';
+    ctx.lineWidth = 2.8;
     ctx.beginPath();
-    ctx.arc(cx, cy, 62, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 60, 0, Math.PI * 2);
     ctx.stroke();
 
-    // 4 crisp cardinal hash ticks (12/3/6/9 o'clock)
-    ctx.lineWidth = 5.0;
+    // 4 razor-sharp cardinal hash ticks (12/3/6/9 o'clock)
+    ctx.lineWidth = 2.6;
     for (const [x1, y1, x2, y2] of [
-      [cx, cy - 82, cx, cy - 52],
-      [cx, cy + 52, cx, cy + 82],
-      [cx - 82, cy, cx - 52, cy],
-      [cx + 52, cy, cx + 82, cy],
+      [cx, cy - 74, cx, cy - 52],
+      [cx, cy + 52, cx, cy + 74],
+      [cx - 74, cy, cx - 52, cy],
+      [cx + 52, cy, cx + 74, cy],
     ]) {
       ctx.beginPath();
       ctx.moveTo(x1, y1);
@@ -127,22 +127,22 @@ export class ViewModelSystem {
       ctx.stroke();
     }
 
-    // Bright precision 1-MOA center laser dot with hot core
-    ctx.fillStyle = '#ff381c';
+    // Razor-sharp precision 1-MOA center laser dot with incandescent white-orange core
+    ctx.fillStyle = '#ff3618';
     ctx.beginPath();
-    ctx.arc(cx, cy, 6.2, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 3.2, 0, Math.PI * 2);
     ctx.fill();
-    ctx.fillStyle = '#ffbb99';
+    ctx.fillStyle = '#ffe0cc';
     ctx.beginPath();
-    ctx.arc(cx, cy, 2.6, 0, Math.PI * 2);
+    ctx.arc(cx, cy, 1.5, 0, Math.PI * 2);
     ctx.fill();
     tex.update();
 
     const mat = new StandardMaterial('fp_eotech_reticle_mat', this.scene);
     mat.diffuseTexture = tex;
     mat.emissiveTexture = tex;
-    mat.opacityTexture = null; // Avoid RGB-luminance double-attenuation; use diffuseTexture alpha directly!
-    mat.emissiveColor = new Color3(1.0, 0.18, 0.06);
+    mat.opacityTexture = null;
+    mat.emissiveColor = new Color3(1.35, 0.22, 0.08);
     mat.diffuseColor = Color3.Black();
     mat.useAlphaFromDiffuseTexture = true;
     mat.disableLighting = true;
@@ -151,6 +151,13 @@ export class ViewModelSystem {
     mat.zOffset = -4;
     mat.alphaMode = 1; // Additive glowing laser hologram!
     return mat;
+  }
+
+  private precompileMeshesList: AbstractMesh[] = [];
+
+  /** Returns all first-person weapon rigs, optics & arm meshes for priority shader warm-up (ZERO Frame-1 invisibility!). */
+  public getPrecompileMeshes(): AbstractMesh[] {
+    return this.precompileMeshesList;
   }
 
   /** Preload ALL weapon rigs + optics and synchronously precompile all shaders before game starts! */
@@ -168,7 +175,7 @@ export class ViewModelSystem {
     if (firstRig) {
       this.positionArmsForWeapon(firstRig);
     }
-    void allMeshes;
+    this.precompileMeshesList = allMeshes;
   }
 
   private createMulticamTexture(): DynamicTexture {
@@ -359,8 +366,8 @@ export class ViewModelSystem {
       new Vector3(0.0, 0.46, 0.0),
       new Vector3(0.0, 0.50, 0.0),
     ];
-    // Natural brachioradialis taper flowing smoothly into the Velcro cuff without any doorknob collar bulge!
-    const radii = [baseR * 1.0, midR * 1.04, midR * 0.96, wristR * 0.98, wristR * 0.95, wristR * 0.96, wristR * 0.88];
+    // Natural athletic brachioradialis taper flowing smoothly from broad elbow cuff into compact Nomex wrist gauntlet
+    const radii = [baseR * 1.18, midR * 1.24, midR * 1.14, wristR * 1.08, wristR * 1.02, wristR * 1.04, wristR * 0.92];
     return MeshBuilder.CreateTube(
       name,
       {
@@ -570,25 +577,36 @@ export class ViewModelSystem {
 
   private buildMuzzleFlashMesh(): Mesh {
     const tex = this.createMuzzleFlashTexture();
-    const planeA = MeshBuilder.CreatePlane('fp_muzzle_flash_a', { size: 0.26 }, this.scene);
-    const planeB = MeshBuilder.CreatePlane('fp_muzzle_flash_b', { size: 0.22 }, this.scene);
-    planeB.rotation.y = Math.PI * 0.42;
-    planeB.rotation.z = Math.PI * 0.25;
+    // Crossed 3D volumetric muzzle blast: radial front star + forward-jetting horizontal & vertical gas plumes!
+    const planeFront = MeshBuilder.CreatePlane('fp_muzzle_flash_f', { size: 0.26 }, this.scene);
+    const planeDiag = MeshBuilder.CreatePlane('fp_muzzle_flash_d', { size: 0.21 }, this.scene);
+    planeDiag.rotation.z = Math.PI * 0.25;
+    planeDiag.position.z = 0.04;
+    const planeAxialH = MeshBuilder.CreatePlane('fp_muzzle_flash_h', { width: 0.34, height: 0.16 }, this.scene);
+    planeAxialH.rotation.y = Math.PI * 0.5;
+    planeAxialH.position.z = 0.14;
+    const planeAxialV = MeshBuilder.CreatePlane('fp_muzzle_flash_v', { width: 0.34, height: 0.16 }, this.scene);
+    planeAxialV.rotation.y = Math.PI * 0.5;
+    planeAxialV.rotation.z = Math.PI * 0.5;
+    planeAxialV.position.z = 0.14;
 
     const mat = new StandardMaterial('fp_muzzle_flash_mat', this.scene);
     mat.diffuseTexture = tex;
     mat.emissiveTexture = tex;
     mat.opacityTexture = tex;
-    mat.emissiveColor = new Color3(1.0, 0.84, 0.46);
+    mat.emissiveColor = new Color3(1.55, 1.12, 0.52);
     mat.diffuseColor = Color3.Black();
     mat.useAlphaFromDiffuseTexture = true;
     mat.backFaceCulling = false;
     mat.disableLighting = true;
-    mat.alphaMode = 1; // Additive glow!
+    mat.disableDepthWrite = true;
+    mat.alphaMode = 1; // Additive HDR flash glow!
 
-    planeA.material = mat;
-    planeB.material = mat;
-    const merged = Mesh.MergeMeshes([planeA, planeB], true, true, undefined, false, false) ?? planeA;
+    for (const p of [planeFront, planeDiag, planeAxialH, planeAxialV]) {
+      p.material = mat;
+      p.bakeCurrentTransformIntoVertices();
+    }
+    const merged = Mesh.MergeMeshes([planeFront, planeDiag, planeAxialH, planeAxialV], true, true, undefined, false, false) ?? planeFront;
     merged.name = 'fp_muzzle_flash';
     merged.material = mat;
     merged.renderingGroupId = 2;
@@ -659,6 +677,52 @@ export class ViewModelSystem {
     };
   }
 
+  /** Procedural weathered NATO military olive-drab & stenciled ordnance tube texture for Bazooka / Stinger / Javelin */
+  private createLauncherTubeTexture(id: string): DynamicTexture {
+    const tex = new DynamicTexture(`fp_${id}_stencil_tex`, 512, this.scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.fillStyle = id === 'javelin' ? '#4f553c' : id === 'stinger' ? '#3d4a34' : '#3a4630';
+    ctx.fillRect(0, 0, 512, 512);
+
+    let s = id === 'javelin' ? 51209 : id === 'stinger' ? 67411 : 33821;
+    const rnd = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+    // Weathered fiberglass/painted-steel tonal grime & field handling scuffs
+    for (let i = 0; i < 650; i++) {
+      const dark = i % 2 === 0;
+      ctx.fillStyle = dark ? 'rgba(20, 24, 16, 0.14)' : 'rgba(176, 178, 146, 0.10)';
+      ctx.fillRect(rnd() * 512, rnd() * 512, 6 + rnd() * 28, 2 + rnd() * 9);
+    }
+    // Fine bare-metal edge scratches along tube circumference
+    ctx.strokeStyle = 'rgba(182, 188, 192, 0.22)';
+    ctx.lineWidth = 1.2;
+    for (let i = 0; i < 32; i++) {
+      const y = rnd() * 512;
+      ctx.beginPath();
+      ctx.moveTo(rnd() * 440, y);
+      ctx.lineTo(rnd() * 512, y + (rnd() - 0.5) * 6);
+      ctx.stroke();
+    }
+    // Crisp NATO yellow/white military ordnance stencil bands & lettering
+    ctx.fillStyle = 'rgba(218, 178, 42, 0.86)';
+    ctx.fillRect(0, 92, 512, 18);
+    ctx.fillStyle = 'rgba(232, 226, 204, 0.78)';
+    ctx.font = '700 22px monospace';
+    const label =
+      id === 'javelin'
+        ? 'FGM-148A // HEAT-MP-T // LOT 04-88'
+        : id === 'stinger'
+        ? 'FIM-92C STINGER // IR-MANPADS'
+        : 'M9A1 2.36 IN // LAUNCHER AT';
+    ctx.fillText(label, 22, 220);
+    ctx.fillText('DANGER — BACKBLAST AREA CLEAR', 22, 256);
+    ctx.fillRect(22, 272, 220, 4);
+    tex.update();
+    return tex;
+  }
+
   /**
    * Sculpted multi-material PBR first-person rigs for M9A1 Bazooka, FIM-92 Stinger MANPADS, and FGM-148 Javelin CLU.
    * Merged cleanly by material (3–4 draw calls when equipped), depth-cleared on renderingGroupId = 2, and precompiled!
@@ -668,40 +732,45 @@ export class ViewModelSystem {
     const collectedMeshes: AbstractMesh[] = [];
 
     const oliveMat = new PBRMaterial(`fp_${def.id}_olive`, this.scene);
-    oliveMat.albedoTexture = this.assets.textures.armorDiff;
+    oliveMat.albedoTexture = this.createLauncherTubeTexture(def.id);
     oliveMat.bumpTexture = this.assets.textures.armorNor;
-    oliveMat.bumpTexture.level = 0.55;
-    oliveMat.albedoColor = def.id === 'javelin' ? new Color3(0.32, 0.34, 0.24) : new Color3(0.23, 0.29, 0.19);
-    oliveMat.metallic = 0.08;
-    oliveMat.roughness = 0.86;
-    oliveMat.environmentIntensity = 0.42;
+    oliveMat.bumpTexture.level = 0.62;
+    oliveMat.albedoColor = new Color3(0.95, 0.94, 0.90);
+    oliveMat.metallic = 0.14;
+    oliveMat.roughness = 0.78;
+    oliveMat.environmentIntensity = 0.62;
 
+    // Weathered matte Parkerized gunmetal / tactical polymer (sunlit readable edge contrast — ZERO Vantablack brick!)
     const darkMat = new PBRMaterial(`fp_${def.id}_dark`, this.scene);
     darkMat.albedoTexture = this.assets.textures.steelDiff;
     darkMat.bumpTexture = this.assets.textures.steelNor;
-    darkMat.bumpTexture.level = 0.5;
-    darkMat.albedoColor = new Color3(0.11, 0.12, 0.13);
-    darkMat.metallic = 0.34;
-    darkMat.roughness = 0.64;
-    darkMat.environmentIntensity = 0.55;
+    darkMat.bumpTexture.level = 0.58;
+    darkMat.albedoColor = def.id === 'javelin' ? new Color3(0.28, 0.30, 0.27) : new Color3(0.22, 0.24, 0.26);
+    darkMat.metallic = def.id === 'javelin' ? 0.24 : 0.42;
+    darkMat.roughness = def.id === 'javelin' ? 0.66 : 0.54;
+    darkMat.environmentIntensity = 0.68;
 
     const accentMat = new PBRMaterial(`fp_${def.id}_accent`, this.scene);
     if (def.id === 'bazooka') {
       accentMat.albedoTexture = this.assets.textures.barkDiff;
-      accentMat.albedoColor = new Color3(0.46, 0.28, 0.14); // Walnut shoulder stock & grip
+      accentMat.albedoColor = new Color3(0.52, 0.32, 0.16); // Oiled walnut shoulder stock & grip
       accentMat.metallic = 0.05;
-      accentMat.roughness = 0.76;
+      accentMat.roughness = 0.72;
     } else {
-      accentMat.albedoColor = new Color3(0.86, 0.68, 0.14); // Military yellow-amber hazard band
+      accentMat.albedoColor = new Color3(0.90, 0.72, 0.16); // Military yellow-amber hazard band
       accentMat.metallic = 0.12;
-      accentMat.roughness = 0.58;
+      accentMat.roughness = 0.54;
     }
 
+    // Coated germanium IR/optical glass with glossy clearcoat anti-reflective sheen
     const lensMat = new PBRMaterial(`fp_${def.id}_lens`, this.scene);
-    lensMat.albedoColor = def.id === 'javelin' ? new Color3(0.08, 0.36, 0.24) : new Color3(0.10, 0.26, 0.42);
-    lensMat.emissiveColor = def.id === 'javelin' ? new Color3(0.05, 0.22, 0.14) : new Color3(0.06, 0.18, 0.28);
-    lensMat.metallic = 0.75;
-    lensMat.roughness = 0.14;
+    lensMat.albedoColor = def.id === 'javelin' ? new Color3(0.10, 0.42, 0.30) : new Color3(0.12, 0.32, 0.48);
+    lensMat.emissiveColor = def.id === 'javelin' ? new Color3(0.06, 0.26, 0.18) : new Color3(0.06, 0.18, 0.30);
+    lensMat.metallic = 0.68;
+    lensMat.roughness = 0.10;
+    lensMat.clearCoat.isEnabled = true;
+    lensMat.clearCoat.intensity = 1.0;
+    lensMat.clearCoat.roughness = 0.05;
 
     const oliveParts: Mesh[] = [];
     const darkParts: Mesh[] = [];
@@ -750,15 +819,12 @@ export class ViewModelSystem {
     let rightGrip = new Vector3(0.005, -0.072, 0.06);
 
     if (def.id === 'bazooka') {
-      // Classic M9A1 Bazooka: matte olive steel barrel, sleek venturi exhaust collar, muzzle blast shield, walnut stock & open ladder sight!
-      // All vertices sit at z_local >= -0.10 so z_cam >= +0.38 in ADS (+0.28 at peak recoil >> camera.minZ 0.08) with ZERO near-plane clip or looming rear disc!
       addCyl(oliveParts, 'baz_tube', { diameter: 0.064, height: 0.72 }, 0, 0.02, 0.30);
       addCyl(oliveParts, 'baz_bell', { diameterTop: 0.064, diameterBottom: 0.084, height: 0.06 }, 0, 0.02, -0.07);
       addCyl(darkParts, 'baz_muzzle_lip', { diameter: 0.074, height: 0.036 }, 0, 0.02, 0.65);
       addCyl(darkParts, 'baz_band_f', { diameter: 0.072, height: 0.032 }, 0, 0.02, 0.40);
       addCyl(darkParts, 'baz_band_m', { diameter: 0.072, height: 0.036 }, 0, 0.02, 0.16);
       addCyl(darkParts, 'baz_band_r', { diameter: 0.074, height: 0.024 }, 0, 0.02, -0.03);
-      // Iconic flared muzzle blast shield collar & flip-up open ladder sight on left side
       addCyl(darkParts, 'baz_shield', { diameterTop: 0.118, diameterBottom: 0.078, height: 0.044 }, 0, 0.02, 0.57);
       addBox(darkParts, 'baz_sight_arm', 0.088, 0.010, 0.012, -0.074, 0.044, 0.24);
       addBox(darkParts, 'baz_sight_stem', 0.006, 0.032, 0.008, -0.118, 0.060, 0.24);
@@ -767,7 +833,6 @@ export class ViewModelSystem {
       addBox(darkParts, 'baz_sight_top', 0.042, 0.004, 0.008, -0.118, 0.109, 0.24);
       addBox(darkParts, 'baz_sight_bot', 0.042, 0.004, 0.008, -0.118, 0.075, 0.24);
       addBox(darkParts, 'baz_sight_pip', 0.003, 0.011, 0.006, -0.118, 0.082, 0.24);
-      // Walnut wooden shoulder stock, foregrip & angled trigger grip
       addBox(accentParts, 'baz_stock', 0.036, 0.052, 0.14, 0, -0.034, -0.01);
       addBox(accentParts, 'baz_pgrip', 0.030, 0.088, 0.040, 0, -0.060, 0.08, -0.24);
       addBox(darkParts, 'baz_tguard', 0.014, 0.034, 0.052, 0, -0.044, 0.13);
@@ -778,24 +843,19 @@ export class ViewModelSystem {
       leftGrip = new Vector3(-0.004, -0.050, 0.30);
       rightGrip = new Vector3(0.006, -0.070, 0.08);
     } else if (def.id === 'stinger') {
-      // Authentic FIM-92 Stinger MANPADS: matte olive launch tube, folding IFF antenna grid, BCU coolant cylinder & HOLLOW open optical sight frame!
-      // All vertices sit at z_local >= -0.095 so z_cam >= +0.385 in ADS (+0.285 at peak recoil >> camera.minZ 0.08) with sleek right-shoulder framing!
       addCyl(oliveParts, 'stg_tube', { diameter: 0.070, height: 0.72 }, 0, 0.018, 0.30);
       addCyl(darkParts, 'stg_bumper_f', { diameter: 0.088, height: 0.062 }, 0, 0.018, 0.65);
       addCyl(darkParts, 'stg_bumper_r', { diameter: 0.082, height: 0.048 }, 0, 0.018, -0.07);
       addCyl(accentParts, 'stg_band', { diameter: 0.074, height: 0.040 }, 0, 0.018, 0.46);
-      // Iconic rectangular folding IFF Interrogator Antenna frame on front-left (cleanly below center sightline in ADS!)
       addBox(darkParts, 'stg_iff_mount', 0.044, 0.022, 0.034, -0.052, 0.018, 0.48);
       addBox(darkParts, 'stg_iff_top', 0.102, 0.008, 0.009, -0.116, 0.048, 0.48);
       addBox(darkParts, 'stg_iff_bot', 0.102, 0.008, 0.009, -0.116, -0.012, 0.48);
       addBox(darkParts, 'stg_iff_l', 0.008, 0.068, 0.009, -0.164, 0.018, 0.48);
       addBox(darkParts, 'stg_iff_mid', 0.007, 0.064, 0.009, -0.116, 0.018, 0.48);
       addBox(darkParts, 'stg_iff_r', 0.008, 0.068, 0.009, -0.068, 0.018, 0.48);
-      // Gripstock assembly + angled BCU Battery Coolant Unit cylinder underneath!
       addBox(darkParts, 'stg_gripstock', 0.044, 0.048, 0.24, 0, -0.036, 0.22);
       addBox(darkParts, 'stg_pgrip', 0.030, 0.088, 0.040, 0, -0.070, 0.10, -0.22);
       addCyl(darkParts, 'stg_bcu', { diameter: 0.044, height: 0.14 }, 0.028, -0.064, 0.32, Math.PI * 0.5 + 0.34, 0, -0.22);
-      // Authentic HOLLOW open rectangular optical rangefinder sight frame on left side (crystal-clear dead-center sightline!)
       addBox(darkParts, 'stg_sight_arm', 0.088, 0.010, 0.016, -0.074, 0.046, 0.22);
       addBox(darkParts, 'stg_sight_stem', 0.008, 0.024, 0.016, -0.118, 0.058, 0.22);
       addBox(darkParts, 'stg_sight_l', 0.006, 0.048, 0.018, -0.146, 0.092, 0.22);
@@ -811,14 +871,22 @@ export class ViewModelSystem {
       leftGrip = new Vector3(-0.010, -0.056, 0.30);
       rightGrip = new Vector3(0.006, -0.076, 0.10);
     } else {
-      // Authentic FGM-148 Javelin: chunky composite tube, foam shock end-caps, yellow band, and side CLU Thermal Command Launch Unit!
+      // Authentic FGM-148 Javelin: weathered olive launch tube, sculpted foam shock caps, yellow band & beveled olive/gunmetal CLU!
       addCyl(oliveParts, 'jav_tube', { diameter: 0.114, height: 0.74 }, 0.028, 0.022, 0.15);
       addCyl(darkParts, 'jav_cap_f', { diameterTop: 0.148, diameterBottom: 0.142, height: 0.095 }, 0.028, 0.022, 0.54);
       addCyl(darkParts, 'jav_cap_r', { diameterTop: 0.142, diameterBottom: 0.148, height: 0.09 }, 0.028, 0.022, -0.22);
       addCyl(accentParts, 'jav_band', { diameter: 0.120, height: 0.052 }, 0.028, 0.022, 0.36);
-      // Iconic bulky CLU (Command Launch Unit) housing on the left side with dual thermal/daylight lenses & twin grips!
-      addBox(darkParts, 'jav_clu_main', 0.115, 0.125, 0.24, -0.072, -0.005, 0.14);
-      addBox(darkParts, 'jav_clu_hood', 0.095, 0.058, 0.11, -0.072, 0.056, 0.17);
+      // Sculpted two-tone CLU (olive molded composite body + dark rubberized shock bumpers, contoured eyepiece & FLIR lenses!)
+      addBox(oliveParts, 'jav_clu_body', 0.104, 0.112, 0.21, -0.072, -0.005, 0.15);
+      addBox(oliveParts, 'jav_clu_hood', 0.088, 0.044, 0.12, -0.072, 0.058, 0.16, -0.14);
+      // Protective ribbed rubber corner bumpers & side thermal battery pack
+      addBox(darkParts, 'jav_clu_bump_l', 0.022, 0.126, 0.054, -0.126, -0.004, 0.22);
+      addBox(darkParts, 'jav_clu_bump_r', 0.022, 0.126, 0.054, -0.018, -0.004, 0.22);
+      addBox(darkParts, 'jav_clu_bump_top', 0.122, 0.020, 0.048, -0.072, 0.068, 0.22);
+      addCyl(darkParts, 'jav_clu_eyecup', { diameterTop: 0.056, diameterBottom: 0.070, height: 0.062 }, -0.072, 0.018, 0.02);
+      addCyl(darkParts, 'jav_clu_batt', { diameter: 0.044, height: 0.13 }, -0.130, -0.028, 0.13);
+      addBox(accentParts, 'jav_clu_switch_strip', 0.064, 0.010, 0.014, -0.072, 0.042, 0.045);
+      addCyl(darkParts, 'jav_clu_lens_bezel', { diameter: 0.062, height: 0.026 }, -0.082, 0.004, 0.262);
       addCyl(lensParts, 'jav_clu_lens_main', { diameter: 0.048, height: 0.024 }, -0.082, 0.004, 0.27);
       addCyl(lensParts, 'jav_clu_lens_day', { diameter: 0.026, height: 0.024 }, -0.042, 0.036, 0.27);
       addBox(darkParts, 'jav_grip_l', 0.030, 0.095, 0.038, -0.118, -0.074, 0.14, -0.12, 0, 0.14);
@@ -952,6 +1020,16 @@ export class ViewModelSystem {
       cleanVd.normals = nrm;
       cleanVd.uvs = uvs;
       cleanVd.transform(relMat);
+      // glTF meshes are raw CCW under __root__.scaling.z = -1 (det < 0): scaling mirrors CCW -> CW (Babylon LH front),
+      // while VertexData.transform() also calls _FlipFaces() turning CW back into inside-out CCW! Restore front-face winding!
+      if (relMat.determinant() < 0 && cleanVd.indices) {
+        const fIdx = cleanVd.indices as number[];
+        for (let ti = 0; ti + 2 < fIdx.length; ti += 3) {
+          const tmp = fIdx[ti + 1];
+          fIdx[ti + 1] = fIdx[ti + 2];
+          fIdx[ti + 2] = tmp;
+        }
+      }
       // Re-normalize transformed normals after uniform scaling so Sketchfab PBR/bump maps shade accurately!
       const tNrm = cleanVd.normals as Float32Array;
       for (let ni = 0; ni < tNrm.length; ni += 3) {
@@ -988,9 +1066,11 @@ export class ViewModelSystem {
           smgMat.metallic = 0.58;
           smgMat.roughness = 0.44;
           smgMat.environmentIntensity = 0.85;
+          smgMat.backFaceCulling = false;
           mrg.material = smgMat;
           if (mat) mat.dispose(false, false);
         } else if (mat) {
+          mat.backFaceCulling = false;
           mrg.material = mat;
         }
         mrg.parent = inst.root;
@@ -1082,11 +1162,14 @@ export class ViewModelSystem {
           if (holoMerged) {
             holoMerged.name = `fp_opt_body_${def.id}`;
             const holoBodyMat = new PBRMaterial(`fp_opt_mat_${def.id}`, this.scene);
-            holoBodyMat.albedoColor = new Color3(0.045, 0.048, 0.052);
-            holoBodyMat.metallic = 0.24;
-            holoBodyMat.roughness = 0.72;
-            holoBodyMat.specularIntensity = 0.22;
-            holoBodyMat.environmentIntensity = 0.35;
+            holoBodyMat.albedoTexture = this.assets.textures.steelDiff;
+            holoBodyMat.bumpTexture = this.assets.textures.steelNor;
+            holoBodyMat.bumpTexture.level = 0.55;
+            holoBodyMat.albedoColor = new Color3(0.24, 0.26, 0.28);
+            holoBodyMat.metallic = 0.42;
+            holoBodyMat.roughness = 0.54;
+            holoBodyMat.specularIntensity = 0.32;
+            holoBodyMat.environmentIntensity = 0.65;
             holoBodyMat.backFaceCulling = false;
             holoMerged.material = holoBodyMat;
             holoMerged.parent = holoMount;

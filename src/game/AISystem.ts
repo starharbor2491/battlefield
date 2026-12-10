@@ -8,6 +8,7 @@ import {
   PBRMaterial,
   Scene,
   StandardMaterial,
+  Texture,
   TransformNode,
   Vector3,
   VertexData,
@@ -296,6 +297,90 @@ export class AISystem {
 
   private soldierNormCache: { scaling: Vector3; position: Vector3; rotY: number } | null = null;
 
+  /** Generates crisp tactical Crye Multicam (US) or EMR Digital Flora (RU) BDU camo fabric texture (kills Halo Spartan look!) */
+  private createTacticalCamoTexture(team: Team): DynamicTexture {
+    const S = 256;
+    const tex = new DynamicTexture(`bot_camo_${team}`, S, this.scene, true);
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    let s = team === 'US' ? 88421 : 31957;
+    const rnd = () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+
+    if (team === 'US') {
+      // US NATO Crye Multicam: arid tan-khaki base + organic olive-sage, coyote brown & dark earth blotches + MOLLE plate carrier weave
+      ctx.fillStyle = '#8b8368';
+      ctx.fillRect(0, 0, S, S);
+      const patches = [
+        { col: '#697150', n: 68, rx: 14, ry: 9 },
+        { col: '#5c4d3a', n: 54, rx: 12, ry: 8 },
+        { col: '#a49b7d', n: 46, rx: 10, ry: 6 },
+        { col: '#3d442e', n: 38, rx: 9, ry: 6 },
+        { col: '#332c22', n: 26, rx: 6, ry: 4 },
+      ];
+      for (const p of patches) {
+        ctx.fillStyle = p.col;
+        for (let i = 0; i < p.n; i++) {
+          const x = rnd() * S;
+          const y = rnd() * S;
+          const r1 = p.rx * (0.55 + rnd() * 0.9);
+          const r2 = p.ry * (0.55 + rnd() * 0.9);
+          const rot = rnd() * Math.PI;
+          for (const ox of [-S, 0, S]) {
+            for (const oy of [-S, 0, S]) {
+              if (x + ox + r1 < 0 || x + ox - r1 > S || y + oy + r2 < 0 || y + oy - r2 > S) continue;
+              ctx.save();
+              ctx.translate(x + ox, y + oy);
+              ctx.rotate(rot);
+              ctx.beginPath();
+              ctx.ellipse(0, 0, r1, r2, 0, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+            }
+          }
+        }
+      }
+    } else {
+      // RU Spetsnaz EMR Digital Flora ("Ratnik"): deep forest green base + crisp micro-pixel digital pine, moss & dark bark blocks
+      ctx.fillStyle = '#384632';
+      ctx.fillRect(0, 0, S, S);
+      const cols = ['#253021', '#4b5b3c', '#5a503a', '#1d241b', '#65724c'];
+      const cell = 6;
+      for (let y = 0; y < S; y += cell) {
+        for (let x = 0; x < S; x += cell) {
+          const pick = rnd();
+          if (pick < 0.78) {
+            ctx.fillStyle = cols[Math.floor(rnd() * cols.length)];
+            const w = cell * (rnd() > 0.65 ? 2 : 1);
+            const h = cell * (rnd() > 0.72 ? 2 : 1);
+            ctx.fillRect(x, y, w, h);
+          }
+        }
+      }
+      // Fine EMR pixel speckles
+      for (let i = 0; i < 600; i++) {
+        ctx.fillStyle = cols[Math.floor(rnd() * cols.length)];
+        ctx.fillRect(Math.floor(rnd() * 64) * 4, Math.floor(rnd() * 64) * 4, 4, 4);
+      }
+    }
+
+    // Subtle matte ripstop Cordura tactical fabric weave, gear straps & seam creases (breaks up uniform wrap!)
+    ctx.fillStyle = team === 'US' ? 'rgba(58, 52, 40, 0.22)' : 'rgba(22, 26, 20, 0.24)';
+    ctx.fillRect(0, 74, S, 18);
+    ctx.fillRect(0, 178, S, 14);
+    ctx.fillStyle = 'rgba(0,0,0,0.11)';
+    for (let y = 0; y < S; y += 4) ctx.fillRect(0, y, S, 1);
+    for (let x = 0; x < S; x += 4) ctx.fillRect(x, 0, 1, S);
+
+    tex.update();
+    tex.wrapU = Texture.WRAP_ADDRESSMODE;
+    tex.wrapV = Texture.WRAP_ADDRESSMODE;
+    tex.uScale = 2.6;
+    tex.vScale = 2.6;
+    return tex;
+  }
+
   private initSharedTeamMaterials(): void {
     const c = this.assets.getContainer('soldier_us');
     if (!c) return;
@@ -307,43 +392,75 @@ export class AISystem {
         else srcBody = mat;
       }
     }
+    const usCamoTex = this.createTacticalCamoTexture('US');
+    const ruCamoTex = this.createTacticalCamoTexture('RU');
+
     if (srcBody) {
       this.usBodyMat = srcBody.clone('bot_us_body_shared');
-      this.usBodyMat.albedoColor = new Color3(0.46, 0.44, 0.34); // NATO Multicam Olive-Tan
-      this.usBodyMat.emissiveTexture = this.usBodyMat.albedoTexture;
+      this.usBodyMat.albedoTexture = usCamoTex;
+      this.usBodyMat.albedoColor = new Color3(0.92, 0.90, 0.86); // Crisp sunlit Crye Multicam BDU
+      this.usBodyMat.bumpTexture = this.assets.textures.fabricNor;
+      this.usBodyMat.bumpTexture.level = 0.72;
+      this.usBodyMat.emissiveTexture = usCamoTex;
       this.usBodyMat.emissiveColor = Color3.Black();
-      this.usBodyMat.metallic = 0.08;
-      this.usBodyMat.roughness = 0.84;
+      this.usBodyMat.metallic = 0.04;
+      this.usBodyMat.roughness = 0.92;
+      this.usBodyMat.specularIntensity = 0.12;
+      this.usBodyMat.environmentIntensity = 0.56;
+      this.usBodyMat.maxSimultaneousLights = 2;
 
       this.ruBodyMat = srcBody.clone('bot_ru_body_shared');
-      this.ruBodyMat.albedoColor = new Color3(0.24, 0.28, 0.23); // RU Dark Forest Spetsnaz
-      this.ruBodyMat.emissiveTexture = this.ruBodyMat.albedoTexture;
+      this.ruBodyMat.albedoTexture = ruCamoTex;
+      this.ruBodyMat.albedoColor = new Color3(0.84, 0.86, 0.82); // Authentic dark RU EMR Digital Flora
+      this.ruBodyMat.bumpTexture = this.assets.textures.fabricNor;
+      this.ruBodyMat.bumpTexture.level = 0.72;
+      this.ruBodyMat.emissiveTexture = ruCamoTex;
       this.ruBodyMat.emissiveColor = Color3.Black();
-      this.ruBodyMat.metallic = 0.08;
-      this.ruBodyMat.roughness = 0.84;
+      this.ruBodyMat.metallic = 0.04;
+      this.ruBodyMat.roughness = 0.92;
+      this.ruBodyMat.specularIntensity = 0.12;
+      this.ruBodyMat.environmentIntensity = 0.52;
+      this.ruBodyMat.maxSimultaneousLights = 2;
     }
     if (srcVisor) {
+      // Tactical dark smoked polycarbonate ballistic goggles (subtle team-tinted polarization, ZERO shiny Spartan helmets!)
       this.usVisorMat = srcVisor.clone('bot_us_visor_shared');
-      this.usVisorMat.albedoColor = new Color3(0.10, 0.22, 0.32);
+      this.usVisorMat.albedoColor = new Color3(0.05, 0.08, 0.12);
       this.usVisorMat.emissiveColor = Color3.Black();
-      this.usVisorMat.metallic = 0.82;
-      this.usVisorMat.roughness = 0.18;
+      this.usVisorMat.metallic = 0.30;
+      this.usVisorMat.roughness = 0.24;
+      this.usVisorMat.clearCoat.isEnabled = true;
+      this.usVisorMat.clearCoat.intensity = 0.65;
+      this.usVisorMat.clearCoat.roughness = 0.14;
+      this.usVisorMat.maxSimultaneousLights = 2;
 
       this.ruVisorMat = srcVisor.clone('bot_ru_visor_shared');
-      this.ruVisorMat.albedoColor = new Color3(0.30, 0.10, 0.09);
+      this.ruVisorMat.albedoColor = new Color3(0.12, 0.06, 0.05);
       this.ruVisorMat.emissiveColor = Color3.Black();
-      this.ruVisorMat.metallic = 0.82;
-      this.ruVisorMat.roughness = 0.18;
+      this.ruVisorMat.metallic = 0.30;
+      this.ruVisorMat.roughness = 0.24;
+      this.ruVisorMat.clearCoat.isEnabled = true;
+      this.ruVisorMat.clearCoat.intensity = 0.65;
+      this.ruVisorMat.clearCoat.roughness = 0.14;
+      this.ruVisorMat.maxSimultaneousLights = 2;
     }
+    // Dark weathered Parkerized gunmetal on 3P soldier rifles (textured + low IBL kills white-grey sky reflection!)
+    this.botGunMat.albedoTexture = this.assets.textures.steelDiff;
+    this.botGunMat.albedoColor = new Color3(0.08, 0.09, 0.10);
+    this.botGunMat.metallic = 0.28;
+    this.botGunMat.roughness = 0.66;
+    this.botGunMat.environmentIntensity = 0.24;
+    this.botGunMat.specularIntensity = 0.35;
+    this.botGunMat.maxSimultaneousLights = 2;
   }
 
   /** Switches infantry soldiers into shaded white-hot human thermal signatures (ZERO runtime shader recompiles!) */
   public setThermalMode(active: boolean): void {
     if (this.thermalActive === active) return;
     this.thermalActive = active;
-    const bodyEmissive = active ? new Color3(1.95, 2.05, 1.95) : Color3.Black();
+    const bodyEmissive = active ? new Color3(2.35, 2.45, 2.35) : Color3.Black();
     const visorEmissive = active ? new Color3(0.45, 0.48, 0.46) : Color3.Black();
-    const gunEmissive = active ? new Color3(0.28, 0.30, 0.28) : Color3.Black();
+    const gunEmissive = active ? new Color3(0.24, 0.26, 0.24) : Color3.Black();
     if (this.usBodyMat) {
       this.usBodyMat.emissiveColor.copyFrom(bodyEmissive);
     }
@@ -382,15 +499,24 @@ export class AISystem {
       inst.root.parent = root;
       if (!this.soldierNormCache) {
         this.assets.normalizeTransform(inst.root, { targetHeight: 1.84, rotY: Math.PI, groundAtZero: true });
-        this.soldierNormCache = {
-          scaling: inst.root.scaling.clone(),
-          position: inst.root.position.clone(),
-          rotY: inst.root.rotation.y,
-        };
+        const inner = inst.root.getChildTransformNodes(true)[0];
+        if (inner) {
+          this.soldierNormCache = {
+            scaling: inner.scaling.clone(),
+            position: inner.position.clone(),
+            rotY: inner.rotation.y,
+          };
+        }
       } else {
-        inst.root.scaling.copyFrom(this.soldierNormCache.scaling);
-        inst.root.position.copyFrom(this.soldierNormCache.position);
-        inst.root.rotation.y = this.soldierNormCache.rotY;
+        const innerPivot = new TransformNode(`${inst.root.name}_inner`, this.scene);
+        const existingChildren = inst.root.getChildren().slice();
+        innerPivot.parent = inst.root;
+        for (const c of existingChildren) {
+          c.parent = innerPivot;
+        }
+        innerPivot.scaling.copyFrom(this.soldierNormCache.scaling);
+        innerPivot.position.copyFrom(this.soldierNormCache.position);
+        innerPivot.rotation.y = this.soldierNormCache.rotY;
       }
       meshes = inst.meshes;
 
@@ -445,7 +571,7 @@ export class AISystem {
     if (gunMaster) {
       const gunInst = gunMaster.createInstance(`${id}_gun`);
       gunInst.parent = root;
-      gunInst.position.set(0.22, 1.24, 0.34);
+      gunInst.position.set(0.16, 1.28, 0.28);
       gunInst.rotation.set(-0.04, -0.04, 0);
       gunInst.isPickable = false;
       gunInst.alwaysSelectAsActiveMesh = false;
@@ -454,7 +580,7 @@ export class AISystem {
 
     // Star-flash muzzle cleanly anchored at the rifle barrel crown
     const muzzle = this.muzzleMaster.createInstance(`${id}_muzzle`);
-    muzzle.position.set(0.22, 1.27, 0.90);
+    muzzle.position.set(0.16, 1.31, 0.84);
     muzzle.parent = root;
     muzzle.isPickable = false;
     muzzle.setEnabled(false);
@@ -795,7 +921,8 @@ export class AISystem {
     isOverview = false
   ): void {
     const cullOrigin = camPos ?? playerPos;
-    const botCullDist = isOverview ? 72 : isZoomed ? 235 : 98;
+    const submergedCam = cullOrigin.y < -3.5;
+    const botCullDist = submergedCam ? 38 : isOverview ? 72 : isZoomed ? 185 : 96;
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {

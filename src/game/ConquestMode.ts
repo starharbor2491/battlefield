@@ -173,10 +173,11 @@ export class ConquestMode {
     poleMat.environmentIntensity = 0.85;
 
     const plinthMat = new PBRMaterial('flagpole_plinth', this.scene);
-    plinthMat.albedoColor = new Color3(0.32, 0.31, 0.29);
-    plinthMat.metallic = 0.05;
-    plinthMat.roughness = 0.92;
-    plinthMat.environmentIntensity = 0.72;
+    plinthMat.albedoColor = new Color3(0.24, 0.235, 0.225);
+    plinthMat.metallic = 0.04;
+    plinthMat.roughness = 0.94;
+    plinthMat.environmentIntensity = 0.54;
+    plinthMat.maxSimultaneousLights = 2;
 
     const plinthParts: Mesh[] = [];
     const poleParts: Mesh[] = [];
@@ -217,15 +218,16 @@ export class ConquestMode {
       pole.material = poleMat;
       poleParts.push(pole);
 
-      // Subtle grounded status collar right on top of the plinth (replaces ugly floating 50m hula-hoops!)
+      // Subtle low-profile painted steel tactical collar on top of concrete plinth (zero glowing neon Tron disc!)
       const beacon = MeshBuilder.CreateTorus(
         `flag_beacon_${def.id}`,
-        { diameter: isBridge ? 1.05 : 1.85, thickness: 0.11, tessellation: 16 },
+        { diameter: isBridge ? 0.96 : 1.72, thickness: 0.065, tessellation: 16 },
         this.scene
       );
-      beacon.position.set(px, y + 0.62, pz);
+      beacon.position.set(px, y + 0.60, pz);
       const beaconMat = new StandardMaterial(`flag_beacon_mat_${def.id}`, this.scene);
-      beaconMat.diffuseColor = Color3.Black();
+      beaconMat.diffuseColor = new Color3(0.20, 0.22, 0.24);
+      beaconMat.specularColor = Color3.Black();
       beacon.material = beaconMat;
       beacon.isPickable = false;
       beacon.freezeWorldMatrix();
@@ -396,11 +398,11 @@ export class ConquestMode {
     return playerObjective;
   }
 
-  private static readonly BEACON_US = Color3.FromHexString('#38bdf8').scale(0.55);
-  private static readonly BEACON_RU = Color3.FromHexString('#ff5a36').scale(0.55);
-  private static readonly BEACON_NEUTRAL = Color3.FromHexString('#94a3b8').scale(0.55);
-  private static readonly BEACON_CONTEST_A = Color3.FromHexString('#fbbf24').scale(0.75);
-  private static readonly BEACON_CONTEST_B = Color3.FromHexString('#ff5a36').scale(0.75);
+  private static readonly BEACON_US = Color3.FromHexString('#38bdf8').scale(0.18);
+  private static readonly BEACON_RU = Color3.FromHexString('#ff5a36').scale(0.18);
+  private static readonly BEACON_NEUTRAL = Color3.FromHexString('#94a3b8').scale(0.14);
+  private static readonly BEACON_CONTEST_A = Color3.FromHexString('#fbbf24').scale(0.32);
+  private static readonly BEACON_CONTEST_B = Color3.FromHexString('#ff5a36').scale(0.32);
 
   private syncFlagVisual(obj: ObjectiveState, elapsedSec: number): void {
     // Flag slides smoothly up/down the 12.5m pole based on |progress|

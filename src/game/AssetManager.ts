@@ -325,11 +325,11 @@ export class AssetManager {
             }
             mat.metallic = Math.min(mat.metallic ?? 0.28, 0.48);
             mat.roughness = Math.max(mat.roughness ?? 0.64, 0.46);
-            mat.environmentIntensity = key === 'heli_ru' || key === 'heli_us' || key === 'truck' ? 1.15 : 0.90;
+            mat.environmentIntensity = key === 'heli_ru' ? 1.45 : key === 'heli_us' || key === 'truck' ? 1.18 : 0.90;
             if ((key === 'heli_ru' || key === 'heli_us' || key === 'truck') && mat.albedoColor) {
               // Lift crushed charcoal/olive hulls (Apache, Mi-28N, Supply Truck) so panel lines & camouflage read crisply!
-              const boost = key === 'truck' ? 1.55 : 1.48;
-              const floor = key === 'truck' ? 0.14 : 0.10;
+              const boost = key === 'truck' ? 1.55 : key === 'heli_ru' ? 1.62 : 1.48;
+              const floor = key === 'heli_ru' ? 0.15 : key === 'truck' ? 0.14 : 0.10;
               mat.albedoColor = new Color3(
                 Math.min(1, Math.max(floor, mat.albedoColor.r * boost + 0.06)),
                 Math.min(1, Math.max(floor, mat.albedoColor.g * boost + 0.07)),

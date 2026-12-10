@@ -286,54 +286,52 @@ export class VehicleSystem {
       return (seed - 1) / 2147483646;
     };
 
-    // Soft frothy center propeller wash fading smoothly from stern (y=6) to tail (y=240)
-    for (let i = 0; i < 48; i++) {
-      const t = i / 47; // 0 = stern, 1 = far aft
-      const y = 8 + t * 224;
-      const spreadX = 14 + t * 44;
-      const rx = 18 + t * 28;
-      const ry = 10 + t * 18;
-      const alpha = Math.pow(1 - t, 1.45) * 0.22 * Math.min(1, t * 8 + 0.25);
+    // Broad frothy center propeller turbulence & curling twin Kelvin bow/stern V-wake foam (zero thin geometric lines!)
+    for (let i = 0; i < 64; i++) {
+      const t = i / 63; // 0 = stern, 1 = far aft
+      const y = 6 + t * 234;
+      const rx = 28 + t * 48;
+      const ry = 14 + t * 24;
+      const alpha = Math.pow(1 - t, 1.35) * 0.24 * Math.min(1, t * 7 + 0.30);
 
-      // Center turbulent wash puff
+      // Center churning prop-wash foam pillow
       const cg = ctx.createRadialGradient(128, y, 2, 128, y, rx);
-      cg.addColorStop(0.0, `rgba(244, 252, 255, ${(alpha * 1.35).toFixed(3)})`);
-      cg.addColorStop(0.55, `rgba(218, 240, 250, ${(alpha * 0.55).toFixed(3)})`);
-      cg.addColorStop(1.0, 'rgba(200, 232, 245, 0.0)');
+      cg.addColorStop(0.0, `rgba(244, 252, 255, ${(alpha * 1.45).toFixed(3)})`);
+      cg.addColorStop(0.45, `rgba(214, 238, 248, ${(alpha * 0.65).toFixed(3)})`);
+      cg.addColorStop(1.0, 'rgba(195, 228, 242, 0.0)');
       ctx.fillStyle = cg;
       ctx.beginPath();
-      ctx.ellipse(128, y, rx, ry, 0, 0, Math.PI * 2);
+      ctx.ellipse(128 + (rand() - 0.5) * 10, y, rx, ry, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Twin port & starboard Kelvin bow/stern V-wake foam arms (strictly inside [28..228] -> zero edge clipping!)
-      const armSpread = 16 + t * 76;
-      const armR = 10 + t * 18;
-      const armAlpha = Math.pow(1 - t, 1.25) * 0.24 * Math.min(1, t * 6 + 0.15);
+      // Broad curling port & starboard Kelvin diverging V-wave foam crests (feather cleanly inside [24..232])
+      const armSpread = 22 + t * 82;
+      const armR = 16 + t * 26;
+      const armAlpha = Math.pow(1 - t, 1.15) * 0.26 * Math.min(1, t * 5 + 0.22);
       for (const side of [-1, 1]) {
-        const ax = 128 + side * armSpread;
-        const ag = ctx.createRadialGradient(ax, y, 1, ax, y, armR);
-        ag.addColorStop(0.0, `rgba(248, 254, 255, ${(armAlpha * 1.4).toFixed(3)})`);
-        ag.addColorStop(0.5, `rgba(215, 240, 250, ${(armAlpha * 0.5).toFixed(3)})`);
-        ag.addColorStop(1.0, 'rgba(195, 228, 244, 0.0)');
+        const ax = 128 + side * armSpread + (rand() - 0.5) * 6;
+        const ag = ctx.createRadialGradient(ax, y, 2, ax, y, armR);
+        ag.addColorStop(0.0, `rgba(250, 254, 255, ${(armAlpha * 1.45).toFixed(3)})`);
+        ag.addColorStop(0.48, `rgba(210, 238, 248, ${(armAlpha * 0.58).toFixed(3)})`);
+        ag.addColorStop(1.0, 'rgba(190, 226, 242, 0.0)');
         ctx.fillStyle = ag;
         ctx.beginPath();
-        ctx.ellipse(ax, y, armR, ry * 0.85, 0, 0, Math.PI * 2);
+        ctx.ellipse(ax, y, armR, ry * 0.92, side * 0.22, 0, Math.PI * 2);
         ctx.fill();
       }
-      void spreadX;
     }
 
-    // Crisp organic sea-foam flecks inside the wake envelope
-    for (let f = 0; f < 220; f++) {
-      const t = Math.pow(rand(), 0.85);
-      const y = 10 + t * 222;
-      const maxX = 18 + t * 74;
+    // Crisp turbulent sea-foam lace & churned bubbles filling the Kelvin wake envelope
+    for (let f = 0; f < 360; f++) {
+      const t = Math.pow(rand(), 0.80);
+      const y = 8 + t * 228;
+      const maxX = 24 + t * 88;
       const x = 128 + (rand() * 2 - 1) * maxX;
-      const r = 1.6 + rand() * (3.2 + t * 3.5);
-      const a = (1 - t) * (0.12 + rand() * 0.24) * (1 - Math.abs(x - 128) / (maxX + 12));
+      const r = 2.0 + rand() * (4.2 + t * 4.5);
+      const a = (1 - t) * (0.14 + rand() * 0.26) * (1 - Math.abs(x - 128) / (maxX + 18));
       const fg = ctx.createRadialGradient(x, y, 0.3, x, y, r);
       fg.addColorStop(0.0, `rgba(255, 255, 255, ${Math.max(0, a).toFixed(3)})`);
-      fg.addColorStop(1.0, 'rgba(225, 245, 255, 0.0)');
+      fg.addColorStop(1.0, 'rgba(220, 244, 255, 0.0)');
       ctx.fillStyle = fg;
       ctx.beginPath();
       ctx.arc(x, y, r, 0, Math.PI * 2);
@@ -350,7 +348,7 @@ export class VehicleSystem {
     mat.backFaceCulling = false;
     mat.disableDepthWrite = true;
     mat.disableLighting = true;
-    mat.alpha = 0.82;
+    mat.alpha = 0.86;
     return mat;
   }
 
@@ -4661,14 +4659,15 @@ export class VehicleSystem {
         }
       }
 
-      // Hide player's own vehicle shell in 1P Optic/Cockpit + zoom-aware distance culling for far vehicles!
+      // Hide player's own vehicle shell in 1P Optic/Cockpit + zoom/submerged-aware distance culling!
       const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
+      const submergedCam = Boolean(camPos && camPos.y < -3.5);
       const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
-      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : isUnmannedClone ? 280 : 420;
-      const navalCull = isUnmannedClone ? (isZoomed ? 420 : 250) : isZoomed ? 760 : 520;
-      const groundCull = isUnmannedClone ? (isZoomed ? 360 : 200) : isZoomed ? 620 : 340;
+      const airCull = submergedCam ? 42 : v.hasLiftedOff ? 1350 : isZoomed ? 460 : isUnmannedClone ? 220 : 380;
+      const navalCull = submergedCam ? 165 : isUnmannedClone ? (isZoomed ? 290 : 210) : isZoomed ? 540 : 480;
+      const groundCull = submergedCam ? 42 : isUnmannedClone ? (isZoomed ? 240 : 180) : isZoomed ? 390 : 320;
       const showRoot =
         !hideFor1P &&
         (v.driverId === 'player' ||
@@ -4727,6 +4726,7 @@ export class VehicleSystem {
   /** Synchronously refreshes zoom-aware vehicle visibility & transforms against the final frame camera position (zero 1-tick teleport pop!). */
   public refreshVisibility(camPos: Vector3, isZoomed = false): void {
     this.lastCamPos.copyFrom(camPos);
+    const submergedCam = camPos.y < -3.5;
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (!v.alive) continue;
@@ -4734,9 +4734,9 @@ export class VehicleSystem {
       const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
       const distSq = Vector3.DistanceSquared(v.position, camPos);
       const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
-      const airCull = v.hasLiftedOff ? 1350 : isZoomed ? 720 : isUnmannedClone ? 280 : 420;
-      const navalCull = isUnmannedClone ? (isZoomed ? 420 : 250) : isZoomed ? 760 : 520;
-      const groundCull = isUnmannedClone ? (isZoomed ? 360 : 200) : isZoomed ? 620 : 340;
+      const airCull = submergedCam ? 42 : v.hasLiftedOff ? 1350 : isZoomed ? 460 : isUnmannedClone ? 220 : 380;
+      const navalCull = submergedCam ? 165 : isUnmannedClone ? (isZoomed ? 290 : 210) : isZoomed ? 540 : 480;
+      const groundCull = submergedCam ? 42 : isUnmannedClone ? (isZoomed ? 240 : 180) : isZoomed ? 390 : 320;
       const showRoot =
         !hideFor1P &&
         (v.driverId === 'player' ||

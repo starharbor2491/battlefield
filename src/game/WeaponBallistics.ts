@@ -331,18 +331,18 @@ export class WeaponBallistics {
       });
     }
 
-    // Realistic glowing hot-core bullet tracers (subtle golden-amber US / crimson-orange RU)
+    // Realistic glowing HDR hot-core bullet tracers (bright golden-amber US / molten crimson-orange RU for daylight bloom!)
     this.usTracerMat = new StandardMaterial('tracer_us', this.scene);
-    this.usTracerMat.emissiveColor = new Color3(1.0, 0.88, 0.52);
+    this.usTracerMat.emissiveColor = new Color3(1.95, 1.52, 0.68);
     this.usTracerMat.diffuseColor = Color3.Black();
     this.usTracerMat.disableLighting = true;
-    this.usTracerMat.alpha = 0.92;
+    this.usTracerMat.alpha = 0.96;
 
     this.ruTracerMat = new StandardMaterial('tracer_ru', this.scene);
-    this.ruTracerMat.emissiveColor = new Color3(1.0, 0.42, 0.16);
+    this.ruTracerMat.emissiveColor = new Color3(2.10, 0.68, 0.20);
     this.ruTracerMat.diffuseColor = Color3.Black();
     this.ruTracerMat.disableLighting = true;
-    this.ruTracerMat.alpha = 0.92;
+    this.ruTracerMat.alpha = 0.96;
 
     // Sleek tapered ballistic ogive tracer needle pointing STRICTLY along +Z (nose sharp, tail tapered — ZERO flat bricks!)
     const buildTracerMaster = (name: string, mat: StandardMaterial): Mesh => {

@@ -46,6 +46,7 @@ export { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial';
 export { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
 export { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture';
 export { HDRCubeTexture } from '@babylonjs/core/Materials/Textures/hdrCubeTexture';
+export { RawTexture } from '@babylonjs/core/Materials/Textures/rawTexture';
 export { Texture } from '@babylonjs/core/Materials/Textures/texture';
 export { UniformBuffer } from '@babylonjs/core/Materials/uniformBuffer';
 export { Color3, Color4 } from '@babylonjs/core/Maths/math.color';

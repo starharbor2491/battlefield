@@ -377,7 +377,10 @@ export class BattlefieldGame {
     await this.viewModel.preloadAll();
     this.viewModel.setVisible(true);
     this.viewModel.equip(WEAPONS.m416);
-    await this.assets.precompileMeshes([...this.scene.meshes, ...this.ballistics.getPoolMeshes()], 2400);
+    await this.assets.precompileMeshes(
+      [...this.viewModel.getPrecompileMeshes(), ...this.scene.meshes, ...this.ballistics.getPoolMeshes()],
+      2600
+    );
     this.scene.render();
     this.viewModel.setVisible(false);
 
@@ -502,16 +505,16 @@ export class BattlefieldGame {
   private setupCascadedShadowsAndPostFX(): void {
     const isWebGL2 = this.engine.webGLVersion >= 2;
     const caps = this.engine.getCaps();
-    const maxTex = caps.maxTextureSize || 2048;
+    const shadowRes = isWebGL2 && (caps.maxTextureSize || 2048) >= 4096 ? 2048 : 1024;
 
-    this.sunLight.shadowFrustumSize = 190;
-    this.sunLight.shadowMinZ = 10;
-    this.sunLight.shadowMaxZ = 340;
+    // Tight 128m dynamic shadow frustum following the player -> 6.2 cm/texel razor-sharp infantry/vehicle PCF shadows in 1 single pass!
+    this.sunLight.shadowFrustumSize = 128;
+    this.sunLight.shadowMinZ = 8;
+    this.sunLight.shadowMaxZ = 290;
     this.sunLight.autoCalcShadowZBounds = false;
     this.sunLight.autoUpdateExtends = false;
 
     try {
-      const shadowRes = isWebGL2 && maxTex >= 4096 ? 2048 : 1024;
       this.csm = new ShadowGenerator(shadowRes, this.sunLight);
       if (isWebGL2) {
         this.csm.usePercentageCloserFiltering = true;
@@ -519,23 +522,21 @@ export class BattlefieldGame {
       } else {
         this.csm.useBlurExponentialShadowMap = false;
       }
-      this.csm.bias = 0.0006;
-      this.csm.normalBias = 0.018;
-      this.csm.darkness = 0.28;
+      this.csm.bias = 0.0005;
+      this.csm.normalBias = 0.015;
+      this.csm.darkness = 0.24;
 
       this.globalShadowCasters.length = 0;
       this.localShadowCasters.length = 0;
       for (const m of this.world.shadowCasters) {
         const mn = m.name.toLowerCase();
-        // Keep island-clustered tree canopies in localShadowCasters so ONLY the 1-2 nearest islands cast tree shadows!
-        const isIslandFoliage = mn.includes('pine_canopy') || mn.includes('birch_canopy');
+        // Keep only landmark architecture in globalShadowCasters; island-partitioned foliage, rocks & vehicles stay in localShadowCasters!
         const isGlobal =
-          !isIslandFoliage &&
-          (m.hasThinInstances ||
-            mn.includes('world_compounds') ||
-            mn.includes('archipelago_bridges') ||
-            mn.includes('naval_piers') ||
-            mn.includes('warzone_wrecks'));
+          mn.includes('world_compounds') ||
+          mn.includes('archipelago_bridges') ||
+          mn.includes('naval_piers') ||
+          mn.includes('airfield_hangar_shell') ||
+          mn.includes('radar_bunker_conc');
         if (isGlobal) {
           this.globalShadowCasters.push(m);
         } else {
@@ -562,12 +563,10 @@ export class BattlefieldGame {
     try {
       const useHdrPipe = Boolean(caps.textureHalfFloatRender && caps.textureHalfFloatLinearFiltering);
       const pipe = new DefaultRenderingPipeline('bf_cinematic_pipe', useHdrPipe, this.scene, [this.camera]);
-      pipe.fxaaEnabled = true;
-      pipe.samples = (caps.maxMSAASamples || 1) >= 2 ? 2 : 1;
 
-      pipe.imageProcessingEnabled = true;
-      // Give the post-process its OWN dedicated ImageProcessingConfiguration (0 PBR material observers!)
-      // while scene.imageProcessingConfiguration stays applyByPostProcess=true -> 0.02ms FLIR toggle, ZERO scene dirty flush!
+      // Dedicated ImageProcessingConfiguration (0 PBR material observers!) so FLIR/underwater toggles take <0.05ms.
+      // CRITICAL: Subscribe to pipe.onBuildObservable because toggling bloomEnabled/sharpenEnabled/samples rebuilds
+      // pipe.imageProcessing and resets its imageProcessingConfiguration back to scene.imageProcessingConfiguration!
       const postIp = new ImageProcessingConfiguration();
       postIp.applyByPostProcess = true;
       postIp.toneMappingEnabled = true;
@@ -584,11 +583,20 @@ export class BattlefieldGame {
       postIp.colorCurvesEnabled = true;
       postIp.colorCurves = curves;
 
-      pipe.imageProcessing.imageProcessingConfiguration = postIp;
+      const bindPostIp = () => {
+        if (pipe.imageProcessing && pipe.imageProcessing.imageProcessingConfiguration !== postIp) {
+          pipe.imageProcessing.imageProcessingConfiguration = postIp;
+        }
+      };
+      pipe.onBuildObservable.add(bindPostIp);
+
+      pipe.fxaaEnabled = true;
+      pipe.samples = (caps.maxMSAASamples || 1) >= 2 ? 2 : 1;
+      pipe.imageProcessingEnabled = true;
 
       pipe.bloomEnabled = useHdrPipe;
       pipe.bloomThreshold = 0.88;
-      pipe.bloomWeight = 0.30;
+      pipe.bloomWeight = 0.28;
       pipe.bloomKernel = 48;
       pipe.bloomScale = 0.5;
 
@@ -596,6 +604,7 @@ export class BattlefieldGame {
       pipe.sharpen.edgeAmount = 0.22;
       pipe.sharpen.colorAmount = 1.0;
 
+      bindPostIp();
       this.pipeline = pipe;
     } catch (err) {
       console.warn('[Game] Post-processing pipeline fallback active:', err);
@@ -644,9 +653,10 @@ export class BattlefieldGame {
       this.hemiLight.diffuse.set(0.18, 0.62, 0.78);
       this.hemiLight.intensity = 0.88;
       this.scene.environmentIntensity = 0.36;
-      this.scene.clearColor.set(0.03, 0.16, 0.25, 1);
-      this.scene.fogColor.set(0.04, 0.22, 0.34);
-      this.scene.fogDensity = 0.0135;
+      // sRGB (0.16, 0.38, 0.47) converts in linear PBR fog to (~0.018, 0.118, 0.190), matching bfWater & bfSky underwater fog!
+      this.scene.clearColor.set(0.16, 0.38, 0.47, 1);
+      this.scene.fogColor.set(0.16, 0.38, 0.47);
+      this.scene.fogDensity = 0.0145;
       this.updatePostProcessIP((ip) => {
         ip.exposure = 1.02;
         ip.contrast = 1.14;
@@ -681,15 +691,15 @@ export class BattlefieldGame {
       this.scene.fogColor.set(0.08, 0.10, 0.09);
       this.scene.fogDensity = 0.0014;
       this.updatePostProcessIP((ip) => {
-        ip.exposure = 0.92;
-        ip.contrast = 1.54;
+        ip.exposure = 0.96;
+        ip.contrast = 1.62;
         const curves = ip.colorCurves;
         if (curves) {
           curves.globalSaturation = -100;
-          curves.highlightsHue = 138;
-          curves.highlightsDensity = 10;
-          curves.shadowsHue = 152;
-          curves.shadowsDensity = 16;
+          curves.highlightsHue = 135;
+          curves.highlightsDensity = 5;
+          curves.shadowsHue = 148;
+          curves.shadowsDensity = 8;
         }
       });
     } else if (this.lastUnderwaterState) {
@@ -1024,8 +1034,8 @@ export class BattlefieldGame {
           const gm = this.globalShadowCasters[i];
           if (gm.isEnabled()) smList.push(gm);
         }
-        const shadowRad = 132;
-        const canopyRad = 102;
+        const shadowRad = 104;
+        const canopyRad = 82;
         for (let i = 0; i < this.localShadowCasters.length; i++) {
           const lm = this.localShadowCasters[i];
           if (!lm.isEnabled()) continue;

@@ -106,6 +106,7 @@ const RUBBLE_POOL_SIZE = 48;
  */
 export class VFXSystem {
   private cloudTex: DynamicTexture;
+  private pyroTex: DynamicTexture;
   private sparkTex: DynamicTexture;
   private shockRingTex: DynamicTexture;
   private lightPool: PooledLightFlash[] = [];
@@ -169,6 +170,7 @@ export class VFXSystem {
 
   constructor(private scene: Scene) {
     this.cloudTex = this.createTurbulentCloudTexture();
+    this.pyroTex = this.createPyroclasticTexture();
     this.sparkTex = this.createSparkStreakTexture();
     this.shockRingTex = this.createShockwaveRingTexture();
     const rubbleTex = this.createRubbleGrainTexture();
@@ -228,7 +230,7 @@ export class VFXSystem {
 
     this.rubbleMaster = MeshBuilder.CreateIcoSphere(
       'rubble_mound_thin_master',
-      { radius: 0.55, radiusX: 0.92, radiusY: 0.25, radiusZ: 0.78, subdivisions: 2, flat: true },
+      { radius: 0.34, radiusX: 0.52, radiusY: 0.28, radiusZ: 0.44, subdivisions: 1, flat: true },
       this.scene
     );
     this.rubbleMaster.material = this.rubbleMat;
@@ -357,7 +359,7 @@ export class VFXSystem {
     this.waterSplashPS = this.createPooledWaterSplashPS();
   }
 
-  /** Procedural sharp-front supersonic Mach shockwave pressure ring texture (crisp leading edge + feathered rarefaction tail!) */
+  /** Procedural irregular turbulent dusty ground blast skirt (kills smooth white doily circle!) */
   private createShockwaveRingTexture(): DynamicTexture {
     const S = 128;
     const tex = new DynamicTexture('vfx_shock_ring', S, this.scene, false);
@@ -365,25 +367,135 @@ export class VFXSystem {
     const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
     const img = ctx.createImageData(S, S);
     const data = img.data;
+    const hash = (x: number, y: number) => {
+      const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+      return n - Math.floor(n);
+    };
+    const vnoise = (x: number, y: number) => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy);
+      const b = hash(ix + 1, iy);
+      const c = hash(ix, iy + 1);
+      const d = hash(ix + 1, iy + 1);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    };
     for (let y = 0; y < S; y++) {
       const ny = (y / (S - 1)) * 2 - 1;
       for (let x = 0; x < S; x++) {
         const nx = (x / (S - 1)) * 2 - 1;
         const r = Math.hypot(nx, ny);
-        const ang = Math.atan2(ny, nx);
-        const ripple = 1.0 + 0.045 * Math.sin(ang * 9.0) + 0.03 * Math.cos(ang * 15.0);
-        const rr = r * ripple;
-        // Steep outer compression front at r ~ 0.88, soft dusty trailing rarefaction down to r ~ 0.48
-        const outer = Math.max(0, 1 - Math.max(0, rr - 0.86) / 0.11);
-        const inner = Math.max(0, Math.min(1, (rr - 0.48) / 0.36));
-        const crest = Math.exp(-Math.pow((rr - 0.85) / 0.075, 2));
-        const alpha = Math.max(0, Math.min(1, outer * (inner * 0.45 + crest * 0.85)));
-        const bright = Math.round(185 + crest * 70);
+        const u = x / S;
+        const v = y / S;
+        const n1 = vnoise(u * 6.5 + 1.3, v * 6.5 + 2.7);
+        const n2 = vnoise(u * 14.0 + n1 * 2.1, v * 14.0 + 4.1);
+        const turb = n1 * 0.65 + n2 * 0.35;
+        // Domain-warped jagged dusty shock skirt with patchy wispy tendrils (zero geometric circle!)
+        const rr = r + (turb - 0.5) * 0.26;
+        const outer = Math.max(0, 1 - Math.max(0, rr - 0.72) / 0.24);
+        const inner = Math.max(0, Math.min(1, (rr - 0.36) / 0.34));
+        const skirt = outer * inner * (0.35 + turb * 0.95);
+        const alpha = Math.max(0, Math.min(0.85, skirt * 0.78));
         const idx = (y * S + x) * 4;
-        data[idx] = bright;
-        data[idx + 1] = Math.round(bright * 0.96);
-        data[idx + 2] = Math.round(bright * 0.90);
+        // Warm earthen dust-cloud shading (light backlit dust edges, darker gritty crevices)
+        data[idx] = Math.round(138 + turb * 64);
+        data[idx + 1] = Math.round(124 + turb * 54);
+        data[idx + 2] = Math.round(104 + turb * 44);
         data[idx + 3] = Math.round(alpha * 255);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    tex.update();
+    return tex;
+  }
+
+  /**
+   * Procedural Frostbite Pyroclastic Fire + Curling Diesel-Soot Texture:
+   * - Outer irregular cauliflower rim = dense dark charcoal soot (occludes & sculpts overlapping fireballs!)
+   * - Mid turbulent folds = deep molten crimson-orange combustion
+   * - Inner turbulent crevices = searing amber-gold incandescent heat
+   * Rendered with BLENDMODE_STANDARD to eliminate banana-yellow additive blobs AND FLIR white-square blowouts!
+   */
+  private createPyroclasticTexture(): DynamicTexture {
+    const S = 128;
+    const tex = new DynamicTexture('vfx_pyroclastic_fire', S, this.scene, false);
+    tex.hasAlpha = true;
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const img = ctx.createImageData(S, S);
+    const data = img.data;
+    const hash = (x: number, y: number) => {
+      const n = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+      return n - Math.floor(n);
+    };
+    const vnoise = (x: number, y: number) => {
+      const ix = Math.floor(x);
+      const iy = Math.floor(y);
+      const fx = x - ix;
+      const fy = y - iy;
+      const ux = fx * fx * (3 - 2 * fx);
+      const uy = fy * fy * (3 - 2 * fy);
+      const a = hash(ix, iy);
+      const b = hash(ix + 1, iy);
+      const c = hash(ix, iy + 1);
+      const d = hash(ix + 1, iy + 1);
+      return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+    };
+    const fbm = (x: number, y: number) => {
+      let val = 0;
+      let amp = 0.5;
+      let freq = 1;
+      for (let i = 0; i < 4; i++) {
+        val += amp * vnoise(x * freq, y * freq);
+        freq *= 2.08;
+        amp *= 0.5;
+      }
+      return val;
+    };
+
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        const u = x / S;
+        const v = y / S;
+        const nx = u * 2 - 1;
+        const ny = v * 2 - 1;
+        const r = Math.hypot(nx, ny);
+        const w1 = fbm(u * 4.2 + 2.1, v * 4.2 + 0.9);
+        const w2 = fbm(u * 8.4 + w1 * 1.6 + 1.4, v * 8.4 + w1 * 1.6 + 3.1);
+        const rw = r + (w1 - 0.5) * 0.52 + (w2 - 0.5) * 0.24;
+        const radial = Math.max(0, 1 - rw / 0.88);
+        const density = Math.max(0, Math.min(1, Math.pow(radial, 1.35) * (0.62 + w2 * 0.85)));
+
+        // Heat map: high near center + turbulent hot fissures, cools sharply to black curling diesel soot on outer cauliflower lobes!
+        const heat = Math.max(0, Math.min(1, Math.pow(radial, 1.25) * 1.28 + (w2 - 0.46) * 0.68 - 0.14));
+        let cr = 26;
+        let cg = 22;
+        let cb = 20;
+        if (heat > 0.72) {
+          const t = (heat - 0.72) / 0.28;
+          cr = 255;
+          cg = Math.round(145 + t * 92);
+          cb = Math.round(28 + t * 124);
+        } else if (heat > 0.36) {
+          const t = (heat - 0.36) / 0.36;
+          cr = Math.round(145 + t * 110);
+          cg = Math.round(34 + t * 111);
+          cb = Math.round(10 + t * 18);
+        } else if (heat > 0.14) {
+          const t = (heat - 0.14) / 0.22;
+          cr = Math.round(26 + t * 119);
+          cg = Math.round(22 + t * 12);
+          cb = Math.round(20 - t * 10);
+        }
+
+        const idx = (y * S + x) * 4;
+        data[idx] = cr;
+        data[idx + 1] = cg;
+        data[idx + 2] = cb;
+        data[idx + 3] = Math.round(density * 255);
       }
     }
     ctx.putImageData(img, 0, 0);
@@ -609,33 +721,33 @@ export class VFXSystem {
 
   private createPooledExplosionFirePS(): ParticleSystem {
     const fire = new ParticleSystem('exp_fire_pool', 96, this.scene);
-    fire.particleTexture = this.cloudTex;
+    fire.particleTexture = this.pyroTex;
     fire.emitter = new Vector3(0, -100, 0);
-    fire.minEmitBox = new Vector3(-0.95, 0.08, -0.95);
-    fire.maxEmitBox = new Vector3(0.95, 1.35, 0.95);
-    // Additive HDR Frostbite blackbody detonation: cohesive blazing golden-amber core -> molten crimson over dark smoke!
-    fire.addColorGradient(0.0, new Color4(1.0, 0.72, 0.22, 0.96));
-    fire.addColorGradient(0.24, new Color4(1.0, 0.30, 0.03, 0.82));
-    fire.addColorGradient(0.58, new Color4(0.52, 0.06, 0.005, 0.38));
-    fire.addColorGradient(1.0, new Color4(0.0, 0.0, 0.0, 0.0));
-    fire.addSizeGradient(0.0, 1.35, 2.55);
-    fire.addSizeGradient(0.45, 2.75, 4.35);
-    fire.addSizeGradient(1.0, 3.45, 5.10);
-    fire.minScaleX = 0.76;
-    fire.maxScaleX = 1.12;
-    fire.minScaleY = 1.02;
-    fire.maxScaleY = 1.56;
-    fire.minLifeTime = 0.28;
-    fire.maxLifeTime = 0.56;
+    fire.minEmitBox = new Vector3(-0.75, 0.08, -0.75);
+    fire.maxEmitBox = new Vector3(0.75, 1.15, 0.75);
+    // Frostbite pyroclastic standard-blended combustion: cohesive overlapping soot-rimmed fireballs (zero separated dots!)
+    fire.addColorGradient(0.0, new Color4(1.0, 0.95, 0.84, 0.96));
+    fire.addColorGradient(0.28, new Color4(0.92, 0.68, 0.50, 0.94));
+    fire.addColorGradient(0.62, new Color4(0.26, 0.18, 0.15, 0.82));
+    fire.addColorGradient(1.0, new Color4(0.10, 0.10, 0.10, 0.0));
+    fire.addSizeGradient(0.0, 2.35, 3.85);
+    fire.addSizeGradient(0.45, 4.45, 6.85);
+    fire.addSizeGradient(1.0, 5.85, 8.20);
+    fire.minScaleX = 0.88;
+    fire.maxScaleX = 1.24;
+    fire.minScaleY = 1.05;
+    fire.maxScaleY = 1.48;
+    fire.minLifeTime = 0.38;
+    fire.maxLifeTime = 0.76;
     fire.emitRate = 0;
-    fire.minEmitPower = 3.6;
-    fire.maxEmitPower = 9.2;
+    fire.minEmitPower = 2.4;
+    fire.maxEmitPower = 6.2;
     fire.minAngularSpeed = -2.4;
     fire.maxAngularSpeed = 2.4;
-    fire.direction1 = new Vector3(-0.9, 0.75, -0.9);
-    fire.direction2 = new Vector3(1.1, 2.3, 0.9);
-    fire.gravity = new Vector3(1.4, 3.0, 0.4);
-    fire.blendMode = ParticleSystem.BLENDMODE_ADD;
+    fire.direction1 = new Vector3(-0.85, 0.75, -0.85);
+    fire.direction2 = new Vector3(1.0, 2.2, 0.85);
+    fire.gravity = new Vector3(1.4, 3.2, 0.4);
+    fire.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     fire.start();
     return fire;
   }
@@ -748,64 +860,63 @@ export class VFXSystem {
     return smoke;
   }
 
-  /** Massive billowing HDR orange-gold-crimson fireball erupting on vehicle ammo-rack & fuel-tank cook-offs! */
+  /** Massive billowing Frostbite pyroclastic fireball erupting on vehicle ammo-rack & fuel-tank cook-offs! */
   private createPooledMegaFirePS(): ParticleSystem {
     const fire = new ParticleSystem('mega_fire_pool', 96, this.scene);
-    fire.particleTexture = this.cloudTex;
+    fire.particleTexture = this.pyroTex;
     fire.emitter = new Vector3(0, -100, 0);
     fire.minEmitBox = new Vector3(-3.2, 0.2, -3.2);
     fire.maxEmitBox = new Vector3(3.2, 4.8, 3.2);
-    // Calibrated blackbody HDR gradient: rich molten orange-gold billows -> deep crimson embers without white-out wash!
-    fire.addColorGradient(0.0, new Color4(1.0, 0.68, 0.16, 0.82));
-    fire.addColorGradient(0.26, new Color4(1.0, 0.28, 0.02, 0.74));
-    fire.addColorGradient(0.58, new Color4(0.58, 0.07, 0.006, 0.42));
-    fire.addColorGradient(1.0, new Color4(0.0, 0.0, 0.0, 0.0));
-    fire.addSizeGradient(0.0, 5.2, 8.4);
-    fire.addSizeGradient(0.40, 9.6, 15.0);
-    fire.addSizeGradient(1.0, 13.0, 19.0);
-    fire.minScaleX = 0.80;
-    fire.maxScaleX = 1.15;
-    fire.minScaleY = 1.08;
-    fire.maxScaleY = 1.65;
-    fire.minLifeTime = 0.60;
-    fire.maxLifeTime = 1.28;
+    // Pyroclastic curling soot-rimmed diesel fireballs -> dark billowing carbon smoke (ZERO banana-yellow wash!)
+    fire.addColorGradient(0.0, new Color4(1.0, 0.95, 0.86, 0.96));
+    fire.addColorGradient(0.30, new Color4(0.95, 0.74, 0.56, 0.92));
+    fire.addColorGradient(0.62, new Color4(0.28, 0.19, 0.16, 0.78));
+    fire.addColorGradient(1.0, new Color4(0.11, 0.11, 0.11, 0.0));
+    fire.addSizeGradient(0.0, 5.4, 8.6);
+    fire.addSizeGradient(0.42, 10.2, 15.6);
+    fire.addSizeGradient(1.0, 14.0, 20.5);
+    fire.minScaleX = 0.84;
+    fire.maxScaleX = 1.18;
+    fire.minScaleY = 1.04;
+    fire.maxScaleY = 1.52;
+    fire.minLifeTime = 0.72;
+    fire.maxLifeTime = 1.48;
     fire.emitRate = 0;
     fire.minEmitPower = 9.5;
     fire.maxEmitPower = 24.0;
-    fire.minAngularSpeed = -1.8;
-    fire.maxAngularSpeed = 1.8;
+    fire.minAngularSpeed = -1.6;
+    fire.maxAngularSpeed = 1.6;
     fire.direction1 = new Vector3(-0.95, 0.85, -0.95);
     fire.direction2 = new Vector3(1.1, 2.85, 0.95);
     fire.gravity = new Vector3(1.6, 5.6, 0.45);
-    fire.blendMode = ParticleSystem.BLENDMODE_ADD;
+    fire.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     fire.start();
     return fire;
   }
 
-  /** Blinding white-gold initial detonation core flash for catastrophic vehicle & airstrike blasts! */
+  /** Brief sharp white-hot initial detonation core flash (0.08–0.16s) for catastrophic vehicle & airstrike blasts! */
   private createPooledMegaCorePS(): ParticleSystem {
-    const core = new ParticleSystem('mega_core_pool', 36, this.scene);
+    const core = new ParticleSystem('mega_core_pool', 32, this.scene);
     core.particleTexture = this.cloudTex;
     core.emitter = new Vector3(0, -100, 0);
-    core.minEmitBox = new Vector3(-1.4, 0.2, -1.4);
-    core.maxEmitBox = new Vector3(1.4, 2.2, 1.4);
-    core.addColorGradient(0.0, new Color4(1.0, 0.92, 0.62, 0.78));
-    core.addColorGradient(0.35, new Color4(1.0, 0.46, 0.08, 0.62));
-    core.addColorGradient(0.75, new Color4(0.55, 0.09, 0.008, 0.22));
+    core.minEmitBox = new Vector3(-0.9, 0.2, -0.9);
+    core.maxEmitBox = new Vector3(0.9, 1.8, 0.9);
+    core.addColorGradient(0.0, new Color4(1.0, 0.96, 0.84, 0.72));
+    core.addColorGradient(0.40, new Color4(1.0, 0.56, 0.14, 0.42));
     core.addColorGradient(1.0, new Color4(0.0, 0.0, 0.0, 0.0));
-    core.addSizeGradient(0.0, 4.2, 6.8);
-    core.addSizeGradient(0.45, 7.0, 10.4);
-    core.addSizeGradient(1.0, 8.8, 12.2);
-    core.minLifeTime = 0.20;
-    core.maxLifeTime = 0.42;
+    core.addSizeGradient(0.0, 3.0, 5.2);
+    core.addSizeGradient(0.55, 5.4, 8.0);
+    core.addSizeGradient(1.0, 6.2, 8.8);
+    core.minLifeTime = 0.08;
+    core.maxLifeTime = 0.16;
     core.emitRate = 0;
-    core.minEmitPower = 3.5;
-    core.maxEmitPower = 10.0;
+    core.minEmitPower = 2.5;
+    core.maxEmitPower = 7.5;
     core.minAngularSpeed = -1.8;
     core.maxAngularSpeed = 1.8;
-    core.direction1 = new Vector3(-0.8, 0.4, -0.8);
-    core.direction2 = new Vector3(0.8, 1.8, 0.8);
-    core.gravity = new Vector3(0.6, 3.2, 0.2);
+    core.direction1 = new Vector3(-0.7, 0.4, -0.7);
+    core.direction2 = new Vector3(0.7, 1.5, 0.7);
+    core.gravity = new Vector3(0.4, 2.0, 0.2);
     core.blendMode = ParticleSystem.BLENDMODE_ADD;
     core.start();
     return core;
@@ -813,33 +924,35 @@ export class VFXSystem {
 
   private createPooledLevoFirePS(): ParticleSystem {
     const fire = new ParticleSystem('levo_fire_pool', 180, this.scene);
-    fire.particleTexture = this.cloudTex;
+    fire.particleTexture = this.pyroTex;
     fire.emitter = new Vector3(0, -100, 0);
-    fire.minEmitBox = new Vector3(-2.1, -0.4, -2.1);
-    fire.maxEmitBox = new Vector3(2.1, 1.8, 2.1);
-    // Additive HDR wind-sheared structural fire streaks blazing crimson-gold through billowing mast smoke!
-    fire.addColorGradient(0.0, new Color4(1.0, 0.58, 0.10, 0.90));
-    fire.addColorGradient(0.24, new Color4(0.96, 0.22, 0.02, 0.74));
-    fire.addColorGradient(0.56, new Color4(0.42, 0.05, 0.005, 0.32));
-    fire.addColorGradient(1.0, new Color4(0.0, 0.0, 0.0, 0.0));
-    fire.addSizeGradient(0.0, 0.80, 1.55);
-    fire.addSizeGradient(0.45, 1.55, 2.45);
-    fire.addSizeGradient(1.0, 1.95, 2.80);
-    fire.minScaleX = 0.54;
-    fire.maxScaleX = 0.92;
-    fire.minScaleY = 1.12;
-    fire.maxScaleY = 1.82;
-    fire.minLifeTime = 0.26;
-    fire.maxLifeTime = 0.52;
+    fire.minEmitBox = new Vector3(-2.6, -0.4, -2.6);
+    fire.maxEmitBox = new Vector3(2.6, 2.2, 2.6);
+    // Pyroclastic wind-sheared structural fire streaks with cohesive billowing soot rims (zero repeating dots!)
+    fire.addColorGradient(0.0, new Color4(1.0, 0.94, 0.80, 0.88));
+    fire.addColorGradient(0.30, new Color4(0.88, 0.56, 0.36, 0.78));
+    fire.addColorGradient(0.64, new Color4(0.22, 0.16, 0.14, 0.52));
+    fire.addColorGradient(1.0, new Color4(0.10, 0.10, 0.10, 0.0));
+    fire.addSizeGradient(0.0, 1.85, 3.20);
+    fire.addSizeGradient(0.45, 3.40, 5.40);
+    fire.addSizeGradient(1.0, 4.80, 7.20);
+    fire.minInitialRotation = 0;
+    fire.maxInitialRotation = Math.PI * 2;
+    fire.minScaleX = 0.78;
+    fire.maxScaleX = 1.24;
+    fire.minScaleY = 1.08;
+    fire.maxScaleY = 1.65;
+    fire.minLifeTime = 0.36;
+    fire.maxLifeTime = 0.74;
     fire.emitRate = 0;
-    fire.minEmitPower = 4.2;
-    fire.maxEmitPower = 11.0;
-    fire.minAngularSpeed = -2.2;
-    fire.maxAngularSpeed = 2.2;
-    fire.direction1 = new Vector3(-0.3, 0.6, -0.8);
-    fire.direction2 = new Vector3(2.4, 2.4, 1.2);
-    fire.gravity = new Vector3(3.4, 2.2, 0.9);
-    fire.blendMode = ParticleSystem.BLENDMODE_ADD;
+    fire.minEmitPower = 3.2;
+    fire.maxEmitPower = 8.4;
+    fire.minAngularSpeed = -3.4;
+    fire.maxAngularSpeed = 3.4;
+    fire.direction1 = new Vector3(-0.6, 0.6, -0.9);
+    fire.direction2 = new Vector3(2.4, 2.4, 1.3);
+    fire.gravity = new Vector3(3.0, 2.4, 0.9);
+    fire.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     fire.start();
     return fire;
   }
@@ -849,22 +962,24 @@ export class VFXSystem {
     const core = new ParticleSystem('levo_flame_core_pool', 96, this.scene);
     core.particleTexture = this.cloudTex;
     core.emitter = new Vector3(0, -100, 0);
-    core.minEmitBox = new Vector3(-1.4, -0.2, -1.4);
-    core.maxEmitBox = new Vector3(1.4, 1.2, 1.4);
-    core.addColorGradient(0.0, new Color4(1.0, 0.72, 0.24, 0.42));
-    core.addColorGradient(0.38, new Color4(0.86, 0.22, 0.02, 0.22));
-    core.addColorGradient(0.75, new Color4(0.32, 0.04, 0.0, 0.06));
+    core.minEmitBox = new Vector3(-1.8, -0.2, -1.8);
+    core.maxEmitBox = new Vector3(1.8, 1.4, 1.8);
+    core.addColorGradient(0.0, new Color4(1.0, 0.72, 0.24, 0.34));
+    core.addColorGradient(0.38, new Color4(0.86, 0.24, 0.02, 0.18));
+    core.addColorGradient(0.75, new Color4(0.32, 0.04, 0.0, 0.05));
     core.addColorGradient(1.0, new Color4(0.08, 0.01, 0.0, 0.0));
-    core.addSizeGradient(0.0, 0.65, 1.25);
-    core.addSizeGradient(0.55, 1.25, 2.0);
-    core.addSizeGradient(1.0, 1.6, 2.4);
-    core.minLifeTime = 0.22;
-    core.maxLifeTime = 0.44;
+    core.addSizeGradient(0.0, 1.25, 2.25);
+    core.addSizeGradient(0.55, 2.40, 3.80);
+    core.addSizeGradient(1.0, 3.20, 4.80);
+    core.minInitialRotation = 0;
+    core.maxInitialRotation = Math.PI * 2;
+    core.minLifeTime = 0.24;
+    core.maxLifeTime = 0.50;
     core.emitRate = 0;
-    core.minEmitPower = 2.8;
-    core.maxEmitPower = 7.4;
-    core.minAngularSpeed = -2.0;
-    core.maxAngularSpeed = 2.0;
+    core.minEmitPower = 2.4;
+    core.maxEmitPower = 6.2;
+    core.minAngularSpeed = -3.2;
+    core.maxAngularSpeed = 3.2;
     core.direction1 = new Vector3(-0.9, 0.5, -0.9);
     core.direction2 = new Vector3(1.4, 2.2, 1.1);
     core.gravity = new Vector3(1.8, 2.2, 0.5);
@@ -1127,24 +1242,25 @@ export class VFXSystem {
     const s = Math.max(0.65, scale);
     const isMega = s >= 2.0;
 
-    // 1. Trigger pooled supersonic blast shockwave dome (rim-only Fresnel!) + ground Mach-stem pressure ring!
+    // 1. Trigger subtle hyper-brief Mach vapor flash dome (<=0.14 alpha, 0.11–0.14s!) + turbulent dusty blast skirt!
     if (s >= 0.95) {
       const sw = this.shockPool[this.shockCursor % this.shockPool.length];
       this.shockCursor++;
       sw.age = 0;
-      sw.maxAge = isMega ? 0.34 : 0.24;
-      sw.maxRadius = Math.min(36, (isMega ? 8.0 : 6.6) * s);
+      sw.maxAge = isMega ? 0.14 : 0.11;
+      sw.maxRadius = Math.min(34, (isMega ? 7.4 : 6.0) * s);
       sw.isWater = isWaterSurface;
       sw.dome.position.set(pos.x, pos.y + (isMega ? 1.0 : 0.5), pos.z);
       sw.dome.scaling.set(0.35, 0.35, 0.35);
-      sw.domeMat.emissiveColor.set(isWaterSurface ? 0.85 : 1.0, isWaterSurface ? 0.94 : 0.86, isWaterSurface ? 1.0 : 0.68);
-      sw.domeMat.alpha = isMega ? 0.42 : 0.30;
+      sw.domeMat.emissiveColor.set(isWaterSurface ? 0.82 : 0.96, isWaterSurface ? 0.92 : 0.84, isWaterSurface ? 0.98 : 0.66);
+      sw.domeMat.alpha = isMega ? 0.14 : 0.11;
       sw.dome.setEnabled(true);
 
       sw.ring.position.set(pos.x, pos.y + 0.14, pos.z);
+      sw.ring.rotation.y = Math.random() * Math.PI * 2;
       sw.ring.scaling.set(0.5, 1.0, 0.5);
-      sw.ringMat.emissiveColor.set(isWaterSurface ? 0.88 : 0.86, isWaterSurface ? 0.95 : 0.72, isWaterSurface ? 1.0 : 0.50);
-      sw.ringMat.alpha = isMega ? 0.68 : 0.55;
+      sw.ringMat.emissiveColor.set(isWaterSurface ? 0.78 : 0.76, isWaterSurface ? 0.88 : 0.66, isWaterSurface ? 0.94 : 0.52);
+      sw.ringMat.alpha = isMega ? 0.42 : 0.34;
       sw.ring.setEnabled(true);
       sw.active = true;
     }
@@ -1596,20 +1712,20 @@ export class VFXSystem {
       const rz = pos.z + Math.sin(ang) * dist;
       const ry = getTerrainHeight(rx, rz);
 
-      const scale = Math.max(0.55, Math.min(2.4, radius * (0.42 + Math.random() * 0.28)));
-      slot.pos.set(rx, ry + 0.04 * scale, rz);
+      const scale = Math.max(0.45, Math.min(1.65, radius * (0.28 + Math.random() * 0.22)));
+      slot.pos.set(rx, ry + 0.08 * scale, rz);
       slot.rotY = Math.random() * Math.PI * 2;
-      slot.rotX = (Math.random() - 0.5) * 0.24;
-      slot.rotZ = (Math.random() - 0.5) * 0.24;
-      slot.sx = scale * (0.95 + Math.random() * 0.45);
-      slot.sy = scale * (0.55 + Math.random() * 0.35);
-      slot.sz = scale * (0.85 + Math.random() * 0.45);
+      slot.rotX = (Math.random() - 0.5) * 0.65;
+      slot.rotZ = (Math.random() - 0.5) * 0.65;
+      slot.sx = scale * (0.85 + Math.random() * 0.55);
+      slot.sy = scale * (0.65 + Math.random() * 0.50);
+      slot.sz = scale * (0.75 + Math.random() * 0.55);
 
       const [r, g, b] = this.getMaterialRGB(kind);
-      // Slightly darken grounded collapsed rubble for scorched/dusty realism
-      slot.r = r * 0.78;
-      slot.g = g * 0.78;
-      slot.b = b * 0.78;
+      // Darken grounded collapsed rubble chunks into charred concrete/soot debris
+      slot.r = r * 0.54;
+      slot.g = g * 0.53;
+      slot.b = b * 0.51;
       slot.active = true;
     }
     this.rubbleDirty = true;
@@ -1645,10 +1761,10 @@ export class VFXSystem {
       const p = sw.age / sw.maxAge;
       // Realistic decelerating Sedov-Taylor blast front: R(t) ~ t^0.42
       const r = Math.max(0.5, sw.maxRadius * Math.pow(p, 0.42));
-      const domeAlpha = Math.pow(1 - p, 2.3) * (sw.isWater ? 0.30 : 0.40);
+      const domeAlpha = Math.pow(1 - p, 2.4) * (sw.isWater ? 0.11 : 0.14);
       sw.dome.scaling.set(r * 0.78, r * 0.62, r * 0.78);
       sw.domeMat.alpha = domeAlpha;
-      const ringAlpha = Math.pow(1 - p, 1.65) * (sw.isWater ? 0.56 : 0.64);
+      const ringAlpha = Math.pow(1 - p, 1.75) * (sw.isWater ? 0.36 : 0.42);
       sw.ring.scaling.set(r, 1.0, r);
       sw.ringMat.alpha = ringAlpha;
     }

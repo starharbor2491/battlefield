@@ -6,6 +6,7 @@ import {
   Mesh,
   MeshBuilder,
   PBRMaterial,
+  RawTexture,
   Scene,
   ShaderMaterial,
   Texture,
@@ -176,10 +177,10 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
 
           vec3 roadNear = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.16).rgb);
           vec3 roadFar  = bfToLinear(texture2D(bfAsphaltSampler, vBfWorldPos.xz * 0.045 + vec2(0.19, 0.43)).rgb);
-          vec3 roadCol  = mix(roadNear, roadFar, 0.35) * vec3(0.60, 0.61, 0.63) * microGrain;
+          vec3 roadCol  = mix(roadNear, roadFar, 0.35) * vec3(0.68, 0.69, 0.71) * (0.93 + 0.14 * sin(vBfWorldPos.x * 0.38 + vBfWorldPos.z * 0.31)) * microGrain;
 
-          // True Triplanar Poly Haven volcanic cliff strata on steep bluffs & Tower Ridge E (ZERO vertical texture stretching!)
-          float slopeFactor = 1.0 - smoothstep(0.64, 0.91, clamp(vBfWorldNorm.y, 0.0, 1.0));
+          // True Triplanar Poly Haven volcanic basalt-granite cliff strata on steep bluffs & Tower Ridge E (ZERO vertical texture stretching!)
+          float slopeFactor = 1.0 - smoothstep(0.72, 0.95, clamp(vBfWorldNorm.y, 0.0, 1.0));
           vec3 rockTop = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.055).rgb);
           vec3 rockNear = rockTop;
           if (slopeFactor > 0.08) {
@@ -192,10 +193,13 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
             rockNear = rockXY * triW.z + rockZY * triW.x + rockTop * triW.y;
           }
           vec3 rockFar = bfToLinear(texture2D(bfRockSampler, vBfWorldPos.xz * 0.016 + vec2(0.21, vBfWorldPos.y * 0.015)).rgb);
-          float strataBand = 0.80 + 0.24 * sin(vBfWorldPos.y * 1.55 + macroWave * 2.1);
-          vec3 rockCol = mix(rockNear, rockFar, 0.34) * vec3(0.50, 0.50, 0.52) * strataBand * microGrain;
+          float strataBand = 0.80 + 0.24 * sin(vBfWorldPos.y * 1.65 + macroWave * 2.2);
+          vec3 rockBase = mix(rockNear, rockFar, 0.34);
+          float rockLum = dot(rockBase, vec3(0.299, 0.587, 0.114));
+          vec3 slateRock = mix(rockBase * vec3(0.58, 0.60, 0.64), vec3(rockLum) * vec3(0.54, 0.58, 0.63), 0.55);
+          vec3 rockCol = slateRock * strataBand * microGrain;
           float highScree = smoothstep(28.0, 44.0, vBfWorldPos.y) * smoothstep(0.62, 0.90, clamp(vBfWorldNorm.y, 0.0, 1.0));
-          rockCol = mix(rockCol, vec3(0.42, 0.44, 0.45), highScree * 0.35);
+          rockCol = mix(rockCol, vec3(0.46, 0.49, 0.52), highScree * 0.35);
 
           float highPeakRock = smoothstep(16.0, 26.0, vBfWorldPos.y) * (0.62 + 0.38 * clamp(macroWave, 0.0, 1.0));
           float rockWeight = clamp(slopeFactor * 1.52 + highPeakRock * 0.72, 0.0, 0.96);
@@ -232,7 +236,8 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
             float c1 = texture2D(bfCausticsSampler, vBfWorldPos.xz * 0.088 + vec2(bfTime * 0.042, bfTime * 0.028)).r;
             float c2 = texture2D(bfCausticsSampler, vBfWorldPos.xz * 0.132 - vec2(bfTime * 0.034, -bfTime * 0.048)).r;
             float causticNet = pow(clamp(min(c1, c2) * 1.45 + (c1 * c2) * 1.9, 0.0, 1.0), 1.35);
-            float depthAtten = exp(-subDepth * 0.105) * smoothstep(0.02, 0.45, subDepth) * clamp(vBfWorldNorm.y, 0.15, 1.0);
+            float upSlope = pow(max(vBfWorldNorm.y, 0.0), 1.45);
+            float depthAtten = exp(-subDepth * 0.105) * smoothstep(0.02, 0.45, subDepth) * upSlope;
             col += vec3(0.32, 0.68, 0.72) * causticNet * depthAtten * 0.55;
           }
 
@@ -789,6 +794,7 @@ export class TerrainSystem {
     rCtx.fillRect(0, 0, 512, 512);
     rCtx.lineCap = 'round';
     rCtx.lineJoin = 'round';
+    rCtx.filter = 'blur(1.5px)';
     const pxPerM = 511 / MAP_SIZE;
     const roadPasses: [number, string][] = [
       [2.6 * 2, 'rgba(64,0,0,1)'],
@@ -812,6 +818,7 @@ export class TerrainSystem {
         rCtx.stroke();
       }
     }
+    rCtx.filter = 'none';
     const roadPixels = rCtx.getImageData(0, 0, 512, 512).data;
 
     const splatTex = new DynamicTexture('terrain_splat_mask', 512, this.scene, false);
@@ -955,7 +962,7 @@ export class TerrainSystem {
   }
 
   /** Pre-bakes a 256x256 seamless periodic Sobel ocean ripple normal map + wave foam crest height in alpha (~5ms)! */
-  private createWaterRippleNormalMap(): DynamicTexture {
+  private createWaterRippleNormalMap(): RawTexture {
     const S = 256;
     const h = new Float32Array(S * S);
     const twoPi = Math.PI * 2;
@@ -985,11 +992,8 @@ export class TerrainSystem {
       }
     }
 
-    const tex = new DynamicTexture('bf_water_ripple_nor', S, this.scene, true, Texture.TRILINEAR_SAMPLINGMODE);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
-    const img = ctx.createImageData(S, S);
-    const data = img.data;
-    const strength = 0.52;
+    const data = new Uint8Array(S * S * 4);
+    const strength = 0.56;
     for (let py = 0; py < S; py++) {
       const ym = (py - 1 + S) & (S - 1);
       const yp = (py + 1) & (S - 1);
@@ -1014,8 +1018,10 @@ export class TerrainSystem {
         data[idx + 3] = Math.round(hNorm * 255);
       }
     }
-    ctx.putImageData(img, 0, 0);
-    tex.update(true);
+    // RawTexture uploads straight RGBA bytes with ZERO HTML5 2D-canvas alpha premultiplication
+    // (eliminates wave-trough zeroed RGB normal blotches across the ocean!).
+    const tex = RawTexture.CreateRGBATexture(data, S, S, this.scene, true, false, Texture.TRILINEAR_SAMPLINGMODE);
+    tex.name = 'bf_water_ripple_nor';
     tex.wrapU = Texture.WRAP_ADDRESSMODE;
     tex.wrapV = Texture.WRAP_ADDRESSMODE;
     tex.anisotropicFilteringLevel = 4;
@@ -1190,11 +1196,11 @@ export class TerrainSystem {
           return;
         }
 
-        // Seamless deep cerulean pelagic water backdrop when camera is submerged (matches underwater fog!)
+        // Seamless deep cerulean pelagic water backdrop when camera is submerged (exact linear match to underwater fog!)
         if (uUnderwater > 0.5) {
-          vec3 abyssCol = vec3(0.018, 0.095, 0.165);
-          vec3 midCol   = vec3(0.038, 0.205, 0.320);
-          vec3 snellCol = vec3(0.16, 0.50, 0.60);
+          vec3 abyssCol = vec3(0.010, 0.068, 0.118);
+          vec3 midCol   = vec3(0.018, 0.118, 0.190);
+          vec3 snellCol = vec3(0.14, 0.44, 0.54);
           vec3 uCol = mix(abyssCol, midCol, smoothstep(-0.28, 0.05, dir.y));
           uCol = mix(uCol, snellCol, smoothstep(0.18, 0.78, dir.y));
           gl_FragColor = vec4(uCol, 1.0);
@@ -1321,7 +1327,7 @@ export class TerrainSystem {
         p.y += h;
 
         vSwellSlope = vec2(dHx, dHz);
-        vSwellCrest = clamp(h * 3.2 + 0.5, 0.0, 1.0);
+        vSwellCrest = clamp(h * 1.9 + 0.40, 0.0, 1.0);
         vec4 wp = world * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = worldViewProjection * vec4(p, 1.0);
@@ -1372,19 +1378,19 @@ export class TerrainSystem {
         vec3 V = normalize(cameraPos - vWorldPos);
         vec3 L = normalize(sunDir);
 
-        // Underwater upward view: TRUE 48.6-degree Snell's Window critical refraction cone + seamless underwater fog!
+        // Underwater upward view: TRUE 48.6-degree Snell's Window critical refraction cone + harmonized abyssal fog!
         if (cameraPos.y < -0.10) {
           float cosTheta = clamp(abs(V.y) + (n1.x + n2.y) * 0.20, 0.0, 1.0);
           float snellWin = smoothstep(0.56, 0.74, cosTheta);
           float sunRefr = pow(max(dot(-V, L), 0.0), 12.0) * snellWin;
-          vec3 tirCol = mix(vec3(0.022, 0.12, 0.20), vec3(0.055, 0.24, 0.34), clamp(r1.a * 0.6 + r2.a * 0.4, 0.0, 1.0));
-          vec3 skyWinCol = mix(vec3(0.18, 0.56, 0.68), vec3(0.76, 0.90, 0.94), smoothstep(0.68, 0.94, cosTheta));
+          vec3 tirCol = mix(vec3(0.012, 0.078, 0.132), vec3(0.032, 0.155, 0.235), clamp(r1.a * 0.6 + r2.a * 0.4, 0.0, 1.0));
+          vec3 skyWinCol = mix(vec3(0.14, 0.46, 0.58), vec3(0.72, 0.88, 0.92), smoothstep(0.68, 0.94, cosTheta));
           skyWinCol += vec3(1.0, 0.88, 0.62) * sunRefr * 0.85;
           vec3 underCol = mix(tirCol, skyWinCol, snellWin);
-          float uFog = clamp(1.0 - exp(-dist * 0.0135), 0.0, 0.96);
-          underCol = mix(underCol, vec3(0.038, 0.205, 0.320), uFog);
-          float farFade = 1.0 - smoothstep(140.0, 260.0, dist);
-          gl_FragColor = vec4(underCol, mix(0.95, 0.82, snellWin) * max(0.05, farFade));
+          float uFog = clamp(1.0 - exp(-dist * 0.0145), 0.0, 1.0);
+          underCol = mix(underCol, vec3(0.018, 0.118, 0.190), uFog);
+          // Stay opaque out to the abyssal fog horizon so ZERO bright sky-slit ever leaks under distant islands!
+          gl_FragColor = vec4(underCol, mix(0.98, 0.88, snellWin * (1.0 - uFog)));
           return;
         }
 
@@ -1435,14 +1441,17 @@ export class TerrainSystem {
         float specGlint = pow(ndh, 32.0) * 0.24 * (0.40 + 0.60 * macroFade);
         color += vec3(1.0, 0.88, 0.62) * (specPin + specGlint);
 
-        // Domain-warped lacy breaking shoreline surf foam + subtle deep-water crest whitecaps
+        // Domain-warped lacy breaking shoreline surf foam + delicate razor-crest spindrift (ZERO 25m cow-print blobs!)
         float surfPhase = sin(vWaterDepth * 5.2 - time * 2.3 + r1.a * 4.2);
         float surfLace = smoothstep(0.32, 0.78, (0.5 + 0.5 * surfPhase) * (0.58 + foamNoise * 0.72));
         float shallowFoam = (1.0 - smoothstep(0.05, 1.45, vWaterDepth)) * surfLace * 0.58;
         float kissFoam = (1.0 - smoothstep(0.04, 0.28, vWaterDepth)) * (0.45 + 0.55 * foamNoise) * 0.48;
-        float whitecap = smoothstep(0.68, 0.92, vSwellCrest * (0.65 + foamNoise * 0.65)) * smoothstep(3.5, 11.0, vWaterDepth) * 0.18 * macroFade;
+        float crestPeak = smoothstep(0.78, 0.96, vSwellCrest);
+        float laceBreak = smoothstep(0.66, 0.90, r2.a * 0.45 + r3.a * 0.65);
+        float whitecap = crestPeak * laceBreak * smoothstep(4.0, 12.0, vWaterDepth) * 0.16 * macroFade;
         float totalFoam = clamp(shallowFoam + kissFoam + whitecap, 0.0, 0.70);
-        color = mix(color, vec3(0.86, 0.90, 0.92), totalFoam);
+        vec3 foamCol = mix(vec3(0.54, 0.59, 0.63), vec3(0.82, 0.86, 0.88), clamp((shallowFoam + kissFoam) * 1.6, 0.0, 1.0));
+        color = mix(color, foamCol, totalFoam);
         edgeAlpha = clamp(edgeAlpha + totalFoam * 0.45, 0.0, 1.0);
 
         // Match live scene exponential aerial perspective fog cleanly from sea level up to 1040m stratosphere!
@@ -1559,9 +1568,13 @@ export class TerrainSystem {
   }
 
   public update(elapsedSec: number, cameraPos: Vector3, fogDensity = 0.00078): void {
+    const submerged = cameraPos.y < this.waterLevel - 0.08;
+    if (this.horizonSkirtMesh && this.horizonSkirtMesh.isEnabled() === submerged) {
+      this.horizonSkirtMesh.setEnabled(!submerged);
+    }
     this.splatPlugin.timeSec = elapsedSec;
     this.skyMat.setFloat('time', elapsedSec);
-    this.skyMat.setFloat('uUnderwater', cameraPos.y < this.waterLevel - 0.08 ? 1.0 : 0.0);
+    this.skyMat.setFloat('uUnderwater', submerged ? 1.0 : 0.0);
     this.waterMat.setFloat('time', elapsedSec);
     this.waterMat.setFloat('uFogDensity', fogDensity);
     this.waterMat.setVector3('cameraPos', cameraPos);

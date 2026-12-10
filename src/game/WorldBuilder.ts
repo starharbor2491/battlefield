@@ -65,6 +65,8 @@ export class WorldBuilder {
   private tireMat!: PBRMaterial;
   private redBarrelMat!: PBRMaterial;
   private runwayMat: PBRMaterial | null = null;
+  private radarBeaconMat: StandardMaterial | null = null;
+  private radarBeaconTimer = 0;
 
   // Global static batching buckets across ALL war-torn compounds (4 draw calls total!)
   private compoundBrickParts: Mesh[] = [];
@@ -74,6 +76,8 @@ export class WorldBuilder {
   private compoundRoots: TransformNode[] = [];
   private grassIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
   private shrubIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
+  private aboveWaterWorldMeshes: Mesh[] = [];
+  private lastSubmergedCull = false;
   private ambientPlumes: {
     pos: Vector3;
     smoke: { emitRate: number; stop: () => void; start: () => void; isStarted: () => boolean };
@@ -116,25 +120,86 @@ export class WorldBuilder {
   }
 
   private createSharedMaterials(): void {
-    // Real Poly Haven photoscanned architectural poured concrete + normal relief (zero blocky procedural fillRects!)
-    const concAlbedo = this.assets.textures.concreteDiff.clone();
-    concAlbedo.wrapU = Texture.WRAP_ADDRESSMODE;
-    concAlbedo.wrapV = Texture.WRAP_ADDRESSMODE;
-    concAlbedo.uScale = 2.4;
-    concAlbedo.vScale = 2.4;
+    // Rich 512x512 weathered military poured-concrete albedo (shuttering seams, tie-rod dimples, rain-wash grime & spalling — matches Poly Haven Jersey barriers!)
+    const concTex = new DynamicTexture('bf_weathered_concrete_tex', 512, this.scene, true);
+    const cctx = concTex.getContext() as unknown as CanvasRenderingContext2D;
+    cctx.fillStyle = '#8b877d';
+    cctx.fillRect(0, 0, 512, 512);
+    let cSeed = 91823;
+    const cRnd = () => {
+      cSeed = (cSeed * 1664525 + 1013904223) >>> 0;
+      return cSeed / 4294967296;
+    };
+    // Large organic concrete damp & aggregate mottling blotches
+    for (let i = 0; i < 85; i++) {
+      const gx = cRnd() * 512;
+      const gy = cRnd() * 512;
+      const r = 24 + cRnd() * 72;
+      const g = cctx.createRadialGradient(gx, gy, 3, gx, gy, r);
+      const dark = i % 2 === 0;
+      g.addColorStop(0, dark ? 'rgba(42, 40, 36, 0.22)' : 'rgba(186, 180, 168, 0.16)');
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      cctx.fillStyle = g;
+      cctx.fillRect(gx - r, gy - r, r * 2, r * 2);
+    }
+    // Poured concrete shuttering form seams & recessed tie-rod bolt holes
+    for (let y = 0; y < 512; y += 128) {
+      cctx.fillStyle = 'rgba(26, 24, 21, 0.42)';
+      cctx.fillRect(0, y, 512, 3);
+      cctx.fillStyle = 'rgba(204, 198, 186, 0.18)';
+      cctx.fillRect(0, y + 3, 512, 2);
+      for (let x = 64; x < 512; x += 128) {
+        cctx.fillStyle = 'rgba(24, 22, 19, 0.56)';
+        cctx.beginPath();
+        cctx.arc(x, y + 64, 4.5, 0, Math.PI * 2);
+        cctx.fill();
+        // Vertical rainwater rust/soot drip below each tie-rod hole
+        const dg = cctx.createLinearGradient(x, y + 64, x, y + 124);
+        dg.addColorStop(0, 'rgba(34, 30, 24, 0.34)');
+        dg.addColorStop(1, 'rgba(34, 30, 24, 0)');
+        cctx.fillStyle = dg;
+        cctx.fillRect(x - 3, y + 66, 6, 58);
+      }
+    }
+    for (let x = 0; x < 512; x += 256) {
+      cctx.fillStyle = 'rgba(30, 28, 24, 0.30)';
+      cctx.fillRect(x, 0, 2.5, 512);
+    }
+    // Vertical rain-wash weathering streaks & fine concrete aggregate spalling grit
+    for (let i = 0; i < 65; i++) {
+      const rx = cRnd() * 512;
+      const ry = cRnd() * 340;
+      const rh = 55 + cRnd() * 170;
+      const rg = cctx.createLinearGradient(rx, ry, rx, ry + rh);
+      rg.addColorStop(0, 'rgba(30, 29, 25, 0.24)');
+      rg.addColorStop(0.55, 'rgba(38, 36, 31, 0.10)');
+      rg.addColorStop(1, 'rgba(0,0,0,0)');
+      cctx.fillStyle = rg;
+      cctx.fillRect(rx, ry, 3 + cRnd() * 8, rh);
+    }
+    for (let i = 0; i < 2400; i++) {
+      const v = 64 + Math.floor(cRnd() * 96);
+      cctx.fillStyle = `rgba(${v},${v - 2},${v - 6},0.28)`;
+      cctx.fillRect(cRnd() * 512, cRnd() * 512, 2 + cRnd() * 3, 2 + cRnd() * 3);
+    }
+    concTex.update();
+    concTex.wrapU = Texture.WRAP_ADDRESSMODE;
+    concTex.wrapV = Texture.WRAP_ADDRESSMODE;
+    concTex.uScale = 1.4;
+    concTex.vScale = 1.4;
 
     this.concreteMat = new PBRMaterial('bf_concrete_pbr', this.scene);
-    this.concreteMat.albedoTexture = concAlbedo;
+    this.concreteMat.albedoTexture = concTex;
     this.concreteMat.bumpTexture = this.assets.textures.concreteNor.clone();
-    this.concreteMat.bumpTexture.level = 1.25;
+    this.concreteMat.bumpTexture.level = 1.48;
     if (this.concreteMat.bumpTexture instanceof Texture) {
-      this.concreteMat.bumpTexture.uScale = 2.4;
-      this.concreteMat.bumpTexture.vScale = 2.4;
+      this.concreteMat.bumpTexture.uScale = 2.6;
+      this.concreteMat.bumpTexture.vScale = 2.6;
     }
-    this.concreteMat.metallic = 0.04;
-    this.concreteMat.roughness = 0.91;
-    this.concreteMat.albedoColor = new Color3(0.84, 0.82, 0.78);
-    this.concreteMat.environmentIntensity = 0.72;
+    this.concreteMat.metallic = 0.03;
+    this.concreteMat.roughness = 0.93;
+    this.concreteMat.albedoColor = new Color3(0.76, 0.74, 0.70);
+    this.concreteMat.environmentIntensity = 0.60;
     this.concreteMat.maxSimultaneousLights = 2;
 
     this.brickMat = new PBRMaterial('bf_brick_pbr', this.scene);
@@ -161,50 +226,59 @@ export class WorldBuilder {
     this.darkMetalMat.backFaceCulling = false;
     this.darkMetalMat.maxSimultaneousLights = 2;
 
-    // Authentic dusty tan-khaki military woven burlap sandbag texture + Poly Haven fabric normal map (no dark olive sausages!)
+    // Authentic dusty tan-khaki military woven burlap sandbag texture with dark stitched seam crevices & dirty edges!
     const sbTex = new DynamicTexture('sandbag_burlap_albedo', 256, this.scene, false);
     const sctx = sbTex.getContext() as unknown as CanvasRenderingContext2D;
-    sctx.fillStyle = '#a89674';
+    sctx.fillStyle = '#9b8866';
     sctx.fillRect(0, 0, 256, 256);
     for (let y = 0; y < 256; y += 3) {
-      const v = 0.88 + ((y * 37) % 13) * 0.018;
-      sctx.fillStyle = `rgba(${Math.round(172 * v)}, ${Math.round(154 * v)}, ${Math.round(118 * v)}, 0.52)`;
+      const v = 0.84 + ((y * 37) % 13) * 0.020;
+      sctx.fillStyle = `rgba(${Math.round(162 * v)}, ${Math.round(142 * v)}, ${Math.round(106 * v)}, 0.58)`;
       sctx.fillRect(0, y, 256, 1.5);
     }
     for (let x = 0; x < 256; x += 3) {
-      const v = 0.85 + ((x * 53) % 11) * 0.020;
-      sctx.fillStyle = `rgba(${Math.round(142 * v)}, ${Math.round(126 * v)}, ${Math.round(94 * v)}, 0.44)`;
+      const v = 0.82 + ((x * 53) % 11) * 0.022;
+      sctx.fillStyle = `rgba(${Math.round(128 * v)}, ${Math.round(112 * v)}, ${Math.round(82 * v)}, 0.48)`;
       sctx.fillRect(x, 0, 1.5, 256);
     }
-    for (let i = 0; i < 820; i++) {
+    // Horizontal woven sack fold creases & darkened earth-dusted contact seams
+    for (const sy of [0, 64, 128, 192]) {
+      const sg = sctx.createLinearGradient(0, sy, 0, sy + 14);
+      sg.addColorStop(0, 'rgba(36, 28, 18, 0.56)');
+      sg.addColorStop(1, 'rgba(36, 28, 18, 0)');
+      sctx.fillStyle = sg;
+      sctx.fillRect(0, sy, 256, 14);
+    }
+    for (let i = 0; i < 950; i++) {
       const px = (i * 73) % 256;
       const py = (i * 139) % 256;
-      sctx.fillStyle = i % 3 === 0 ? 'rgba(72, 60, 42, 0.24)' : 'rgba(202, 186, 152, 0.20)';
+      sctx.fillStyle = i % 3 === 0 ? 'rgba(52, 42, 28, 0.34)' : 'rgba(196, 178, 142, 0.22)';
       sctx.fillRect(px, py, 3, 2);
     }
     sbTex.update();
     sbTex.wrapU = Texture.WRAP_ADDRESSMODE;
     sbTex.wrapV = Texture.WRAP_ADDRESSMODE;
-    sbTex.uScale = 2.6;
-    sbTex.vScale = 2.6;
+    sbTex.uScale = 2.4;
+    sbTex.vScale = 2.4;
 
     this.sandbagMat = new PBRMaterial('bf_sandbag_pbr', this.scene);
     this.sandbagMat.albedoTexture = sbTex;
     this.sandbagMat.bumpTexture = this.assets.textures.fabricNor.clone();
-    this.sandbagMat.bumpTexture.level = 1.05;
-    this.sandbagMat.albedoColor = new Color3(0.94, 0.88, 0.74);
+    this.sandbagMat.bumpTexture.level = 1.25;
+    this.sandbagMat.albedoColor = new Color3(0.88, 0.82, 0.68);
     this.sandbagMat.metallic = 0.0;
     this.sandbagMat.roughness = 0.97;
-    this.sandbagMat.specularIntensity = 0.07;
+    this.sandbagMat.specularIntensity = 0.06;
     this.sandbagMat.maxSimultaneousLights = 2;
 
     this.milTruckMat = new PBRMaterial('bf_mil_truck_pbr', this.scene);
     this.milTruckMat.albedoTexture = this.assets.textures.armorDiff;
     this.milTruckMat.bumpTexture = this.assets.textures.armorNor;
     this.milTruckMat.bumpTexture.level = 0.55;
-    this.milTruckMat.albedoColor = new Color3(0.42, 0.46, 0.34); // Sunlit Military Olive Drab (never crushes black!)
-    this.milTruckMat.metallic = 0.22;
-    this.milTruckMat.roughness = 0.64;
+    this.milTruckMat.albedoColor = new Color3(0.50, 0.54, 0.40); // Sunlit NATO Olive Drab (readable detail on fuel & supply trucks!)
+    this.milTruckMat.metallic = 0.20;
+    this.milTruckMat.roughness = 0.62;
+    this.milTruckMat.environmentIntensity = 0.72;
     this.milTruckMat.maxSimultaneousLights = 2;
 
     this.tireMat = new PBRMaterial('bf_mil_tire_pbr', this.scene);
@@ -269,10 +343,46 @@ export class WorldBuilder {
     this.redBarrelMat.specularIntensity = 0.24;
     this.redBarrelMat.environmentIntensity = 0.54;
 
+    // War-torn glazed architectural window glass (dark room depth, dusty diagonal reflections & shattered pane mullions!)
+    const winTex = new DynamicTexture('bf_compound_win_tex', 256, this.scene, true);
+    const wctx = winTex.getContext() as unknown as CanvasRenderingContext2D;
+    const wg = wctx.createLinearGradient(0, 0, 256, 256);
+    wg.addColorStop(0.0, '#1c2a36');
+    wg.addColorStop(0.45, '#101820');
+    wg.addColorStop(1.0, '#0a0f15');
+    wctx.fillStyle = wg;
+    wctx.fillRect(0, 0, 256, 256);
+    // Subtle sky glare streak across intact panes + dark jagged void of a broken pane
+    wctx.fillStyle = 'rgba(135, 172, 200, 0.20)';
+    wctx.beginPath();
+    wctx.moveTo(14, 0); wctx.lineTo(108, 0); wctx.lineTo(38, 256); wctx.lineTo(0, 256); wctx.closePath();
+    wctx.fill();
+    wctx.fillStyle = 'rgba(8, 10, 12, 0.82)';
+    wctx.beginPath();
+    wctx.moveTo(132, 110); wctx.lineTo(242, 134); wctx.lineTo(234, 248); wctx.lineTo(148, 232); wctx.closePath();
+    wctx.fill();
+    // Subtle dark steel frame & hairline cracks
+    wctx.strokeStyle = 'rgba(200, 224, 240, 0.28)';
+    wctx.lineWidth = 2;
+    wctx.beginPath();
+    wctx.moveTo(132, 110); wctx.lineTo(180, 74); wctx.moveTo(132, 110); wctx.lineTo(98, 152);
+    wctx.stroke();
+    wctx.strokeStyle = 'rgba(18, 22, 26, 0.75)';
+    wctx.lineWidth = 8;
+    wctx.strokeRect(4, 4, 248, 248);
+    wctx.beginPath(); wctx.moveTo(0, 128); wctx.lineTo(256, 128); wctx.stroke();
+    winTex.update();
+
     this.winDarkMat = new PBRMaterial('bf_compound_win_dark', this.scene);
-    this.winDarkMat.albedoColor = new Color3(0.035, 0.04, 0.045);
-    this.winDarkMat.metallic = 0.25;
-    this.winDarkMat.roughness = 0.45;
+    this.winDarkMat.albedoTexture = winTex;
+    this.winDarkMat.albedoColor = new Color3(0.85, 0.90, 0.95);
+    this.winDarkMat.metallic = 0.22;
+    this.winDarkMat.roughness = 0.26;
+    this.winDarkMat.clearCoat.isEnabled = true;
+    this.winDarkMat.clearCoat.intensity = 0.72;
+    this.winDarkMat.clearCoat.roughness = 0.14;
+    this.winDarkMat.environmentIntensity = 0.95;
+    this.winDarkMat.maxSimultaneousLights = 2;
   }
 
   /** Applies world-space triplanar box-projected UVs so merged bridge concrete & asphalt show crisp PBR grain! */
@@ -346,6 +456,9 @@ export class WorldBuilder {
     merged.isPickable = pickable;
     merged.freezeWorldMatrix();
     if (shadowCast) this.shadowCasters.push(merged);
+    if (!name.startsWith('archipelago_bridges') && !name.startsWith('naval_piers')) {
+      this.aboveWaterWorldMeshes.push(merged);
+    }
     return merged;
   }
 
@@ -634,14 +747,41 @@ export class WorldBuilder {
    * - MERGED by material across ALL 6 connected archipelago bridges into just 3 GPU draw calls!
    */
   private buildArchipelagoBridges(): void {
+    // Weathered bridge highway asphalt texture with faded double-yellow centerline & white shoulder stripes!
+    const brRoadTex = new DynamicTexture('bridge_road_lane_tex', 256, this.scene, true);
+    const brCtx = brRoadTex.getContext() as unknown as CanvasRenderingContext2D;
+    brCtx.fillStyle = '#4c4e52';
+    brCtx.fillRect(0, 0, 256, 256);
+    let brS = 54321;
+    const brR = () => { brS = (brS * 1664525 + 1013904223) >>> 0; return brS / 4294967296; };
+    for (let i = 0; i < 950; i++) {
+      const v = 54 + Math.floor(brR() * 34);
+      brCtx.fillStyle = `rgb(${v},${v},${v + 2})`;
+      brCtx.fillRect(brR() * 256, brR() * 256, 3 + brR() * 6, 3 + brR() * 6);
+    }
+    // White edge lines & dashed amber centerline running vertically along V (CreateBox top-face V maps along bridge length!)
+    brCtx.fillStyle = 'rgba(210, 208, 200, 0.56)';
+    brCtx.fillRect(14, 0, 6, 256);
+    brCtx.fillRect(236, 0, 6, 256);
+    brCtx.fillStyle = 'rgba(218, 174, 52, 0.68)';
+    brCtx.fillRect(122, 16, 5, 84);
+    brCtx.fillRect(122, 142, 5, 84);
+    brCtx.fillRect(130, 16, 5, 84);
+    brCtx.fillRect(130, 142, 5, 84);
+    brRoadTex.update();
+    brRoadTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    brRoadTex.wrapV = Texture.WRAP_ADDRESSMODE;
+
     const asphaltDeckMat = new PBRMaterial('bridge_asphalt_mat', this.scene);
-    asphaltDeckMat.albedoTexture = this.assets.textures.asphaltDiff.clone();
+    asphaltDeckMat.albedoTexture = brRoadTex;
     asphaltDeckMat.bumpTexture = this.assets.textures.asphaltNor.clone();
-    asphaltDeckMat.albedoColor = new Color3(0.60, 0.59, 0.56);
+    asphaltDeckMat.bumpTexture.level = 0.65;
+    asphaltDeckMat.albedoColor = new Color3(0.86, 0.85, 0.82);
     asphaltDeckMat.metallic = 0.02;
-    asphaltDeckMat.roughness = 0.90;
-    asphaltDeckMat.specularIntensity = 0.12;
+    asphaltDeckMat.roughness = 0.89;
+    asphaltDeckMat.specularIntensity = 0.14;
     asphaltDeckMat.environmentIntensity = 0.72;
+    asphaltDeckMat.maxSimultaneousLights = 2;
 
     const deckParts: Mesh[] = [];
     const concParts: Mesh[] = [];
@@ -798,6 +938,23 @@ export class WorldBuilder {
           steelParts.push(diag);
         }
       }
+      // Overhead horizontal steel X-bracing struts across roof portal bays (zero extra draw calls!)
+      for (let k = 0; k < trussXs.length - 1; k++) {
+        const x1 = trussXs[k];
+        const x2 = trussXs[k + 1];
+        const dx = x2 - x1;
+        const dz = b.deckWidth;
+        const xLen = Math.hypot(dx, dz);
+        const xAng = Math.atan2(dz, dx);
+        for (const sgn of [-1, 1]) {
+          const xStrut = MeshBuilder.CreateBox(`${b.id}_xroof_${k}_${sgn}`, { width: xLen, height: 0.24, depth: 0.26 }, this.scene);
+          xStrut.position.set((x1 + x2) * 0.5, trussTopY, 0);
+          xStrut.rotation.y = sgn * xAng;
+          xStrut.parent = root;
+          xStrut.material = this.darkMetalMat;
+          steelParts.push(xStrut);
+        }
+      }
 
       // Arch-following rotated OBB colliders for BOTH concrete parapets (9 segments per side):
       // hugs the sloped roadway deck so the central 55m shipping channel has +9.8m..+11.8m TRUE headroom AND ramp entries never snag!
@@ -826,8 +983,9 @@ export class WorldBuilder {
     }
 
     for (const r of roots) r.computeWorldMatrix(true);
-    this.mergeStaticGroup(deckParts, 'archipelago_bridges_asphalt_merged', false, true, 0.24);
-    this.mergeStaticGroup(concParts, 'archipelago_bridges_concrete_merged', true, true, 0.42);
+    // Preserve each bridge segment's local longitudinal UVs so white edge stripes & double-yellow centerline align along angled spans!
+    this.mergeStaticGroup(deckParts, 'archipelago_bridges_asphalt_merged', false, true, 0);
+    this.mergeStaticGroup(concParts, 'archipelago_bridges_concrete_merged', true, true, 0.20);
     this.mergeStaticGroup(steelParts, 'archipelago_bridges_steel_merged', true, true, 0.40);
     for (const r of roots) r.dispose();
   }
@@ -843,30 +1001,242 @@ export class WorldBuilder {
     this.addExplosiveBarrel('c_barrel_2', obj.x + 12, obj.z - 9);
   }
 
-  /** Objective A: Radar Outpost */
+  /** Objective A: Sculpted Military Radar Command Outpost (Sloped Octagonal Bunker + Open Steel Lattice Tower + Curved Parabolic Dish!) */
   private buildRadarOutpostA(): void {
     const obj = OBJECTIVES[0];
-    const baseY = this.terrain.getGroundHeightOnly(obj.x, obj.z);
+    const bx = obj.x - 10;
+    const bz = obj.z - 8;
+    const baseY = this.terrain.getGroundHeightOnly(bx, bz);
 
-    const bunker = MeshBuilder.CreateBox('radar_bunker', { width: 11, height: 5.2, depth: 8 }, this.scene);
-    bunker.position.set(obj.x - 10, baseY + 1.6, obj.z - 8);
-    this.applyBoxProjectedUVs(bunker, 0.22);
-    bunker.material = this.concreteMat;
-    bunker.receiveShadows = true;
-    bunker.freezeWorldMatrix();
-    this.shadowCasters.push(bunker);
-    this.destruction.addStaticCollider('radar_bunker_col', obj.x - 10, baseY + 2.0, obj.z - 8, 11, 4.4, 8);
+    const bunkerRoot = new TransformNode('radar_bunker_root', this.scene);
+    bunkerRoot.position.set(bx, baseY, bz);
 
-    const mast = MeshBuilder.CreateCylinder('radar_mast', { diameter: 1.4, height: 5.5, tessellation: 12 }, this.scene);
-    mast.position.set(obj.x - 10, baseY + 6.8, obj.z - 8);
-    mast.material = this.darkMetalMat;
-    mast.freezeWorldMatrix();
+    const concParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
 
+    // 1. Sloped octagonal reinforced concrete command bunker (deeply anchored foundation + angled blast walls + roof parapet!)
+    const bunkerBody = MeshBuilder.CreateCylinder(
+      'radar_bunker_oct',
+      { diameterTop: 10.2, diameterBottom: 12.6, height: 5.4, tessellation: 8 },
+      this.scene
+    );
+    bunkerBody.position.set(0, 1.55, 0);
+    bunkerBody.rotation.y = Math.PI / 8;
+    bunkerBody.parent = bunkerRoot;
+    bunkerBody.material = this.concreteMat;
+    concParts.push(bunkerBody);
+
+    // Roof ring parapet & elevated equipment plinth
+    const roofRing = MeshBuilder.CreateCylinder(
+      'radar_bunker_parapet',
+      { diameterTop: 10.5, diameterBottom: 10.6, height: 0.72, tessellation: 8 },
+      this.scene
+    );
+    roofRing.position.set(0, 4.42, 0);
+    roofRing.rotation.y = Math.PI / 8;
+    roofRing.parent = bunkerRoot;
+    roofRing.material = this.concreteMat;
+    concParts.push(roofRing);
+
+    const mastPedestal = MeshBuilder.CreateCylinder(
+      'radar_pedestal',
+      { diameterTop: 3.4, diameterBottom: 4.4, height: 1.0, tessellation: 8 },
+      this.scene
+    );
+    mastPedestal.position.set(0, 5.15, 0);
+    mastPedestal.parent = bunkerRoot;
+    mastPedestal.material = this.concreteMat;
+    concParts.push(mastPedestal);
+
+    // Recessed armored steel blast door vestibule & protective concrete brow on front (+Z) face
+    const doorFrame = MeshBuilder.CreateBox('radar_door_frame', { width: 3.4, height: 3.1, depth: 1.6 }, this.scene);
+    doorFrame.position.set(0, 1.65, 5.3);
+    doorFrame.parent = bunkerRoot;
+    doorFrame.material = this.concreteMat;
+    concParts.push(doorFrame);
+
+    const doorBrow = MeshBuilder.CreateBox('radar_door_brow', { width: 3.8, height: 0.36, depth: 2.2 }, this.scene);
+    doorBrow.position.set(0, 3.25, 5.65);
+    doorBrow.parent = bunkerRoot;
+    doorBrow.material = this.concreteMat;
+    concParts.push(doorBrow);
+
+    const blastDoor = MeshBuilder.CreateBox('radar_blast_door', { width: 2.1, height: 2.55, depth: 0.32 }, this.scene);
+    blastDoor.position.set(0, 1.45, 6.02);
+    blastDoor.parent = bunkerRoot;
+    blastDoor.material = this.darkMetalMat;
+    steelParts.push(blastDoor);
+
+    // Armored observation slit & HVAC exhaust louvres on flanks
+    for (const side of [-1, 1]) {
+      const slitHood = MeshBuilder.CreateBox(`radar_slit_hood_${side}`, { width: 1.0, height: 0.32, depth: 3.4 }, this.scene);
+      slitHood.position.set(side * 5.2, 3.15, 0);
+      slitHood.parent = bunkerRoot;
+      slitHood.material = this.concreteMat;
+      concParts.push(slitHood);
+
+      const slitDark = MeshBuilder.CreateBox(`radar_slit_dark_${side}`, { width: 0.38, height: 0.52, depth: 2.8 }, this.scene);
+      slitDark.position.set(side * 5.15, 2.75, 0);
+      slitDark.parent = bunkerRoot;
+      slitDark.material = this.darkMetalMat;
+      steelParts.push(slitDark);
+    }
+
+    // 2. Open 4-Legged Tapered Lattice Steel Radar Tower rising from y=5.5m to y=11.6m!
+    const towerBaseY = 5.5;
+    const towerTopY = 11.4;
+    const towerH = towerTopY - towerBaseY;
+    const rBot = 1.45;
+    const rTop = 0.72;
+    const corners: [number, number][] = [[-1, -1], [1, -1], [1, 1], [-1, 1]];
+    for (let ci = 0; ci < 4; ci++) {
+      const [sx, sz] = corners[ci];
+      const p0 = new Vector3(sx * rBot, towerBaseY, sz * rBot);
+      const p1 = new Vector3(sx * rTop, towerTopY, sz * rTop);
+      const leg = MeshBuilder.CreateCylinder(`radar_leg_${ci}`, { diameter: 0.18, height: Vector3.Distance(p0, p1), tessellation: 6 }, this.scene);
+      leg.position.copyFrom(p0).addInPlace(p1).scaleInPlace(0.5);
+      leg.lookAt(p1);
+      leg.rotation.x += Math.PI * 0.5;
+      leg.parent = bunkerRoot;
+      leg.material = this.darkMetalMat;
+      steelParts.push(leg);
+    }
+    // Horizontal collars & diagonal steel lattice cross-bracing on 3 tiers
+    for (let tier = 0; tier < 3; tier++) {
+      const t0 = tier / 3;
+      const t1 = (tier + 1) / 3;
+      const y0 = towerBaseY + t0 * towerH;
+      const y1 = towerBaseY + t1 * towerH;
+      const rad0 = rBot + (rTop - rBot) * t0;
+      const rad1 = rBot + (rTop - rBot) * t1;
+      for (let side = 0; side < 4; side++) {
+        const [ax, az] = corners[side];
+        const [bx2, bz2] = corners[(side + 1) % 4];
+        const c00 = new Vector3(ax * rad0, y0, az * rad0);
+        const c10 = new Vector3(bx2 * rad0, y0, bz2 * rad0);
+        const c01 = new Vector3(ax * rad1, y1, az * rad1);
+        const c11 = new Vector3(bx2 * rad1, y1, bz2 * rad1);
+
+        // Top horizontal rung
+        const rung = MeshBuilder.CreateBox(`radar_rung_${tier}_${side}`, { width: Vector3.Distance(c01, c11), height: 0.12, depth: 0.12 }, this.scene);
+        rung.position.copyFrom(c01).addInPlace(c11).scaleInPlace(0.5);
+        rung.rotation.y = Math.atan2(c11.x - c01.x, c11.z - c01.z) + Math.PI * 0.5;
+        rung.parent = bunkerRoot;
+        rung.material = this.darkMetalMat;
+        steelParts.push(rung);
+
+        // X-brace diagonals
+        for (const [pa, pb] of [[c00, c11], [c10, c01]]) {
+          const dLen = Vector3.Distance(pa, pb);
+          const br = MeshBuilder.CreateCylinder(`radar_xb_${tier}_${side}_${pa === c00 ? 0 : 1}`, { diameter: 0.085, height: dLen, tessellation: 5 }, this.scene);
+          br.position.copyFrom(pa).addInPlace(pb).scaleInPlace(0.5);
+          br.lookAt(pb);
+          br.rotation.x += Math.PI * 0.5;
+          br.parent = bunkerRoot;
+          br.material = this.darkMetalMat;
+          steelParts.push(br);
+        }
+      }
+    }
+    // Top rotary turret collar & service walkway ring
+    const topDeck = MeshBuilder.CreateCylinder('radar_top_deck', { diameter: 2.3, height: 0.24, tessellation: 12 }, this.scene);
+    topDeck.position.set(0, towerTopY + 0.1, 0);
+    topDeck.parent = bunkerRoot;
+    topDeck.material = this.darkMetalMat;
+    steelParts.push(topDeck);
+
+    bunkerRoot.computeWorldMatrix(true);
+    this.mergeStaticGroup(concParts, 'radar_bunker_conc_merged', true, true, 0.22);
+    this.mergeStaticGroup(steelParts, 'radar_tower_steel_merged', true, true);
+    bunkerRoot.dispose();
+    this.destruction.addStaticCollider('radar_bunker_col', bx, baseY + 2.2, bz, 10.8, 4.8, 10.8);
+
+    // 3. Rotating Curved Parabolic Military Surveillance Radar Dish + Rear Truss + Tripod Dipole Feed Horn!
     this.radarDishPivot = new TransformNode('radar_dish_pivot', this.scene);
-    this.radarDishPivot.position.set(obj.x - 10, baseY + 9.8, obj.z - 8);
-    const dish = MeshBuilder.CreateBox('radar_dish_panel', { width: 7.4, height: 2.3, depth: 0.45 }, this.scene);
-    dish.parent = this.radarDishPivot;
-    dish.material = this.concreteMat;
+    this.radarDishPivot.position.set(bx, baseY + towerTopY + 1.55, bz);
+
+    const dishParts: Mesh[] = [];
+    const dishSteelParts: Mesh[] = [];
+    const dishMat = new PBRMaterial('radar_dish_composite_pbr', this.scene);
+    dishMat.albedoTexture = this.assets.textures.steelDiff;
+    dishMat.bumpTexture = this.assets.textures.steelNor;
+    dishMat.bumpTexture.level = 0.42;
+    dishMat.albedoColor = new Color3(0.68, 0.72, 0.75);
+    dishMat.metallic = 0.28;
+    dishMat.roughness = 0.56;
+    dishMat.maxSimultaneousLights = 2;
+
+    // 7-segment concave parabolic arc dish (curls forward smoothly to focus radar waves!)
+    const segs = 7;
+    const totalW = 8.4;
+    const segW = totalW / segs;
+    for (let i = 0; i < segs; i++) {
+      const t = (i + 0.5) / segs - 0.5; // -0.5 .. +0.5
+      const xPos = t * totalW;
+      const zCurve = t * t * 3.4; // Concave parabola opening toward +Z!
+      const yawAng = -Math.atan(t * 6.8 / totalW);
+      const panel = MeshBuilder.CreateBox(`radar_dish_seg_${i}`, { width: segW + 0.08, height: 2.75, depth: 0.16 }, this.scene);
+      panel.position.set(xPos, 0.2, zCurve - 0.55);
+      panel.rotation.y = yawAng;
+      panel.rotation.x = -0.10;
+      panel.material = dishMat;
+      dishParts.push(panel);
+    }
+    const mergedDish = Mesh.MergeMeshes(dishParts, true, true, undefined, false, false);
+    if (mergedDish) {
+      mergedDish.name = 'radar_parabolic_dish';
+      mergedDish.material = dishMat;
+      mergedDish.parent = this.radarDishPivot;
+      mergedDish.receiveShadows = true;
+      mergedDish.isPickable = false;
+      this.shadowCasters.push(mergedDish);
+    }
+
+    // Rear rotary motor housing, support yoke, 3 tripod struts & forward Dipole Feed Horn!
+    const motorBox = MeshBuilder.CreateBox('radar_motor_box', { width: 1.5, height: 1.25, depth: 1.4 }, this.scene);
+    motorBox.position.set(0, -0.55, -0.85);
+    dishSteelParts.push(motorBox);
+    const backSpine = MeshBuilder.CreateBox('radar_back_spine', { width: 7.4, height: 0.28, depth: 0.28 }, this.scene);
+    backSpine.position.set(0, 0.2, -0.78);
+    dishSteelParts.push(backSpine);
+    const feedPos = new Vector3(0, 0.42, 2.35);
+    const tripodAnchors = [new Vector3(-2.1, -0.45, -0.25), new Vector3(2.1, -0.45, -0.25), new Vector3(0, 1.35, -0.35)];
+    for (let ti = 0; ti < tripodAnchors.length; ti++) {
+      const a = tripodAnchors[ti];
+      const strut = MeshBuilder.CreateCylinder(`radar_feed_strut_${ti}`, { diameter: 0.09, height: Vector3.Distance(a, feedPos), tessellation: 6 }, this.scene);
+      strut.position.copyFrom(a).addInPlace(feedPos).scaleInPlace(0.5);
+      strut.lookAt(feedPos);
+      strut.rotation.x += Math.PI * 0.5;
+      dishSteelParts.push(strut);
+    }
+    const feedHorn = MeshBuilder.CreateCylinder('radar_feed_horn', { diameterTop: 0.46, diameterBottom: 0.22, height: 0.65, tessellation: 10 }, this.scene);
+    feedHorn.position.copyFrom(feedPos);
+    feedHorn.rotation.x = Math.PI * 0.5;
+    dishSteelParts.push(feedHorn);
+    const beaconPole = MeshBuilder.CreateCylinder('radar_beacon_pole', { diameter: 0.08, height: 1.85, tessellation: 6 }, this.scene);
+    beaconPole.position.set(0, 2.35, -0.55);
+    dishSteelParts.push(beaconPole);
+
+    for (const dp of dishSteelParts) dp.material = this.darkMetalMat;
+    const mergedDishFrame = Mesh.MergeMeshes(dishSteelParts, true, true, undefined, false, false);
+    if (mergedDishFrame) {
+      mergedDishFrame.name = 'radar_dish_frame';
+      mergedDishFrame.material = this.darkMetalMat;
+      mergedDishFrame.parent = this.radarDishPivot;
+      mergedDishFrame.isPickable = false;
+    }
+
+    // Blinking red aviation obstruction warning beacon atop the radar mast
+    const beaconMat = new StandardMaterial('radar_beacon_red_mat', this.scene);
+    beaconMat.emissiveColor = new Color3(2.2, 0.14, 0.08);
+    beaconMat.diffuseColor = Color3.Black();
+    beaconMat.disableLighting = true;
+    this.radarBeaconMat = beaconMat;
+    const beacon = MeshBuilder.CreateSphere('radar_aviation_beacon', { diameter: 0.42, segments: 8 }, this.scene);
+    beacon.position.set(0, 3.35, -0.55);
+    beacon.material = beaconMat;
+    beacon.parent = this.radarDishPivot;
+    beacon.isPickable = false;
 
     this.placeGLBStructure('truck', 'radar_supply_truck', obj.x + 12, obj.z - 10, 3.0, 0.85, true);
     this.addDestructibleWall('a_wall_1', obj.x + 9, obj.z + 8, 7.5, 2.2, 0.8, 0.35, this.brickMat, 110);
@@ -1029,6 +1399,15 @@ export class WorldBuilder {
           mullion.parent = root;
           mullion.material = this.concreteMat;
           this.compoundTrimParts.push(mullion);
+
+          // Subtle fire-blast soot streak above alternating damaged window lintels (0 extra draw calls)
+          if ((fl + c + (side > 0 ? 1 : 0)) % 3 === 0 && wy + 1.42 < h - 0.35) {
+            const soot = MeshBuilder.CreateBox(`${name}_soot_${fl}_${c}_${side}`, { width: 1.18, height: 0.58, depth: 0.04 }, this.scene);
+            soot.position.set(wx, wy + 1.34, side * (d * 0.5 + 0.015));
+            soot.parent = root;
+            soot.material = this.winDarkMat;
+            this.compoundDarkParts.push(soot);
+          }
         }
       }
       // End-wall framed windows
@@ -1213,12 +1592,14 @@ export class WorldBuilder {
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.font = '900 54px "Arial Narrow", sans-serif';
-    ctx.fillText('09', 256, 134);
+    // North threshold (y=134 -> +Z): rotated 180 deg so pilots approaching from north read "27" right-side-up!
     ctx.save();
-    ctx.translate(256, 890);
+    ctx.translate(256, 134);
     ctx.rotate(Math.PI);
     ctx.fillText('27', 0, 0);
     ctx.restore();
+    // South threshold (y=890 -> -Z): upright so pilots approaching from south looking +Z read "09" right-side-up!
+    ctx.fillText('09', 256, 890);
 
     // Heavy dark rubber touchdown tire skid marks in BOTH landing zones (instant photorealism!)
     for (const tzY of [235, 765]) {
@@ -1272,8 +1653,10 @@ export class WorldBuilder {
     hangarMat.albedoTexture = corrTex;
     hangarMat.bumpTexture = this.assets.textures.steelNor;
     hangarMat.bumpTexture.level = 0.45;
-    hangarMat.metallic = 0.58;
-    hangarMat.roughness = 0.50;
+    hangarMat.metallic = 0.34;
+    hangarMat.roughness = 0.64;
+    hangarMat.specularIntensity = 0.45;
+    hangarMat.emissiveColor = new Color3(0.025, 0.020, 0.014);
     hangarMat.backFaceCulling = false;
 
     const hangarRoot = new TransformNode('airfield_hangar', this.scene);
@@ -1282,16 +1665,20 @@ export class WorldBuilder {
 
     const shellParts: Mesh[] = [];
     const ribParts: Mesh[] = [];
+    const padParts: Mesh[] = [];
 
-    // Grounded concrete hangar apron pad (eliminates any terrain gap/white wedge under hangar walls!)
+    // Grounded concrete hangar apron pad + taxiway connector slab linking Hangar D cleanly to the runway!
     const pad = MeshBuilder.CreateBox('hangar_pad', { width: 23, height: 2.2, depth: 26 }, this.scene);
     pad.position.set(0, -1.02, 0);
     pad.parent = hangarRoot;
     pad.material = this.concreteMat;
-    pad.receiveShadows = true;
-    pad.computeWorldMatrix(true);
-    pad.setParent(null);
-    pad.freezeWorldMatrix();
+    padParts.push(pad);
+
+    const taxiApron = MeshBuilder.CreateBox('hangar_taxi_apron', { width: 10.5, height: 2.0, depth: 18 }, this.scene);
+    taxiApron.position.set(14.5, -0.98, 4.2);
+    taxiApron.parent = hangarRoot;
+    taxiApron.material = this.concreteMat;
+    padParts.push(taxiApron);
 
     for (const side of [-1, 1]) {
       const hWall = MeshBuilder.CreateBox(`hangar_wall_${side}`, { width: 1.1, height: 9.0, depth: 24.4 }, this.scene);
@@ -1326,11 +1713,150 @@ export class WorldBuilder {
       rib.parent = hangarRoot;
       rib.material = this.darkMetalMat;
       ribParts.push(rib);
+
+      // Interior structural steel tie-beam & knee braces inside hangar arch
+      const tie = MeshBuilder.CreateBox(`hangar_tie_${rz}`, { width: 19.2, height: 0.32, depth: 0.34 }, this.scene);
+      tie.position.set(0, 7.35, rz);
+      tie.parent = hangarRoot;
+      tie.material = this.darkMetalMat;
+      ribParts.push(tie);
+    }
+
+    // Warm glowing sodium high-bay lamps suspended along hangar interior ceiling ridge (facing DOWN!)
+    const lampMat = new StandardMaterial('hangar_sodium_lamp_mat', this.scene);
+    lampMat.emissiveColor = new Color3(2.15, 1.48, 0.62);
+    lampMat.diffuseColor = Color3.Black();
+    lampMat.disableLighting = true;
+    lampMat.backFaceCulling = false;
+
+    // Soft warm amber light pools projected on the concrete floor directly beneath each sodium high-bay lamp
+    const glowTex = new DynamicTexture('hangar_lamp_pool_tex', 128, this.scene, false);
+    const gctx = glowTex.getContext() as unknown as CanvasRenderingContext2D;
+    gctx.clearRect(0, 0, 128, 128);
+    const radG = gctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+    radG.addColorStop(0, 'rgba(255, 198, 108, 0.34)');
+    radG.addColorStop(0.52, 'rgba(255, 174, 82, 0.14)');
+    radG.addColorStop(1, 'rgba(255, 152, 64, 0)');
+    gctx.fillStyle = radG;
+    gctx.fillRect(0, 0, 128, 128);
+    glowTex.hasAlpha = true;
+    glowTex.update();
+
+    const poolMat = new StandardMaterial('hangar_lamp_pool_mat', this.scene);
+    poolMat.emissiveTexture = glowTex;
+    poolMat.opacityTexture = glowTex;
+    poolMat.diffuseColor = Color3.Black();
+    poolMat.disableLighting = true;
+    poolMat.backFaceCulling = false;
+    poolMat.needDepthPrePass = false;
+    poolMat.alphaMode = 2; // ALPHA_ADD
+
+    const lampParts: Mesh[] = [];
+    const poolParts: Mesh[] = [];
+    for (const lz of [-8.0, 0, 8.0]) {
+      for (const lx of [-4.2, 4.2]) {
+        const shade = MeshBuilder.CreateCylinder(`hangar_lshade_${lx}_${lz}`, { diameterTop: 0.45, diameterBottom: 1.05, height: 0.42, tessellation: 8 }, this.scene);
+        shade.position.set(lx, 7.15, lz);
+        shade.parent = hangarRoot;
+        shade.material = this.darkMetalMat;
+        ribParts.push(shade);
+
+        const bulb = MeshBuilder.CreateDisc(`hangar_lbulb_${lx}_${lz}`, { radius: 0.48, tessellation: 10 }, this.scene);
+        bulb.position.set(lx, 6.91, lz);
+        bulb.rotation.x = -Math.PI * 0.5;
+        bulb.parent = hangarRoot;
+        bulb.material = lampMat;
+        lampParts.push(bulb);
+
+        const pool = MeshBuilder.CreateDisc(`hangar_lpool_${lx}_${lz}`, { radius: 4.1, tessellation: 12 }, this.scene);
+        pool.position.set(lx, 0.10, lz);
+        pool.rotation.x = Math.PI * 0.5;
+        pool.parent = hangarRoot;
+        pool.material = poolMat;
+        poolParts.push(pool);
+      }
+    }
+    // Interior maintenance workbenches with overhanging top slabs & stacked supply crates (clear drive-through lane!)
+    for (const [cx, cz, cw, ch, cd] of [
+      [-8.3, -8.5, 1.6, 1.0, 3.8],
+      [-8.3, 4.5, 1.5, 1.25, 2.6],
+      [8.3, -6.0, 1.6, 1.05, 3.4],
+      [8.2, 7.2, 1.7, 1.3, 2.4],
+    ]) {
+      const rack = MeshBuilder.CreateBox(`hangar_bench_${cx}_${cz}`, { width: cw, height: ch, depth: cd }, this.scene);
+      rack.position.set(cx, ch * 0.5 + 0.06, cz);
+      rack.parent = hangarRoot;
+      rack.material = this.darkMetalMat;
+      ribParts.push(rack);
+
+      const top = MeshBuilder.CreateBox(`hangar_bench_top_${cx}_${cz}`, { width: cw + 0.18, height: 0.12, depth: cd + 0.18 }, this.scene);
+      top.position.set(cx, ch + 0.12, cz);
+      top.parent = hangarRoot;
+      top.material = this.darkMetalMat;
+      ribParts.push(top);
+
+      const chest = MeshBuilder.CreateBox(`hangar_chest_${cx}_${cz}`, { width: cw * 0.62, height: 0.52, depth: cd * 0.36 }, this.scene);
+      chest.position.set(cx, ch + 0.44, cz - cd * 0.22);
+      chest.parent = hangarRoot;
+      chest.material = this.darkMetalMat;
+      ribParts.push(chest);
+    }
+
+    // Feathered irregular dark aviation oil/grease stains on concrete hangar floor (zero flat geometric circles!)
+    const oilTex = new DynamicTexture('hangar_oil_tex', 128, this.scene, false);
+    const octx = oilTex.getContext() as unknown as CanvasRenderingContext2D;
+    octx.clearRect(0, 0, 128, 128);
+    let oSeed = 19381;
+    const oRnd = () => {
+      oSeed = (oSeed * 1664525 + 1013904223) >>> 0;
+      return oSeed / 4294967296;
+    };
+    for (let b = 0; b < 14; b++) {
+      const bx = 64 + (oRnd() - 0.5) * 34;
+      const by = 64 + (oRnd() - 0.5) * 34;
+      const br = 12 + oRnd() * 24;
+      const og = octx.createRadialGradient(bx, by, 2, bx, by, br);
+      og.addColorStop(0, `rgba(14, 15, 16, ${(0.24 + oRnd() * 0.22).toFixed(2)})`);
+      og.addColorStop(0.58, `rgba(22, 23, 24, ${(0.12 + oRnd() * 0.10).toFixed(2)})`);
+      og.addColorStop(1, 'rgba(22, 23, 24, 0)');
+      octx.fillStyle = og;
+      octx.beginPath();
+      octx.arc(bx, by, br, 0, Math.PI * 2);
+      octx.fill();
+    }
+    oilTex.hasAlpha = true;
+    oilTex.update();
+
+    const oilMat = new PBRMaterial('hangar_oil_stain_mat', this.scene);
+    oilMat.albedoTexture = oilTex;
+    oilMat.useAlphaFromAlbedoTexture = true;
+    oilMat.transparencyMode = PBRMaterial.MATERIAL_ALPHABLEND;
+    oilMat.metallic = 0.04;
+    oilMat.roughness = 0.58;
+    oilMat.specularIntensity = 0.18;
+    oilMat.maxSimultaneousLights = 2;
+    const oilParts: Mesh[] = [];
+    for (const [ox, oz, rad, rot] of [
+      [-1.5, -2.8, 2.8, 0.4],
+      [2.2, 4.6, 2.3, 1.9],
+      [-0.4, 9.2, 2.5, 3.1],
+    ]) {
+      const oil = MeshBuilder.CreateDisc(`hangar_oil_${ox}_${oz}`, { radius: rad, tessellation: 12 }, this.scene);
+      oil.position.set(ox, 0.115, oz);
+      oil.rotation.x = Math.PI * 0.5;
+      oil.rotation.z = rot;
+      oil.parent = hangarRoot;
+      oil.material = oilMat;
+      oilParts.push(oil);
     }
 
     hangarRoot.computeWorldMatrix(true);
+    this.mergeStaticGroup(padParts, 'airfield_hangar_pad_merged', false, true);
     this.mergeStaticGroup(shellParts, 'airfield_hangar_shell_merged', true, true);
     this.mergeStaticGroup(ribParts, 'airfield_hangar_ribs_merged', false, false);
+    this.mergeStaticGroup(lampParts, 'airfield_hangar_lamps_merged', false, false);
+    this.mergeStaticGroup(poolParts, 'airfield_hangar_lamp_pools_merged', false, false);
+    this.mergeStaticGroup(oilParts, 'airfield_hangar_oil_merged', false, false);
     hangarRoot.dispose();
 
     // Live flyable F-15E Strike Eagle is spawned directly on Airfield D runway by VehicleSystem!
@@ -1371,37 +1897,87 @@ export class WorldBuilder {
       const pad = MeshBuilder.CreateCylinder(
         `helipad_${hq.team}`,
         {
-          diameter: 16,
+          diameterTop: 15.8,
+          diameterBottom: 16.9,
           height: 0.56,
-          tessellation: 24,
+          tessellation: 32,
           faceUV: [new Vector4(0, 0, 0.05, 0.05), new Vector4(0, 0, 0.05, 0.05), new Vector4(0, 0, 1, 1)],
         },
         this.scene
       );
       pad.position.set(padX, padY + 0.04, padZ);
-      const padTex = new DynamicTexture(`helipad_tex_${hq.team}`, 256, this.scene, false);
-      const ctx = padTex.getContext();
-      ctx.fillStyle = '#343940';
-      ctx.fillRect(0, 0, 256, 256);
-      ctx.strokeStyle = '#e5a920';
-      ctx.lineWidth = 12;
+      const padTex = new DynamicTexture(`helipad_tex_${hq.team}`, 512, this.scene, true);
+      const ctx = padTex.getContext() as unknown as CanvasRenderingContext2D;
+      ctx.fillStyle = '#383d42';
+      ctx.fillRect(0, 0, 512, 512);
+      // Weathered concrete grit, expansion seams & rotor-wash exhaust scorch ring
+      let hs = hq.team === 'US' ? 19283 : 98213;
+      const hr = () => { hs = (hs * 1664525 + 1013904223) >>> 0; return hs / 4294967296; };
+      for (let i = 0; i < 1800; i++) {
+        const v = 42 + Math.floor(hr() * 34);
+        ctx.fillStyle = `rgb(${v},${v + 2},${v + 3})`;
+        ctx.fillRect(hr() * 512, hr() * 512, 3 + hr() * 7, 3 + hr() * 7);
+      }
+      ctx.strokeStyle = 'rgba(20, 22, 24, 0.42)';
+      ctx.lineWidth = 3;
+      for (let p = 128; p < 512; p += 128) {
+        ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, 512); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(512, p); ctx.stroke();
+      }
+      // Subtle rotor-wash oil ring
+      const sg = ctx.createRadialGradient(256, 256, 30, 256, 256, 175);
+      sg.addColorStop(0, 'rgba(16, 18, 20, 0.28)');
+      sg.addColorStop(1, 'rgba(16, 18, 20, 0)');
+      ctx.fillStyle = sg;
+      ctx.fillRect(0, 0, 512, 512);
+      // Crisp military amber safety circle, inner dashed ring & stencil H
+      ctx.strokeStyle = 'rgba(232, 174, 38, 0.88)';
+      ctx.lineWidth = 18;
       ctx.beginPath();
-      ctx.arc(128, 128, 104, 0, Math.PI * 2);
+      ctx.arc(256, 256, 212, 0, Math.PI * 2);
       ctx.stroke();
-      ctx.fillStyle = '#e5a920';
-      ctx.fillRect(82, 68, 18, 120);
-      ctx.fillRect(156, 68, 18, 120);
-      ctx.fillRect(82, 118, 92, 20);
+      ctx.setLineDash([20, 14]);
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.arc(256, 256, 182, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = 'rgba(232, 174, 38, 0.88)';
+      ctx.fillRect(166, 140, 34, 232);
+      ctx.fillRect(312, 140, 34, 232);
+      ctx.fillRect(166, 236, 180, 38);
       padTex.update();
       const padMat = new PBRMaterial(`helipad_mat_${hq.team}`, this.scene);
       padMat.albedoTexture = padTex;
       padMat.bumpTexture = this.assets.textures.concreteNor;
-      padMat.bumpTexture.level = 0.4;
-      padMat.metallic = 0.05;
+      padMat.bumpTexture.level = 0.55;
+      padMat.metallic = 0.04;
       padMat.roughness = 0.86;
+      padMat.maxSimultaneousLights = 2;
       pad.material = padMat;
       pad.receiveShadows = true;
       pad.freezeWorldMatrix();
+
+      // 8 glowing amber perimeter helipad landing beacon lights (1 merged draw call per pad!)
+      const hLightMat = new StandardMaterial(`helipad_beacon_mat_${hq.team}`, this.scene);
+      hLightMat.emissiveColor = new Color3(2.0, 1.35, 0.22);
+      hLightMat.diffuseColor = Color3.Black();
+      hLightMat.disableLighting = true;
+      const hLightParts: Mesh[] = [];
+      for (let li = 0; li < 8; li++) {
+        const ang = (li / 8) * Math.PI * 2;
+        const lamp = MeshBuilder.CreateSphere(`hpad_l_${hq.team}_${li}`, { diameter: 0.30, segments: 6 }, this.scene);
+        lamp.position.set(padX + Math.cos(ang) * 7.55, padY + 0.36, padZ + Math.sin(ang) * 7.55);
+        lamp.material = hLightMat;
+        hLightParts.push(lamp);
+      }
+      const hLightsMerged = Mesh.MergeMeshes(hLightParts, true, true, undefined, false, false);
+      if (hLightsMerged) {
+        hLightsMerged.name = `helipad_lights_${hq.team}`;
+        hLightsMerged.material = hLightMat;
+        hLightsMerged.isPickable = false;
+        hLightsMerged.freezeWorldMatrix();
+      }
 
       // Command bunker set cleanly behind staging yard; sandbag gate flanks OUTSIDE the vehicle exit highway!
       this.buildWarTornCompound(`hq_cmd_${hq.team}`, hq.x - s * 20, hq.z - s * 18, 10.5, 5.4, 7.6, hq.team === 'US' ? 0.6 : -2.4, false);
@@ -1584,32 +2160,48 @@ export class WorldBuilder {
       ctx.stroke();
     }
 
-    // 560 individual crisp birch/poplar leaves in iconic Caspian Border autumn gold, ochre, russet & olive!
+    // 620 un-outlined pointed serrated ovate birch leaves with subtle golden-hour backlit translucency!
     const palette = [
-      [182, 134, 44],  // Sunlit Caspian Gold
-      [158, 108, 36],  // Warm Autumn Ochre
-      [136, 78, 32],   // Burnt Russet Amber
-      [112, 122, 46],  // Late-Summer Olive Gold
-      [196, 154, 58],  // Bright Golden Tip
-      [88, 104, 42],   // Shadowed Olive Leaf
+      [196, 148, 48],  // Sunlit Caspian Gold
+      [172, 118, 38],  // Warm Autumn Ochre
+      [148, 84, 34],   // Burnt Russet Amber
+      [122, 134, 52],  // Late-Summer Olive Gold
+      [214, 172, 66],  // Backlit Golden Tip
+      [96, 114, 46],   // Shadowed Olive Leaf
     ];
-    for (let i = 0; i < 560; i++) {
+    for (let i = 0; i < 620; i++) {
       const a = rnd() * Math.PI * 2;
-      const rad = Math.pow(rnd(), 0.60) * 222;
+      const rad = Math.pow(rnd(), 0.58) * 224;
       const lx = 256 + Math.cos(a) * rad * 0.96;
       const ly = 248 + Math.sin(a) * rad * 0.92;
       if (lx < 16 || lx > 496 || ly < 16 || ly > 496) continue;
       const col = palette[Math.floor(rnd() * palette.length)];
-      const v = 0.80 + rnd() * 0.36;
+      const v = 0.84 + rnd() * 0.34;
+      const r = Math.min(232, Math.round(col[0] * v));
+      const g = Math.min(196, Math.round(col[1] * v));
+      const b = Math.min(98, Math.round(col[2] * v));
+      const len = 7.5 + rnd() * 10.5;
+      const wid = len * (0.48 + rnd() * 0.16);
       ctx.save();
       ctx.translate(lx, ly);
       ctx.rotate(rnd() * Math.PI * 2);
-      const rx = 6.2 + rnd() * 8.5;
-      const ry = 3.8 + rnd() * 5.0;
-      ctx.fillStyle = `rgb(${Math.min(186, Math.round(col[0] * v))},${Math.min(156, Math.round(col[1] * v))},${Math.min(82, Math.round(col[2] * v))})`;
+      // Pointed ovate birch leaf silhouette with subtle serrated lobes (ZERO dark outlines!)
+      ctx.fillStyle = `rgb(${r},${g},${b})`;
       ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+      ctx.moveTo(-len * 0.85, 0);
+      ctx.quadraticCurveTo(-len * 0.25, -wid, len * 0.35, -wid * 0.52);
+      ctx.lineTo(len, 0);
+      ctx.lineTo(len * 0.35, wid * 0.52);
+      ctx.quadraticCurveTo(-len * 0.25, wid, -len * 0.85, 0);
+      ctx.closePath();
       ctx.fill();
+      // Subtle sunlit golden midrib highlight
+      ctx.strokeStyle = `rgba(${Math.min(255, r + 32)},${Math.min(240, g + 28)},${Math.min(160, b + 20)},0.34)`;
+      ctx.lineWidth = 0.9;
+      ctx.beginPath();
+      ctx.moveTo(-len * 0.65, 0);
+      ctx.lineTo(len * 0.72, 0);
+      ctx.stroke();
       ctx.restore();
     }
 
@@ -1617,10 +2209,11 @@ export class WorldBuilder {
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       if (d[i + 3] < 140) {
-        d[i] = 112;
-        d[i + 1] = 80;
-        d[i + 2] = 32;
-        if (d[i + 3] < 96) d[i + 3] = 0;
+        // Warm golden-olive alpha bleed so mipmaps stay luminous and never develop dark halos!
+        d[i] = 152;
+        d[i + 1] = 114;
+        d[i + 2] = 44;
+        if (d[i + 3] < 88) d[i + 3] = 0;
       }
     }
     ctx.putImageData(img, 0, 0);
@@ -1824,6 +2417,7 @@ export class WorldBuilder {
         master.isPickable = false;
         master.alwaysSelectAsActiveMesh = false;
         master.freezeWorldMatrix();
+        this.aboveWaterWorldMeshes.push(master);
       }
       this.shadowCasters.push(cMesh);
       if (treeEntries.length > 0) {
@@ -2028,10 +2622,10 @@ export class WorldBuilder {
     leafMat.alphaCutOff = 0.50;
     leafMat.backFaceCulling = false;
     leafMat.metallic = 0.0;
-    leafMat.roughness = 0.90;
-    leafMat.specularIntensity = 0.12;
-    leafMat.environmentIntensity = 0.48;
-    leafMat.albedoColor = new Color3(0.80, 0.74, 0.58);
+    leafMat.roughness = 0.86;
+    leafMat.specularIntensity = 0.14;
+    leafMat.environmentIntensity = 0.64;
+    leafMat.albedoColor = new Color3(0.92, 0.86, 0.70);
     leafMat.maxSimultaneousLights = 2;
 
     const crownParts: Mesh[] = [];
@@ -2161,6 +2755,7 @@ export class WorldBuilder {
         master.isPickable = false;
         master.alwaysSelectAsActiveMesh = false;
         master.freezeWorldMatrix();
+        this.aboveWaterWorldMeshes.push(master);
       }
       this.shadowCasters.push(cMesh);
       if (treeEntries.length > 0) {
@@ -2946,9 +3541,13 @@ export class WorldBuilder {
       flyMat.albedoColor = new Color3(0.46, 0.50, 0.54);
       flyMat.metallic = 0.42;
       flyMat.roughness = 0.48;
+      flyMat.backFaceCulling = false;
       flyMat.maxSimultaneousLights = 2;
       for (const km of kept) {
         km.setParent(null);
+        // CRITICAL: Detach from AssetContainer's shared Geometry before baking transform,
+        // otherwise VehicleSystem's live F-16C & Su-35S inherit a double -90° X rotation and stand vertically like rockets!
+        km.makeGeometryUnique();
         km.bakeCurrentTransformIntoVertices();
         km.material = flyMat;
         km.isPickable = false;
@@ -2968,15 +3567,32 @@ export class WorldBuilder {
       }
     }
 
+    // Soft gradient blue-white/amber additive jet plume (matches playable fighter jets; zero flat solid orange cone!)
+    const abTex = new DynamicTexture('f15_ab_plume_tex', { width: 64, height: 128 }, this.scene, false);
+    const abCtx = abTex.getContext() as unknown as CanvasRenderingContext2D;
+    abCtx.clearRect(0, 0, 64, 128);
+    const abGrad = abCtx.createLinearGradient(0, 0, 0, 128);
+    abGrad.addColorStop(0.0, 'rgba(215, 240, 255, 0.92)');
+    abGrad.addColorStop(0.24, 'rgba(255, 210, 120, 0.84)');
+    abGrad.addColorStop(0.62, 'rgba(255, 118, 28, 0.42)');
+    abGrad.addColorStop(1.0, 'rgba(255, 64, 12, 0.0)');
+    abCtx.fillStyle = abGrad;
+    abCtx.fillRect(0, 0, 64, 128);
+    abTex.hasAlpha = true;
+    abTex.update();
+
     const abMat = new StandardMaterial('f15_afterburner_mat', this.scene);
-    abMat.emissiveColor = new Color3(1.0, 0.56, 0.14);
+    abMat.emissiveTexture = abTex;
+    abMat.opacityTexture = abTex;
+    abMat.emissiveColor = new Color3(1.15, 0.78, 0.36);
     abMat.diffuseColor = Color3.Black();
     abMat.disableLighting = true;
     abMat.backFaceCulling = false;
-    abMat.alpha = 0.85;
+    abMat.disableDepthWrite = true;
+    abMat.alphaMode = 1; // ALPHA_ADD
     const cone = MeshBuilder.CreateCylinder(
       'f16_afterburner',
-      { diameterTop: 0.84, diameterBottom: 0.06, height: 3.6, tessellation: 10 },
+      { diameterTop: 0.76, diameterBottom: 0.04, height: 3.9, tessellation: 10, cap: Mesh.NO_CAP },
       this.scene
     );
     cone.rotation.x = Math.PI * 0.5;
@@ -3019,15 +3635,28 @@ export class WorldBuilder {
     if (this.radarDishPivot) {
       this.radarDishPivot.rotation.y += dt * 0.72;
     }
+    if (this.radarBeaconMat) {
+      this.radarBeaconTimer += dt;
+      const pulse = Math.sin(this.radarBeaconTimer * 3.8) > 0.25 ? 2.4 : 0.25;
+      this.radarBeaconMat.emissiveColor.set(pulse, 0.06 * pulse, 0.04 * pulse);
+    }
 
-    // Distance-cull island meadow grass (>115m), shrubs (>155m), and distant warzone smoke plumes (>285m)
+    // Distance-cull island meadow grass (>115m), shrubs (>155m), smoke plumes (>285m) & above-water props when deep underwater!
     if (camPos) {
+      const deepSubmerged = camPos.y < -4.2;
+      if (deepSubmerged !== this.lastSubmergedCull) {
+        this.lastSubmergedCull = deepSubmerged;
+        for (let i = 0; i < this.aboveWaterWorldMeshes.length; i++) {
+          const m = this.aboveWaterWorldMeshes[i];
+          if (m && !m.isDisposed()) m.setEnabled(!deepSubmerged);
+        }
+      }
       for (let i = 0; i < this.grassIslandChunks.length; i++) {
         const g = this.grassIslandChunks[i];
         const dx = camPos.x - g.cx;
         const dz = camPos.z - g.cz;
         const maxD = g.cullR + 115;
-        const show = dx * dx + dz * dz < maxD * maxD && camPos.y < 145;
+        const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 145;
         if (g.mesh.isEnabled() !== show) g.mesh.setEnabled(show);
       }
       for (let i = 0; i < this.shrubIslandChunks.length; i++) {
@@ -3035,17 +3664,17 @@ export class WorldBuilder {
         const dx = camPos.x - s.cx;
         const dz = camPos.z - s.cz;
         const maxD = s.cullR + 155;
-        const show = dx * dx + dz * dz < maxD * maxD && camPos.y < 210;
+        const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 210;
         if (s.mesh.isEnabled() !== show) s.mesh.setEnabled(show);
       }
       for (let i = 0; i < this.ambientPlumes.length; i++) {
         const p = this.ambientPlumes[i];
         const dSq = Vector3.DistanceSquared(camPos, p.pos);
-        if (p.active && dSq > 310 * 310) {
+        if (p.active && (deepSubmerged || dSq > 310 * 310)) {
           p.active = false;
           p.smoke.emitRate = 0;
           p.fire.emitRate = 0;
-        } else if (!p.active && dSq < 275 * 275) {
+        } else if (!p.active && !deepSubmerged && dSq < 275 * 275) {
           p.active = true;
           p.smoke.emitRate = 25;
           p.fire.emitRate = 20;
