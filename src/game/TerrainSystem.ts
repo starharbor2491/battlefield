@@ -16,6 +16,7 @@ import {
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import {
+  ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
   BridgeDef,
   HQ_SPAWNS,
@@ -24,12 +25,14 @@ import {
   IslandId,
   MAP_HALF,
   MAP_SIZE,
+  NAVAL_BERTHS,
   OBJECTIVES,
 } from './Config';
 
 /**
  * Babylon 7 PBR MaterialPlugin for Hyperrealistic Multi-Layer Battlefield Terrain:
  * - World-space dual-scale anti-tiling blending (Poly Haven Grass + Wet Mud + Cracked Asphalt + Cliff Rock)
+ * - Biome-adaptive color & snow-pack uniforms (Temperate Archipelago / Arctic Glacier Fjord / Desert Red-Rock Canyon)
  * - Proper sRGB -> Linear conversion so all splat layers match Babylon's PBR tone curve
  * - Slope-based cliff rock strata & elevation moisture transition
  * - Real-time dynamic explosion scorch craters (up to 16 live blast marks)
@@ -44,6 +47,12 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
   public timeSec = 0;
   public craters = new Float32Array(16 * 4); // x, z, radius, intensity
   private craterIdx = 0;
+  public grassLow = new Color3(0.84, 0.94, 0.72);
+  public grassHigh = new Color3(1.02, 0.88, 0.62);
+  public rockTint = new Color3(0.58, 0.60, 0.64);
+  public beachTint = new Color3(0.56, 0.49, 0.37);
+  public seabedTint = new Color3(0.055, 0.145, 0.185);
+  public snowWeight = 0.0;
 
   constructor(
     material: PBRMaterial,
@@ -59,7 +68,18 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
     this.rockTex = rockTex;
     this.splatMaskTex = splatMaskTex;
     this.causticsTex = causticsTex;
+    this.syncBiomeFromActiveMap();
     this._enable(true);
+  }
+
+  public syncBiomeFromActiveMap(): void {
+    const a = ACTIVE_MAP.atmosphere;
+    this.grassLow.set(a.terrainGrassLow[0], a.terrainGrassLow[1], a.terrainGrassLow[2]);
+    this.grassHigh.set(a.terrainGrassHigh[0], a.terrainGrassHigh[1], a.terrainGrassHigh[2]);
+    this.rockTint.set(a.terrainRockTint[0], a.terrainRockTint[1], a.terrainRockTint[2]);
+    this.beachTint.set(a.terrainBeachTint[0], a.terrainBeachTint[1], a.terrainBeachTint[2]);
+    this.seabedTint.set(a.terrainSeabedTint[0], a.terrainSeabedTint[1], a.terrainSeabedTint[2]);
+    this.snowWeight = a.terrainSnowWeight;
   }
 
   public addScorchCrater(x: number, z: number, radius: number): void {
@@ -93,6 +113,12 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
         { name: 'bfMapSize', size: 1, type: 'float' },
         { name: 'bfCraterCount', size: 1, type: 'float' },
         { name: 'bfTime', size: 1, type: 'float' },
+        { name: 'bfSnowWeight', size: 1, type: 'float' },
+        { name: 'bfGrassLow', size: 3, type: 'vec3' },
+        { name: 'bfGrassHigh', size: 3, type: 'vec3' },
+        { name: 'bfRockTint', size: 3, type: 'vec3' },
+        { name: 'bfBeachTint', size: 3, type: 'vec3' },
+        { name: 'bfSeabedTint', size: 3, type: 'vec3' },
         { name: 'bfCraters', size: 4, type: 'vec4', arraySize: 16 },
       ],
       fragment: `
@@ -100,6 +126,12 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           uniform float bfMapSize;
           uniform float bfCraterCount;
           uniform float bfTime;
+          uniform float bfSnowWeight;
+          uniform vec3 bfGrassLow;
+          uniform vec3 bfGrassHigh;
+          uniform vec3 bfRockTint;
+          uniform vec3 bfBeachTint;
+          uniform vec3 bfSeabedTint;
           uniform vec4 bfCraters[16];
         #endif
       `,
@@ -110,6 +142,12 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
     uniformBuffer.updateFloat('bfMapSize', MAP_SIZE);
     uniformBuffer.updateFloat('bfCraterCount', Math.min(16, this.craterIdx));
     uniformBuffer.updateFloat('bfTime', this.timeSec);
+    uniformBuffer.updateFloat('bfSnowWeight', this.snowWeight);
+    uniformBuffer.updateColor3('bfGrassLow', this.grassLow);
+    uniformBuffer.updateColor3('bfGrassHigh', this.grassHigh);
+    uniformBuffer.updateColor3('bfRockTint', this.rockTint);
+    uniformBuffer.updateColor3('bfBeachTint', this.beachTint);
+    uniformBuffer.updateColor3('bfSeabedTint', this.seabedTint);
     if (uniformBuffer.useUbo) {
       uniformBuffer.updateFloatArray('bfCraters', this.craters);
     }
@@ -179,15 +217,16 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           float shoulderWeight = smoothstep(0.04, 0.30, bfMask.r) * (1.0 - roadWeight) * smoothstep(1.0, 2.4, vBfWorldPos.y);
           float concreteWeight = bfMask.b * smoothstep(1.5, 3.0, vBfWorldPos.y);
 
-          // Rich sunlit Caspian Valley meadow grass + dry golden highland + deep olive forest floor
+          // Biome-adaptive plateau surface: temperate meadow / crisp polar snowpack / red-rock desert sands!
           float dryHill = smoothstep(7.5, 16.5, vBfWorldPos.y);
-          vec3 grassCol = surfaceAlbedo.rgb * mix(vec3(0.84, 0.94, 0.72), vec3(1.02, 0.88, 0.62), dryHill) * macroVar;
+          vec3 baseSurface = mix(surfaceAlbedo.rgb, vec3(0.62, 0.67, 0.74) * (0.88 + 0.18 * microGrain), bfSnowWeight);
+          vec3 grassCol = baseSurface * mix(bfGrassLow, bfGrassHigh, dryHill) * mix(macroVar, 0.94 + 0.08 * macroWave, bfSnowWeight);
 
           vec3 mudCol = vec3(0.22, 0.19, 0.15);
           if (mudWeight + beachBand + shoulderWeight + roadWeight > 0.005) {
             vec3 mudNear = bfToLinear(texture2D(bfMudSampler, uvNear * 1.15).rgb);
             vec3 mudFar  = bfToLinear(texture2D(bfMudSampler, uvFar).rgb);
-            mudCol = mix(mudNear, mudFar, 0.36) * vec3(0.70, 0.62, 0.52);
+            mudCol = mix(mudNear, mudFar, 0.36) * mix(vec3(0.70, 0.62, 0.52), bfBeachTint * 1.12, 0.55);
           }
 
           vec3 roadNear = vec3(0.22);
@@ -200,7 +239,7 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
             }
           }
 
-          // True Triplanar Poly Haven volcanic basalt-granite cliff strata on steep bluffs & Tower Ridge E (ZERO vertical texture stretching!)
+          // True Triplanar Poly Haven cliff strata (volcanic basalt / glacial slate / red sandstone mesas — ZERO vertical stretching!)
           vec3 rockNear = vec3(0.25);
           vec3 rockCol = vec3(0.18, 0.19, 0.21);
           if (rockWeight + seabedMask + shoulderWeight + roadWeight + concreteWeight > 0.005) {
@@ -220,23 +259,28 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
               float strataBand = 0.80 + 0.24 * sin(vBfWorldPos.y * 1.65 + macroWave * 2.2);
               vec3 rockBase = mix(rockNear, rockFar, 0.34);
               float rockLum = dot(rockBase, vec3(0.299, 0.587, 0.114));
-              vec3 slateRock = mix(rockBase * vec3(0.58, 0.60, 0.64), vec3(rockLum) * vec3(0.54, 0.58, 0.63), 0.55);
+              vec3 slateRock = mix(rockBase * bfRockTint, vec3(rockLum) * bfRockTint, 0.55);
               rockCol = slateRock * strataBand * microGrain;
+              // Snow-dusted ledges on Arctic cliffs
+              if (bfSnowWeight > 0.1) {
+                float ledgeSnow = smoothstep(0.68, 0.88, clamp(vBfWorldNorm.y, 0.0, 1.0)) * bfSnowWeight;
+                rockCol = mix(rockCol, vec3(0.68, 0.75, 0.83), ledgeSnow * 0.72);
+              }
               float highScree = smoothstep(28.0, 44.0, vBfWorldPos.y) * smoothstep(0.62, 0.90, clamp(vBfWorldNorm.y, 0.0, 1.0));
-              rockCol = mix(rockCol, vec3(0.46, 0.49, 0.52), highScree * 0.35);
+              rockCol = mix(rockCol, mix(vec3(0.46, 0.49, 0.52), vec3(0.75, 0.82, 0.88), bfSnowWeight), highScree * 0.35);
             }
           }
 
-          vec3 col = mix(grassCol, mudCol, mudWeight);
+          vec3 col = mix(grassCol, mudCol, mudWeight * (1.0 - bfSnowWeight * 0.45));
           if (beachBand > 0.005) {
-            vec3 beachSandCol = mix(mudCol, vec3(0.56, 0.49, 0.37), 0.64) * (0.92 + 0.14 * macroWave) * microGrain;
+            vec3 beachSandCol = mix(mudCol, bfBeachTint, 0.64) * (0.92 + 0.14 * macroWave) * microGrain;
             col = mix(col, beachSandCol, beachBand * 0.92);
           }
           if (rockWeight > 0.005) {
             col = mix(col, rockCol, rockWeight);
           }
           if (seabedMask > 0.005) {
-            vec3 seabedCol = mix(rockCol, vec3(0.055, 0.145, 0.185), 0.56);
+            vec3 seabedCol = mix(rockCol, bfSeabedTint, 0.56);
             col = mix(col, seabedCol, seabedMask * 0.88);
           }
           if (shoulderWeight + roadWeight > 0.005) {
@@ -247,6 +291,10 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
             if (roadWeight > 0.005) {
               float roadWear = 0.86 + 0.24 * smoothstep(0.42, 0.92, bfMask.r);
               vec3 weatheredRoad = mix(gravelCol, roadCol * roadWear, smoothstep(0.26, 0.66, bfMask.r));
+              // Light polar snow drift dusting across road edges on Arctic map
+              if (bfSnowWeight > 0.1) {
+                weatheredRoad = mix(weatheredRoad, vec3(0.56, 0.62, 0.69), (1.0 - smoothstep(0.45, 0.92, bfMask.r)) * bfSnowWeight * 0.42);
+              }
               col = mix(col, weatheredRoad, roadWeight);
             }
           }
@@ -287,12 +335,13 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           surfaceAlbedo.rgb = col;
         `,
         CUSTOM_FRAGMENT_UPDATE_METALLICROUGHNESS: `
-          // Per-layer PBR roughness: glossy wet coastal surf band only (0.34), worn asphalt (0.80), matte meadow/seabed/rock (0.96)
+          // Per-layer PBR roughness: glossy wet coastal surf band only (0.34), worn asphalt (0.80), snowpack (0.86), matte meadow/seabed/rock (0.96)
           vec2 bfMrUv = (vBfWorldPos.xz / bfMapSize) + 0.5;
           vec4 bfMrMask = texture2D(bfSplatMaskSampler, bfMrUv);
           float bfMrRoad = smoothstep(0.28, 0.82, bfMrMask.r);
           float bfMrWet = (1.0 - smoothstep(-0.2, 0.95, vBfWorldPos.y)) * smoothstep(-3.0, -0.35, vBfWorldPos.y);
-          metallicRoughness.g = mix(mix(0.96, 0.80, bfMrRoad), 0.34, bfMrWet);
+          float bfMrBase = mix(0.96, 0.86, bfSnowWeight);
+          metallicRoughness.g = mix(mix(bfMrBase, 0.80, bfMrRoad), 0.34, bfMrWet);
         `,
       };
     }
@@ -313,14 +362,46 @@ export class TerrainSystem {
   private readonly gridRes = 240;
   private heightGrid: Float32Array;
   private splatCanvas!: HTMLCanvasElement;
+  private splatTex: DynamicTexture | null = null;
+  private causticsTex: DynamicTexture | null = null;
+  private rippleNorTex: RawTexture | null = null;
   private roadMaskData = new Uint8Array(512 * 512);
-  private readonly roadSegments: [number, number, number, number, number][];
+  private roadSegments: [number, number, number, number, number][] = [];
 
   constructor(private scene: Scene, private assets: AssetManager) {
-    this.roadSegments = this.buildRoadSegments();
     this.heightGrid = new Float32Array((this.gridRes + 1) * (this.gridRes + 1));
-    this.buildHeightGrid();
+    this.causticsTex = this.createCausticsTexture();
+    this.rippleNorTex = this.createWaterRippleNormalMap();
     this.createSkyDome();
+    this.rebuildForActiveMap();
+  }
+
+  /** Rebuilds terrain heightfield, splat mask, horizon silhouette, ocean mesh & biome shaders cleanly with 0 leaks! */
+  public rebuildForActiveMap(): void {
+    const a = ACTIVE_MAP.atmosphere;
+    this.sunDirection.set(a.sunDir[0], a.sunDir[1], a.sunDir[2]).normalize();
+
+    // Dispose prior map-specific meshes/materials/splat texture cleanly
+    if (this.terrainMesh) {
+      this.terrainMesh.material?.dispose(false, false);
+      this.terrainMesh.dispose(false, false);
+    }
+    if (this.splatTex) {
+      this.splatTex.dispose();
+      this.splatTex = null;
+    }
+    if (this.horizonSkirtMesh) {
+      this.horizonSkirtMesh.material?.dispose(false, false);
+      this.horizonSkirtMesh.dispose(false, false);
+    }
+    if (this.waterMesh) {
+      this.waterMesh.material?.dispose(false, false);
+      this.waterMesh.dispose(false, false);
+    }
+
+    this.roadSegments = this.buildRoadSegments();
+    this.buildHeightGrid();
+    this.syncSkyAtmosphere();
     this.createTerrainMesh();
     this.createHorizonSkirt();
     this.createOceanWater();
@@ -339,9 +420,15 @@ export class TerrainSystem {
       segs.push([b.x1, b.z1, b.x2, b.z2, 5.8]);
       segs.push([b.x2, b.z2, c.x, c.z, 5.4]);
     }
-    // HQ pier access roads linking US & RU Naval Base staging yards to coastal harbor piers
-    segs.push([HQ_SPAWNS.US.x, HQ_SPAWNS.US.z, -238, -288, 5.0]);
-    segs.push([HQ_SPAWNS.RU.x, HQ_SPAWNS.RU.z, 246, 298, 5.0]);
+    // HQ pier access roads linking US & RU Naval Base staging yards directly to each map's harbor pier shore end!
+    const usPier = NAVAL_BERTHS.US.pier;
+    const ruPier = NAVAL_BERTHS.RU.pier;
+    const usShoreX = usPier.x - Math.cos(usPier.rotY) * 16;
+    const usShoreZ = usPier.z + Math.sin(usPier.rotY) * 16;
+    const ruShoreX = ruPier.x + Math.cos(ruPier.rotY) * 16;
+    const ruShoreZ = ruPier.z - Math.sin(ruPier.rotY) * 16;
+    segs.push([HQ_SPAWNS.US.x, HQ_SPAWNS.US.z, usShoreX, usShoreZ, 5.0]);
+    segs.push([HQ_SPAWNS.RU.x, HQ_SPAWNS.RU.z, ruShoreX, ruShoreZ, 5.0]);
     return segs;
   }
 
@@ -482,43 +569,48 @@ export class TerrainSystem {
       }
     }
 
-    // Objective E: Iconic volcanic Comm Tower Ridge peak overlooking the entire archipelago (+18.5m!)
+    // Objective E: Iconic Comm Tower Ridge / Glacier Spire / Flare Mesa peak overlooking the theatre!
+    const platE = ISLAND_DEFS[5]?.plateauY ?? 18.5;
     const dE = Math.hypot(x - OBJECTIVES[4].x, z - OBJECTIVES[4].z);
     if (dE < 54) {
       const t = 1 - dE / 54;
       const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.85) + 18.5 * p;
+      h = h * (1 - p * 0.85) + platE * p;
     }
 
-    // Objective A: Radar Atoll elevated coastal bluff (+9.2m)
+    // Objective A: Radar Atoll / Polar Radome / Canyon Port elevated coastal bluff
+    const platA = ISLAND_DEFS[1]?.plateauY ?? 9.2;
     const dA = Math.hypot(x - OBJECTIVES[0].x, z - OBJECTIVES[0].z);
     if (dA < 42) {
       const t = 1 - dA / 42;
       const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.88) + 9.2 * p;
+      h = h * (1 - p * 0.88) + platA * p;
     }
 
-    // Objective B: Harbor Plaza flat coastal town square (+6.5m)
+    // Objective B: Harbor Plaza / Icebreaker Port / Sunken Oasis flat coastal town square
+    const platB = ISLAND_DEFS[2]?.plateauY ?? 6.5;
     const dB = Math.hypot(x - OBJECTIVES[1].x, z - OBJECTIVES[1].z);
     if (dB < 46) {
       const t = 1 - dB / 46;
       const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.94) + 6.5 * p;
+      h = h * (1 - p * 0.94) + platB * p;
     }
 
-    // Objective C: Citadel Crossing central crossroads island plateau (+7.2m)
+    // Objective C: Citadel Crossing / Glacier Bastion / Iron Refinery central island plateau
+    const platC = ISLAND_DEFS[3]?.plateauY ?? 7.2;
     const dC = Math.hypot(x - OBJECTIVES[2].x, z - OBJECTIVES[2].z);
     if (dC < 44) {
       const t = 1 - dC / 44;
       const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.90) + 7.2 * p;
+      h = h * (1 - p * 0.90) + platC * p;
     }
 
-    // Objective D: Airfield Atoll 100% flat 112m runway + hangar apron plateau (+5.8m) in rotated frame (rotY = 0.28)!
+    // Objective D: Airfield 100% flat 112m runway + hangar apron plateau (+5.8m) in rotated frame!
+    const dRot = ACTIVE_MAP.dAirfieldRot;
     const dxD = x - (OBJECTIVES[3].x - 2);
     const dzD = z - (OBJECTIVES[3].z - 4);
-    const cosD = Math.cos(0.28);
-    const sinD = Math.sin(0.28);
+    const cosD = Math.cos(dRot);
+    const sinD = Math.sin(dRot);
     const dlx = dxD * cosD - dzD * sinD;
     const dlz = dxD * sinD + dzD * cosD;
     const dOutX = Math.max(0, Math.abs(dlx) - 34);
@@ -541,10 +633,11 @@ export class TerrainSystem {
     }
 
     // RU Naval Base Coastal Forward Fighter Airstrip (+6.8m flat 96m tarmac terrace for SU-35S Flanker!)
-    const dxRuStrip = x - 306;
-    const dzRuStrip = z - 340;
-    const cosRuStrip = Math.cos(-1.52);
-    const sinRuStrip = Math.sin(-1.52);
+    const ruAf = ACTIVE_MAP.ruAirfield;
+    const dxRuStrip = x - ruAf.x;
+    const dzRuStrip = z - ruAf.z;
+    const cosRuStrip = Math.cos(ruAf.rotY);
+    const sinRuStrip = Math.sin(ruAf.rotY);
     const ruLx = dxRuStrip * cosRuStrip - dzRuStrip * sinRuStrip;
     const ruLz = dxRuStrip * sinRuStrip + dzRuStrip * cosRuStrip;
     const dRuStrip = Math.hypot(Math.max(0, Math.abs(ruLx) - 10), Math.max(0, Math.abs(ruLz) - 48));
@@ -555,10 +648,7 @@ export class TerrainSystem {
     }
 
     // Carve deep-water harbor basins directly off US & RU Naval Piers so Patrol Boats, Warships & Subs spawn with >= 12m keel clearance!
-    for (const harbor of [
-      { x: -178, z: -286, r: 62 },
-      { x: 186, z: 296, r: 62 },
-    ]) {
+    for (const harbor of ACTIVE_MAP.harborBasins) {
       const dHar = Math.hypot(x - harbor.x, z - harbor.z);
       if (dHar < harbor.r) {
         const t = Math.min(1, (harbor.r - dHar) / 24);
@@ -630,19 +720,86 @@ export class TerrainSystem {
 
   public readonly waterLevel = -0.06;
 
-  /** Fast bilinear terrain height query at any world (x, z), accounting for all 6 archipelago bridge decks! */
+  private evalPierDeckAt(x: number, z: number, groundH: number, currentY: number | null): number {
+    const PIER_HALF_W = 16.0;
+    const PIER_HALF_D = 4.25;
+    const PIER_DECK_Y = 1.45;
+    const RAMP_EXT = 2.4;
+    const piers = [NAVAL_BERTHS.US.pier, NAVAL_BERTHS.RU.pier];
+    for (let pi = 0; pi < piers.length; pi++) {
+      const p = piers[pi];
+      const dx = x - p.x;
+      const dz = z - p.z;
+      if (Math.abs(dx) > 22 || Math.abs(dz) > 22) continue;
+      // Local pier coordinates matching Babylon root.rotation.y = p.rotY (world = R_y(rotY) * local)
+      const cosR = Math.cos(p.rotY);
+      const sinR = Math.sin(p.rotY);
+      const lx = dx * cosR - dz * sinR;
+      const lz = dx * sinR + dz * cosR;
+      const alx = Math.abs(lx);
+      const alz = Math.abs(lz);
+      if (alz > PIER_HALF_D) continue;
+      if (alx <= PIER_HALF_W) {
+        // On main pier deck: allow entry from shore end (ground near deck) OR when walking/jumping near deck height
+        if (currentY === null || groundH >= PIER_DECK_Y - 2.1 || currentY >= PIER_DECK_Y - 1.75) {
+          return PIER_DECK_Y;
+        }
+      } else if (alx <= PIER_HALF_W + RAMP_EXT && groundH > -0.35) {
+        // Gentle beach-end transition ramp onto the +1.45m concrete pier deck
+        const t = 1 - (alx - PIER_HALF_W) / RAMP_EXT;
+        const rampH = groundH + (PIER_DECK_Y - groundH) * t;
+        if (currentY === null || currentY >= rampH - 1.75) {
+          return rampH;
+        }
+      }
+    }
+    return -999;
+  }
+
+  /**
+   * Returns a safe deck landing coordinate when a swimming soldier is adjacent to a US or RU naval pier,
+   * allowing effortless [SPACE] water-to-pier climbing/mantling onto the +1.45m concrete deck!
+   */
+  public getNearPierClimbPoint(x: number, z: number): { x: number; y: number; z: number } | null {
+    const PIER_HALF_W = 16.0;
+    const PIER_HALF_D = 4.25;
+    const PIER_DECK_Y = 1.45;
+    const REACH = 2.4;
+    const piers = [NAVAL_BERTHS.US.pier, NAVAL_BERTHS.RU.pier];
+    for (let pi = 0; pi < piers.length; pi++) {
+      const p = piers[pi];
+      const dx = x - p.x;
+      const dz = z - p.z;
+      if (Math.abs(dx) > 22 || Math.abs(dz) > 22) continue;
+      const cosR = Math.cos(p.rotY);
+      const sinR = Math.sin(p.rotY);
+      const lx = dx * cosR - dz * sinR;
+      const lz = dx * sinR + dz * cosR;
+      if (Math.abs(lx) <= PIER_HALF_W + REACH && Math.abs(lz) <= PIER_HALF_D + REACH) {
+        const clampedLx = Math.max(-(PIER_HALF_W - 1.1), Math.min(PIER_HALF_W - 1.1, lx));
+        const clampedLz = Math.max(-(PIER_HALF_D - 1.1), Math.min(PIER_HALF_D - 1.1, lz));
+        const wx = p.x + clampedLx * cosR + clampedLz * sinR;
+        const wz = p.z - clampedLx * sinR + clampedLz * cosR;
+        return { x: wx, y: PIER_DECK_Y + 0.04, z: wz };
+      }
+    }
+    return null;
+  }
+
+  /** Fast bilinear terrain height query at any world (x, z), accounting for all archipelago bridge decks & naval piers! */
   public getHeightAt(x: number, z: number): number {
     const bridgeH = this.getBridgeDeckHeight(x, z);
     const groundH = this.getGroundHeightOnly(x, z);
-    return Math.max(groundH, bridgeH);
+    const pierH = this.evalPierDeckAt(x, z, groundH, null);
+    return Math.max(groundH, bridgeH, pierH);
   }
 
   private readonly tmpWaterSurf = { y: 0, onBridge: false };
 
   /**
    * Zero-GC context-aware walkable surface height:
-   * - Ships, submarines & swimmers underneath ANY archipelago bridge stay cleanly beneath the span (`onBridge: false`)!
-   * - Infantry, tanks & Humvees driving onto or across ANY bridge follow the smooth arched asphalt deck (`onBridge: true`)!
+   * - Ships, submarines & swimmers underneath ANY archipelago bridge or pier stay cleanly beneath the span (`onBridge: false`)!
+   * - Infantry, tanks & Humvees driving onto or across ANY bridge or walking onto naval piers follow the solid deck (`onBridge: true`)!
    */
   public getWalkableHeightToRef(
     x: number,
@@ -670,6 +827,13 @@ export class TerrainSystem {
           return out;
         }
       }
+    }
+    const pierH = this.evalPierDeckAt(x, z, groundH, currentY);
+    if (pierH > -500) {
+      const y = Math.max(groundH, pierH);
+      out.y = y;
+      out.onBridge = y === pierH && pierH > groundH + 0.02;
+      return out;
     }
     out.y = groundH;
     out.onBridge = false;
@@ -851,13 +1015,15 @@ export class TerrainSystem {
     const roadPixels = rCtx.getImageData(0, 0, 512, 512).data;
 
     const splatTex = new DynamicTexture('terrain_splat_mask', 512, this.scene, false);
+    this.splatTex = splatTex;
     splatTex.wrapU = Texture.CLAMP_ADDRESSMODE;
     splatTex.wrapV = Texture.CLAMP_ADDRESSMODE;
     const ctx = splatTex.getContext() as unknown as CanvasRenderingContext2D;
     this.splatCanvas = ctx.canvas;
     const img = ctx.createImageData(512, 512);
-    const cosRu = Math.cos(-1.52);
-    const sinRu = Math.sin(-1.52);
+    const ruAf = ACTIVE_MAP.ruAirfield;
+    const cosRu = Math.cos(ruAf.rotY);
+    const sinRu = Math.sin(ruAf.rotY);
     for (let py = 0; py < 512; py++) {
       const vz = (1 - py / 511 - 0.5) * MAP_SIZE;
       for (let px = 0; px < 512; px++) {
@@ -878,8 +1044,8 @@ export class TerrainSystem {
             const dH = Math.hypot(vx - hq.x, vz - hq.z);
             if (dH < 36) conc = Math.max(conc, (1 - Math.max(0, (dH - 22) / 14)) * 0.82);
           }
-          const dxR = vx - 306;
-          const dzR = vz - 340;
+          const dxR = vx - ruAf.x;
+          const dzR = vz - ruAf.z;
           const rlx = dxR * cosRu - dzR * sinRu;
           const rlz = dxR * sinRu + dzR * cosRu;
           const dRuApron = Math.hypot(Math.max(0, Math.abs(rlx) - 10), Math.max(0, Math.abs(rlz) - 48));
@@ -897,6 +1063,7 @@ export class TerrainSystem {
     ctx.putImageData(img, 0, 0);
     splatTex.update(true);
 
+    const ta = ACTIVE_MAP.atmosphere.terrainAlbedo;
     const mat = new PBRMaterial('caspian_terrain_pbr', this.scene);
     mat.albedoTexture = this.assets.textures.grassDiff;
     mat.bumpTexture = this.assets.textures.grassNor;
@@ -905,10 +1072,10 @@ export class TerrainSystem {
     mat.roughness = 0.96;
     mat.specularIntensity = 0.12;
     mat.environmentIntensity = 0.56;
-    mat.albedoColor = new Color3(0.95, 0.96, 0.90);
+    mat.albedoColor = new Color3(ta[0], ta[1], ta[2]);
     mat.maxSimultaneousLights = 2;
 
-    const causticsTex = this.createCausticsTexture();
+    const causticsTex = this.causticsTex ?? (this.causticsTex = this.createCausticsTexture());
 
     this.splatPlugin = new BattlefieldTerrainPlugin(
       mat,
@@ -1139,11 +1306,12 @@ export class TerrainSystem {
     const skirt = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
     skirt.name = 'archipelago_horizon_islets';
 
+    const ht = ACTIVE_MAP.atmosphere.horizonIsletTint;
     const skirtMat = new PBRMaterial('caspian_horizon_pbr', this.scene);
     skirtMat.albedoTexture = this.assets.textures.cliffDiff;
     skirtMat.bumpTexture = this.assets.textures.cliffNor;
     skirtMat.bumpTexture.level = 0.72;
-    skirtMat.albedoColor = new Color3(0.42, 0.49, 0.53);
+    skirtMat.albedoColor = new Color3(ht[0], ht[1], ht[2]);
     skirtMat.metallic = 0.0;
     skirtMat.roughness = 0.97;
     skirtMat.specularIntensity = 0.06;
@@ -1158,7 +1326,7 @@ export class TerrainSystem {
 
   /**
    * Physically-inspired Rayleigh + Directional Mie Atmospheric Sky Dome:
-   * - Golden-hour sun-side Mie glow vs cool cerulean anti-solar horizon
+   * - Biome-adaptive palette (Golden-Hour Volcanic / Crisp Arctic Polar / Crimson Desert Sunset)
    * - Fast 3-octave sun-marching volumetric self-shadowed cumulus clouds with silver lining + wispy cirrus streaks
    * - Crisp optical solar disk & cold-sky FLIR thermal override (uThermal)
    */
@@ -1181,6 +1349,15 @@ export class TerrainSystem {
       uniform float time;
       uniform float uThermal;
       uniform float uUnderwater;
+      uniform vec3 uSkyZenith;
+      uniform vec3 uSkyMidCool;
+      uniform vec3 uSkyMidWarm;
+      uniform vec3 uSkyAntiHorizon;
+      uniform vec3 uSkySunHorizon;
+      uniform vec3 uSkyGlowTint;
+      uniform vec3 uSkyCloudLit;
+      uniform vec3 uSkyCloudShadow;
+      uniform vec3 uSkyFogMatch;
 
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -1241,21 +1418,19 @@ export class TerrainSystem {
         float sunAz = clamp(dot(normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.0001)), normalize(vec3(L.x, 0.0, L.z))), -1.0, 1.0);
         float sunSide = sunAz * 0.5 + 0.5;
 
-        // Sun-coupled Rayleigh + directional Mie horizon (warm apricot-gold sunward vs crisp slate-azure anti-solar!)
-        vec3 zenithCol     = vec3(0.035, 0.155, 0.42);
-        vec3 midSkyCol     = mix(vec3(0.16, 0.42, 0.72), vec3(0.28, 0.52, 0.78), sunSide);
-        vec3 antiHorizon   = vec3(0.56, 0.68, 0.80);
-        vec3 sunHorizon    = vec3(0.98, 0.80, 0.58);
-        vec3 horizonCol    = mix(antiHorizon, sunHorizon, pow(sunSide, 1.45));
+        // Biome-driven Sun-coupled Rayleigh + directional Mie horizon
+        vec3 zenithCol     = uSkyZenith;
+        vec3 midSkyCol     = mix(uSkyMidCool, uSkyMidWarm, sunSide);
+        vec3 horizonCol    = mix(uSkyAntiHorizon, uSkySunHorizon, pow(sunSide, 1.45));
 
         vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.26, y));
         sky = mix(sky, zenithCol, smoothstep(0.18, 0.82, y));
 
         float horizonGlow = exp(-y * 5.2) * pow(sunSide, 2.2);
-        sky += vec3(0.42, 0.23, 0.09) * horizonGlow * 0.34;
-        vec3 sunHalo = vec3(1.0, 0.64, 0.32) * pow(sunDot, 7.0) * 0.17;
-        vec3 sunGlow = vec3(1.0, 0.80, 0.48) * pow(sunDot, 34.0) * 0.32;
-        vec3 sunCore = vec3(1.0, 0.97, 0.90) * smoothstep(0.99982, 0.99995, sunDot) * 2.2;
+        sky += uSkyGlowTint * horizonGlow * 0.34;
+        vec3 sunHalo = uSkySunHorizon * pow(sunDot, 7.0) * 0.17;
+        vec3 sunGlow = uSkyCloudLit * pow(sunDot, 34.0) * 0.32;
+        vec3 sunCore = vec3(1.0, 0.97, 0.92) * smoothstep(0.99982, 0.99995, sunDot) * 2.2;
         sky += sunHalo + sunGlow + sunCore;
 
         if (dir.y > 0.015) {
@@ -1263,10 +1438,10 @@ export class TerrainSystem {
           vec2 cirrusUv = dir.xz / (dir.y + 0.26) * vec2(0.95, 2.2) + vec2(time * 0.004, time * 0.002);
           float cir = noise(cirrusUv * 1.4) * noise(cirrusUv * 3.1 + vec2(2.4, -1.3));
           float cirMask = smoothstep(0.32, 0.66, cir) * smoothstep(0.04, 0.28, dir.y) * 0.32;
-          vec3 cirCol = mix(vec3(0.80, 0.87, 0.95), vec3(0.98, 0.84, 0.66), pow(sunSide, 1.6));
+          vec3 cirCol = mix(uSkyAntiHorizon * 1.18, uSkyCloudLit, pow(sunSide, 1.6));
           sky = mix(sky, cirCol, cirMask);
 
-          // 2. Volumetric golden-hour cumulus layer with sun-marching self-shadowing & silver lining!
+          // 2. Volumetric cumulus layer with sun-marching self-shadowing & silver lining!
           vec2 cloudUv = dir.xz / (dir.y + 0.15) * 1.32 + vec2(time * 0.007, time * 0.003);
           float c1 = fbm(cloudUv);
           float c2 = noise(cloudUv * 3.2 - vec2(time * 0.005, 0.0));
@@ -1278,13 +1453,13 @@ export class TerrainSystem {
           float silverLining = pow(sunDot, 6.0) * (1.0 - cloudDensity * 0.65) * 0.55;
 
           float horizonFade = smoothstep(0.015, 0.17, dir.y);
-          vec3 cloudShadow = mix(vec3(0.24, 0.34, 0.50), vec3(0.42, 0.39, 0.44), sunSide * 0.55);
-          vec3 cloudLit    = vec3(0.96, 0.89, 0.78) + vec3(0.36, 0.20, 0.08) * (pow(sunDot, 4.0) + silverLining);
+          vec3 cloudShadow = mix(uSkyCloudShadow, uSkyCloudShadow * 1.18 + uSkyGlowTint * 0.18, sunSide * 0.55);
+          vec3 cloudLit    = uSkyCloudLit + uSkyGlowTint * (pow(sunDot, 4.0) + silverLining);
           vec3 cloudCol    = mix(cloudShadow, cloudLit, clamp(selfShadow * 0.78 + c2 * 0.24, 0.0, 1.0));
           sky = mix(sky, cloudCol, cloudDensity * horizonFade * 0.84);
         }
 
-        vec3 fogMatch = mix(vec3(0.64, 0.72, 0.80), vec3(0.76, 0.76, 0.76), sunSide * 0.55);
+        vec3 fogMatch = mix(uSkyFogMatch * 0.94, uSkyFogMatch * 1.05, sunSide * 0.55);
         sky = mix(fogMatch, sky, smoothstep(-0.04, 0.11, dir.y));
         gl_FragColor = vec4(sky, 1.0);
       }
@@ -1295,11 +1470,28 @@ export class TerrainSystem {
       'bf_sky_mat',
       this.scene,
       { vertex: 'bfSky', fragment: 'bfSky' },
-      { attributes: ['position'], uniforms: ['worldViewProjection', 'sunDir', 'time', 'uThermal', 'uUnderwater'] }
+      {
+        attributes: ['position'],
+        uniforms: [
+          'worldViewProjection',
+          'sunDir',
+          'time',
+          'uThermal',
+          'uUnderwater',
+          'uSkyZenith',
+          'uSkyMidCool',
+          'uSkyMidWarm',
+          'uSkyAntiHorizon',
+          'uSkySunHorizon',
+          'uSkyGlowTint',
+          'uSkyCloudLit',
+          'uSkyCloudShadow',
+          'uSkyFogMatch',
+        ],
+      }
     );
     mat.backFaceCulling = false;
     mat.disableDepthWrite = true;
-    mat.setVector3('sunDir', this.sunDirection);
     mat.setFloat('time', 0);
     mat.setFloat('uThermal', 0);
     mat.setFloat('uUnderwater', 0);
@@ -1310,6 +1502,22 @@ export class TerrainSystem {
 
     this.skyMat = mat;
     this.skyMesh = sky;
+    this.syncSkyAtmosphere();
+  }
+
+  private syncSkyAtmosphere(): void {
+    if (!this.skyMat) return;
+    const a = ACTIVE_MAP.atmosphere;
+    this.skyMat.setVector3('sunDir', this.sunDirection);
+    this.skyMat.setColor3('uSkyZenith', Color3.FromArray(a.skyZenith));
+    this.skyMat.setColor3('uSkyMidCool', Color3.FromArray(a.skyMidCool));
+    this.skyMat.setColor3('uSkyMidWarm', Color3.FromArray(a.skyMidWarm));
+    this.skyMat.setColor3('uSkyAntiHorizon', Color3.FromArray(a.skyAntiHorizon));
+    this.skyMat.setColor3('uSkySunHorizon', Color3.FromArray(a.skySunHorizon));
+    this.skyMat.setColor3('uSkyGlowTint', Color3.FromArray(a.skyGlowTint));
+    this.skyMat.setColor3('uSkyCloudLit', Color3.FromArray(a.skyCloudLit));
+    this.skyMat.setColor3('uSkyCloudShadow', Color3.FromArray(a.skyCloudShadow));
+    this.skyMat.setColor3('uSkyFogMatch', Color3.FromArray(a.skyFogMatch));
   }
 
   /**
@@ -1320,7 +1528,7 @@ export class TerrainSystem {
    *   backlit emerald wave-crest subsurface scattering, lacy breaking coastal surf, and true 48.6° Snell's Window underwater!
    */
   private createOceanWater(): void {
-    const rippleNorTex = this.createWaterRippleNormalMap();
+    const rippleNorTex = this.rippleNorTex ?? (this.rippleNorTex = this.createWaterRippleNormalMap());
 
     Effect.ShadersStore['bfWaterVertexShader'] = `
       precision highp float;
@@ -1374,6 +1582,13 @@ export class TerrainSystem {
       uniform float time;
       uniform float uThermal;
       uniform float uFogDensity;
+      uniform vec3 uWaterDeep;
+      uniform vec3 uWaterMid;
+      uniform vec3 uWaterShallow;
+      uniform vec3 uWaterFogMatch;
+      uniform vec3 uWaterSkyReflLo;
+      uniform vec3 uWaterSkyReflHi;
+      uniform vec3 uWaterSunRefl;
       uniform sampler2D uRippleTex;
 
       void main(void) {
@@ -1385,24 +1600,27 @@ export class TerrainSystem {
         float macroFade = 1.0 / (1.0 + dist * 0.0038);
         float microFade = 1.0 / (1.0 + dist * 0.032);
 
-        // Smooth counter-scrolling mipmapped Sobel ripple normal octaves with non-orthogonal UV rotations (zero high-alt grid!)
+        // Smooth counter-scrolling mipmapped Sobel ripple normal octaves + near-field capillary wind chop (crisp eye-level swimming!)
+        float nearCapFade = 1.0 / (1.0 + dist * 0.085);
         vec2 p2 = mat2(0.80, 0.60, -0.60, 0.80) * p;
         vec2 p3 = mat2(-0.50, 0.866, -0.866, -0.50) * p;
         vec4 r1 = texture2D(uRippleTex, p * 0.023 + vec2(time * 0.017, time * 0.024));
         vec4 r2 = texture2D(uRippleTex, p2 * 0.059 - vec2(time * 0.024, -time * 0.019));
         vec4 r3 = texture2D(uRippleTex, p3 * 0.137 + vec2(-time * 0.031, time * 0.027));
+        vec4 r4 = texture2D(uRippleTex, p * 0.43 + vec2(time * 0.068, -time * 0.054));
 
         vec2 n1 = (r1.xy * 2.0 - 1.0) * 0.32 * macroFade;
         vec2 n2r = (r2.xy * 2.0 - 1.0) * 0.24 * macroFade;
         vec2 n2 = vec2(0.80 * n2r.x - 0.60 * n2r.y, 0.60 * n2r.x + 0.80 * n2r.y);
         vec2 n3r = (r3.xy * 2.0 - 1.0) * 0.13 * microFade;
         vec2 n3 = vec2(-0.50 * n3r.x - 0.866 * n3r.y, 0.866 * n3r.x - 0.50 * n3r.y);
+        vec2 n4 = (r4.xy * 2.0 - 1.0) * 0.18 * nearCapFade;
         vec3 N = normalize(vec3(
-          n1.x + n2.x + n3.x - vSwellSlope.x * 5.2,
+          n1.x + n2.x + n3.x + n4.x - vSwellSlope.x * 5.2,
           1.0,
-          n1.y + n2.y + n3.y - vSwellSlope.y * 5.2
+          n1.y + n2.y + n3.y + n4.y - vSwellSlope.y * 5.2
         ));
-        float foamNoise = r2.a * 0.55 + r3.a * 0.45;
+        float foamNoise = r2.a * 0.45 + r3.a * 0.35 + r4.a * 0.20;
 
         vec3 V = normalize(cameraPos - vWorldPos);
         vec3 L = normalize(sunDir);
@@ -1414,7 +1632,7 @@ export class TerrainSystem {
           float sunRefr = pow(max(dot(-V, L), 0.0), 12.0) * snellWin;
           vec3 tirCol = mix(vec3(0.012, 0.078, 0.132), vec3(0.032, 0.155, 0.235), clamp(r1.a * 0.6 + r2.a * 0.4, 0.0, 1.0));
           vec3 skyWinCol = mix(vec3(0.14, 0.46, 0.58), vec3(0.72, 0.88, 0.92), smoothstep(0.68, 0.94, cosTheta));
-          skyWinCol += vec3(1.0, 0.88, 0.62) * sunRefr * 0.85;
+          skyWinCol += uWaterSunRefl * sunRefr * 0.85;
           vec3 underCol = mix(tirCol, skyWinCol, snellWin);
           float uFog = clamp(1.0 - exp(-dist * 0.0145), 0.0, 1.0);
           underCol = mix(underCol, vec3(0.018, 0.118, 0.190), uFog);
@@ -1437,15 +1655,12 @@ export class TerrainSystem {
           return;
         }
 
-        // Physical Beer-Lambert spectral depth transmittance (red absorbs first -> natural turquoise coastal shoals -> deep cobalt!)
+        // Physical Beer-Lambert spectral depth transmittance
         vec3 transmit = exp(-vWaterDepth * vec3(0.52, 0.155, 0.062));
-        vec3 deepPelagic = vec3(0.008, 0.036, 0.074);
-        vec3 midCoastal  = vec3(0.020, 0.105, 0.148);
-        vec3 shallowSand = vec3(0.088, 0.215, 0.205);
-        vec3 baseWater = mix(deepPelagic, midCoastal, clamp(transmit.g * 1.08, 0.0, 1.0));
-        baseWater = mix(baseWater, shallowSand, clamp(transmit.r * 0.78, 0.0, 1.0));
+        vec3 baseWater = mix(uWaterDeep, uWaterMid, clamp(transmit.g * 1.08, 0.0, 1.0));
+        baseWater = mix(baseWater, uWaterShallow, clamp(transmit.r * 0.78, 0.0, 1.0));
 
-        // Wave-crest backlit emerald subsurface scattering (SSS) when looking toward the golden sun!
+        // Wave-crest backlit emerald subsurface scattering (SSS) when looking toward the sun!
         float sssView = pow(clamp(dot(V, -L + N * 0.45), 0.0, 1.0), 3.0);
         float sssCrest = smoothstep(0.35, 0.92, vSwellCrest) * smoothstep(1.2, 6.0, vWaterDepth);
         baseWater += vec3(0.02, 0.20, 0.17) * sssView * sssCrest * 0.55;
@@ -1458,17 +1673,16 @@ export class TerrainSystem {
         vec3 R = reflect(-V, N);
         float sunRefl = pow(max(dot(R, L), 0.0), 12.0);
         float sunSideRefl = max(dot(normalize(vec3(R.x, 0.0, R.z) + vec3(0.0001)), normalize(vec3(L.x, 0.0, L.z))), 0.0);
-        vec3 skyRefl   = mix(vec3(0.10, 0.26, 0.46), vec3(0.44, 0.60, 0.76), smoothstep(0.0, 0.55, max(R.y, 0.0)));
-        vec3 goldenRefl = vec3(1.0, 0.76, 0.46);
-        vec3 reflCol   = mix(skyRefl, goldenRefl, clamp(sunRefl * 0.64 + sunSideRefl * 0.14, 0.0, 0.76));
+        vec3 skyRefl   = mix(uWaterSkyReflLo, uWaterSkyReflHi, smoothstep(0.0, 0.55, max(R.y, 0.0)));
+        vec3 reflCol   = mix(skyRefl, uWaterSunRefl, clamp(sunRefl * 0.64 + sunSideRefl * 0.14, 0.0, 0.76));
         vec3 color     = mix(baseWater, reflCol, reflWeight);
 
-        // Smooth silky golden-hour sun sparkles & shimmer path across ocean ripples
+        // Smooth silky sun sparkles & shimmer path across ocean ripples
         vec3 H = normalize(L + V);
         float ndh = max(dot(N, H), 0.0);
         float specPin   = pow(ndh, 110.0) * 1.15 * macroFade;
         float specGlint = pow(ndh, 32.0) * 0.24 * (0.40 + 0.60 * macroFade);
-        color += vec3(1.0, 0.88, 0.62) * (specPin + specGlint);
+        color += mix(uWaterSunRefl, vec3(1.0, 0.96, 0.88), 0.45) * (specPin + specGlint);
 
         // Domain-warped lacy breaking shoreline surf foam + delicate razor-crest spindrift (ZERO 25m cow-print blobs!)
         float surfPhase = sin(vWaterDepth * 5.2 - time * 2.3 + r1.a * 4.2);
@@ -1487,7 +1701,7 @@ export class TerrainSystem {
         float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 1.0);
         float distFog = smoothstep(2100.0, 3150.0, dist);
         fogFactor = max(fogFactor, distFog);
-        color = mix(color, vec3(0.68, 0.74, 0.79), fogFactor);
+        color = mix(color, uWaterFogMatch, fogFactor);
         float horizonFade = 1.0 - smoothstep(3050.0, 3750.0, length(vWorldPos.xz));
 
         gl_FragColor = vec4(color, edgeAlpha * horizonFade);
@@ -1557,13 +1771,29 @@ export class TerrainSystem {
     const water = new Mesh('archipelago_ocean_water', this.scene);
     vd.applyToMesh(water, false);
 
+    const a = ACTIVE_MAP.atmosphere;
     const wMat = new ShaderMaterial(
       'bf_water_mat',
       this.scene,
       { vertex: 'bfWater', fragment: 'bfWater' },
       {
         attributes: ['position', 'uv'],
-        uniforms: ['worldViewProjection', 'world', 'cameraPos', 'sunDir', 'time', 'uThermal', 'uFogDensity'],
+        uniforms: [
+          'worldViewProjection',
+          'world',
+          'cameraPos',
+          'sunDir',
+          'time',
+          'uThermal',
+          'uFogDensity',
+          'uWaterDeep',
+          'uWaterMid',
+          'uWaterShallow',
+          'uWaterFogMatch',
+          'uWaterSkyReflLo',
+          'uWaterSkyReflHi',
+          'uWaterSunRefl',
+        ],
         samplers: ['uRippleTex'],
         needAlphaBlending: true,
       }
@@ -1572,7 +1802,14 @@ export class TerrainSystem {
     wMat.setVector3('sunDir', this.sunDirection);
     wMat.setFloat('time', 0);
     wMat.setFloat('uThermal', 0);
-    wMat.setFloat('uFogDensity', 0.00078);
+    wMat.setFloat('uFogDensity', a.fogDensity);
+    wMat.setColor3('uWaterDeep', Color3.FromArray(a.waterDeep));
+    wMat.setColor3('uWaterMid', Color3.FromArray(a.waterMid));
+    wMat.setColor3('uWaterShallow', Color3.FromArray(a.waterShallow));
+    wMat.setColor3('uWaterFogMatch', Color3.FromArray(a.waterFogMatch));
+    wMat.setColor3('uWaterSkyReflLo', Color3.FromArray(a.waterSkyReflLo));
+    wMat.setColor3('uWaterSkyReflHi', Color3.FromArray(a.waterSkyReflHi));
+    wMat.setColor3('uWaterSunRefl', Color3.FromArray(a.waterSunRefl));
     wMat.backFaceCulling = false;
     water.material = wMat;
     water.isPickable = false;

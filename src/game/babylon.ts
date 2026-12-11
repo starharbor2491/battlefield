@@ -32,7 +32,6 @@ export { SceneInstrumentation } from '@babylonjs/core/Instrumentation/sceneInstr
 export { DirectionalLight } from '@babylonjs/core/Lights/directionalLight';
 export { HemisphericLight } from '@babylonjs/core/Lights/hemisphericLight';
 export { PointLight } from '@babylonjs/core/Lights/pointLight';
-export { CascadedShadowGenerator } from '@babylonjs/core/Lights/Shadows/cascadedShadowGenerator';
 export { ShadowGenerator } from '@babylonjs/core/Lights/Shadows/shadowGenerator';
 export { SceneLoader } from '@babylonjs/core/Loading/sceneLoader';
 export { ColorCurves } from '@babylonjs/core/Materials/colorCurves';

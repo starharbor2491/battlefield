@@ -2,17 +2,21 @@ import { Camera, Matrix, Ray, Scene, Vector3, Viewport } from './babylon';
 import { AISystem } from './AISystem';
 import { AudioManager } from './AudioManager';
 import {
+  ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
   CLASSES,
   ClassId,
   CombatantStats,
   DeathRecapInfo,
   GADGET_DEFS,
+  GameMode,
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
   MAP_HALF,
   MAP_SIZE,
+  MAPS,
+  MapId,
   NAVAL_BERTHS,
   OBJECTIVES,
   PlayerLoadout,
@@ -25,7 +29,9 @@ import {
 } from './Config';
 import { ConquestMode, ObjectiveState } from './ConquestMode';
 import { DestructionSystem } from './DestructionSystem';
+import { P2PStatusSnapshot } from './P2PManager';
 import { PlayerController } from './PlayerController';
+import { RemotePlayer } from './RemotePlayer';
 import { TerrainSystem } from './TerrainSystem';
 import { VehicleSystem } from './VehicleSystem';
 
@@ -303,6 +309,7 @@ export class HUDController {
     healthVal: document.getElementById('hud-health-val')!,
     healthFill: document.getElementById('hud-health-fill') as HTMLElement,
     interactPrompt: document.getElementById('interact-prompt')!,
+    interactKey: document.querySelector('#interact-prompt .key-cap') as HTMLElement,
     interactText: document.getElementById('interact-text')!,
     // Death Recap Killcam Overlay
     deathCard: document.getElementById('death-card')!,
@@ -344,6 +351,32 @@ export class HUDController {
     pauseEyebrow: document.querySelector('.pause-eyebrow') as HTMLElement,
     scoreFeed: document.getElementById('score-feed')!,
     killFeed: document.getElementById('kill-feed')!,
+    // 1v1 P2P Duel Top Bar & Lobby Modal
+    conquestBar: document.querySelector('.conquest-bar') as HTMLElement,
+    duelTopBar: document.getElementById('duel-top-bar')!,
+    duelYouTag: document.getElementById('duel-you-tag')!,
+    duelYouScore: document.getElementById('duel-you-score')!,
+    duelGoalLabel: document.getElementById('duel-goal-label')!,
+    duelLinkLabel: document.getElementById('duel-link-label')!,
+    duelRivalScore: document.getElementById('duel-rival-score')!,
+    duelRivalTag: document.getElementById('duel-rival-tag')!,
+    p2pLobbyModal: document.getElementById('p2p-lobby-modal')!,
+    p2pStatusStrip: document.getElementById('p2p-status-strip')!,
+    p2pStatusText: document.getElementById('p2p-status-text')!,
+    p2pMapSelect: document.getElementById('p2p-map-select') as HTMLSelectElement,
+    p2pHostCodeBox: document.getElementById('p2p-host-code-box')!,
+    p2pRoomCodeDisplay: document.getElementById('p2p-room-code-display')!,
+    p2pJoinInput: document.getElementById('p2p-join-input') as HTMLInputElement,
+    p2pGuestSummary: document.getElementById('p2p-guest-summary')!,
+    p2pGuestMap: document.getElementById('p2p-guest-map')!,
+    p2pGuestKills: document.getElementById('p2p-guest-kills')!,
+    p2pOfferOut: document.getElementById('p2p-offer-out') as HTMLTextAreaElement,
+    p2pAnswerIn: document.getElementById('p2p-answer-in') as HTMLTextAreaElement,
+    p2pOfferIn: document.getElementById('p2p-offer-in') as HTMLTextAreaElement,
+    p2pAnswerOut: document.getElementById('p2p-answer-out') as HTMLTextAreaElement,
+    btnP2pDisconnect: document.getElementById('btn-p2p-disconnect') as HTMLButtonElement,
+    btnP2pStart: document.getElementById('btn-p2p-start') as HTMLButtonElement,
+    p2pStartLabel: document.getElementById('p2p-start-label')!,
   };
 
   private lastAirCtrlMode = '';
@@ -416,7 +449,17 @@ export class HUDController {
   private markerPosCache = new WeakMap<HTMLElement, { x: number; y: number }>();
   private markerStyleCache = new WeakMap<
     HTMLElement,
-    { disp: string; op: string; z: string; tf: string; sk: string; vid: string; vdist: number }
+    {
+      disp: string;
+      op: string;
+      z: string;
+      tf: string;
+      sk: string;
+      vid: string;
+      vdist: number;
+      rTag?: HTMLSpanElement;
+      rFill?: HTMLDivElement;
+    }
   >();
   private topoCanvas: HTMLCanvasElement | null = null;
   private rangefinderTimer = 0;
@@ -443,6 +486,18 @@ export class HUDController {
     onReturnMenu: () => void;
     onPlayAgain: () => void;
     onSettingsChanged: () => void;
+    onSelectMap?: (mapId: MapId) => void;
+    onOpenP2PLobby?: () => void;
+    onCloseP2PLobby?: () => void;
+    onP2PHostCreate?: () => void;
+    onP2PJoin?: (code: string) => void;
+    onP2PMapChange?: (mapId: MapId) => void;
+    onP2PKillLimitChange?: (kills: number) => void;
+    onP2PGenerateOffer?: () => Promise<string>;
+    onP2PGenerateAnswer?: (offerCode: string) => Promise<string>;
+    onP2PApplyAnswer?: (answerCode: string) => Promise<void>;
+    onP2PDisconnect?: () => void;
+    onP2PStartDuel?: () => void;
   };
 
   constructor(
@@ -461,6 +516,7 @@ export class HUDController {
     this.initCompassTape();
     this.buildClassCards();
     this.bindUIEvents();
+    this.syncMapLabels();
   }
 
   private initCompassTape(): void {
@@ -475,7 +531,40 @@ export class HUDController {
       .join('');
   }
 
-  /** Pre-renders a crisp cached 880m Iron Archipelago bathymetric + 7-island topographic + 6-bridge tactical map! */
+  /** Invalidates cached tactical topo canvas when switching to another map! */
+  public invalidateTopoCanvas(): void {
+    this.topoCanvas = null;
+    this.deployTimer = 0;
+    this.minimapTimer = 0;
+  }
+
+  /** Updates all UI map names, live badges, scoreboard/pause titles & active map card states! */
+  public syncMapLabels(gameMode: GameMode = 'conquest', duelKillLimit = 5): void {
+    const m = ACTIVE_MAP;
+    const modeTag = gameMode === 'duel_1v1' ? `1V1 P2P DUEL • FIRST TO ${duelKillLimit} KILLS` : 'CONQUEST LARGE • 880M';
+    const deployMapName = document.querySelector('.deploy-map-name') as HTMLElement | null;
+    if (deployMapName) deployMapName.textContent = m.name;
+    const deployMode = document.querySelector('.deploy-mode') as HTMLElement | null;
+    if (deployMode) deployMode.textContent = modeTag;
+    const sbMap = document.querySelector('.sb-map') as HTMLElement | null;
+    if (sbMap) sbMap.textContent = m.name;
+    const pauseTitle = document.querySelector('#pause-menu h2') as HTMLElement | null;
+    if (pauseTitle) pauseTitle.textContent = `${m.name} // ${gameMode === 'duel_1v1' ? '1V1 DUEL' : 'CONQUEST'}`;
+    const goKicker = document.getElementById('go-kicker');
+    if (goKicker) goKicker.textContent = `ROUND CONCLUDED // ${m.name}`;
+    const liveMap = document.getElementById('menu-live-map-name');
+    if (liveMap) liveMap.textContent = m.name;
+    document.querySelectorAll('.menu-map-card').forEach((card) => {
+      const id = (card as HTMLElement).dataset.mapId;
+      card.classList.toggle('active', id === m.id);
+    });
+    const lobbyMapSel = document.getElementById('p2p-map-select') as HTMLSelectElement | null;
+    if (lobbyMapSel && lobbyMapSel.value !== m.id) {
+      lobbyMapSel.value = m.id;
+    }
+  }
+
+  /** Pre-renders a crisp cached 880m bathymetric + 7-island topographic + bridge tactical map styled for the active biome! */
   private ensureTopoCanvas(terrain: TerrainSystem): HTMLCanvasElement {
     if (this.topoCanvas) return this.topoCanvas;
     const S = 256;
@@ -489,6 +578,14 @@ export class HUDController {
     const roadData = terrain.getRoadMaskData();
     const sW = 512;
     const sH = 512;
+    const atmo = ACTIVE_MAP.atmosphere;
+    const seaDeep = atmo.topoSeaDeep;
+    const seaMid = atmo.topoSeaMid;
+    const seaShal = atmo.topoSeaShallow;
+    const landLo = atmo.topoLandLow;
+    const landMd = atmo.topoLandMid;
+    const landHi = atmo.topoLandHigh;
+    const isArctic = ACTIVE_MAP.biome === 'arctic';
 
     for (let py = 0; py < S; py++) {
       const wz = (1 - py / (S - 1) - 0.5) * MAP_SIZE;
@@ -505,36 +602,42 @@ export class HUDController {
         let b: number;
 
         if (h < -5.5) {
-          // Deep pelagic ocean shipping channels
           const depthT = Math.min(1, (-h - 5.5) / 16);
-          r = 10 - depthT * 3;
-          g = 36 - depthT * 10;
-          b = 62 - depthT * 12;
+          r = seaMid[0] + (seaDeep[0] - seaMid[0]) * depthT;
+          g = seaMid[1] + (seaDeep[1] - seaMid[1]) * depthT;
+          b = seaMid[2] + (seaDeep[2] - seaMid[2]) * depthT;
         } else if (h < 0.0) {
-          // Bright turquoise coastal shoals hugging island rims
           const shoalT = (h + 5.5) / 5.5;
-          r = 12 + shoalT * 22;
-          g = 46 + shoalT * 52;
-          b = 70 + shoalT * 42;
+          r = seaMid[0] + (seaShal[0] - seaMid[0]) * shoalT;
+          g = seaMid[1] + (seaShal[1] - seaMid[1]) * shoalT;
+          b = seaMid[2] + (seaShal[2] - seaMid[2]) * shoalT;
         } else if (h < 1.8) {
-          // Warm coastal sand beach fringe
-          r = 68;
-          g = 72;
-          b = 58;
+          r = landLo[0] * 0.92;
+          g = landLo[1] * 0.92;
+          b = landLo[2] * 0.92;
         } else {
-          // Volcanic coastal islands with crisp elevation relief & 3.5m contour lines
-          const elev = Math.max(0, Math.min(1, h / 24));
-          r = 24 + elev * 34;
-          g = 52 + elev * 46;
-          b = 42 + elev * 28;
+          const elev = Math.max(0, Math.min(1, h / 22));
+          if (elev < 0.5) {
+            const t = elev * 2;
+            r = landLo[0] + (landMd[0] - landLo[0]) * t;
+            g = landLo[1] + (landMd[1] - landLo[1]) * t;
+            b = landLo[2] + (landMd[2] - landLo[2]) * t;
+          } else {
+            const t = (elev - 0.5) * 2;
+            r = landMd[0] + (landHi[0] - landMd[0]) * t;
+            g = landMd[1] + (landHi[1] - landMd[1]) * t;
+            b = landMd[2] + (landHi[2] - landMd[2]) * t;
+          }
           const contour = Math.abs((h % 3.5) - 1.75);
           if (contour < 0.14) {
-            r += 16; g += 20; b += 18;
+            const delta = isArctic ? -22 : 16;
+            r += delta; g += delta; b += delta;
           }
           if (road > 0.35) {
-            r = r * 0.35 + 104 * 0.65;
-            g = g * 0.35 + 110 * 0.65;
-            b = b * 0.35 + 118 * 0.65;
+            const roadCol = isArctic ? 74 : 112;
+            r = r * 0.35 + roadCol * 0.65;
+            g = g * 0.35 + (roadCol + 4) * 0.65;
+            b = b * 0.35 + (roadCol + 10) * 0.65;
           }
         }
         img.data[idx] = Math.min(255, Math.max(0, r));
@@ -551,7 +654,7 @@ export class HUDController {
     ];
     const pxPerM = S / MAP_SIZE;
 
-    // Draw ALL 6 connected high-clearance Archipelago Bridges accurately!
+    // Draw ALL connected high-clearance Archipelago Bridges accurately!
     for (const br of ARCHIPELAGO_BRIDGES) {
       const [bx, by] = toPx(br.cx, br.cz);
       const lenPx = br.halfSpan * 2 * pxPerM;
@@ -578,13 +681,22 @@ export class HUDController {
       ctx.restore();
     }
 
-    // Draw Airfield D 112m runway strip at (190, -162)
-    const [dx, dy] = toPx(190, -162);
+    // Draw Airfield D 112m runway strip & RU Coastal Forward Fighter Airstrip dynamically for the active map!
+    const [dx, dy] = toPx(OBJECTIVES[3].x + 12, OBJECTIVES[3].z - 4);
     ctx.save();
     ctx.translate(dx, dy);
-    ctx.rotate(0.28);
+    ctx.rotate(ACTIVE_MAP.dAirfieldRot);
     ctx.fillStyle = '#94a3b8';
     ctx.fillRect(-9 * pxPerM, -56 * pxPerM, 18 * pxPerM, 112 * pxPerM);
+    ctx.restore();
+
+    const ruAf = ACTIVE_MAP.ruAirfield;
+    const [rx, ry] = toPx(ruAf.x, ruAf.z);
+    ctx.save();
+    ctx.translate(rx, ry);
+    ctx.rotate(ruAf.rotY);
+    ctx.fillStyle = '#94a3b8';
+    ctx.fillRect(-7.5 * pxPerM, -48 * pxPerM, 15 * pxPerM, 96 * pxPerM);
     ctx.restore();
 
     this.topoCanvas = c;
@@ -695,6 +807,151 @@ export class HUDController {
     document.getElementById('btn-sb-close')!.addEventListener('click', () =>
       this.callbacks.onToggleGameOverScoreboard(false)
     );
+
+    // Main Menu 3-Map Selector cards & 1v1 P2P Duel Mode button
+    document.querySelectorAll('.menu-map-card').forEach((card) => {
+      card.addEventListener('click', () => {
+        const id = (card as HTMLElement).dataset.mapId as MapId | undefined;
+        if (id && MAPS[id]) {
+          this.callbacks.onSelectMap?.(id);
+        }
+      });
+    });
+    const btnEnterP2p = document.getElementById('btn-enter-p2p');
+    if (btnEnterP2p) {
+      btnEnterP2p.addEventListener('click', () => this.callbacks.onOpenP2PLobby?.());
+    }
+
+    // 1v1 WebRTC P2P Lobby Modal Controls (6-Char Room Code + Serverless Direct BF1/BF2 Code)
+    const copyWithFeedback = (btn: HTMLButtonElement | null, text: string) => {
+      if (!text) return;
+      const orig = btn?.textContent ?? '';
+      const flash = (label: string) => {
+        if (btn) {
+          btn.textContent = label;
+          window.setTimeout(() => {
+            if (btn.textContent === label) btn.textContent = orig;
+          }, 1200);
+        }
+      };
+      const execFallback = (): boolean => {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', '');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.pointerEvents = 'none';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = document.execCommand('copy');
+          document.body.removeChild(ta);
+          return ok;
+        } catch {
+          return false;
+        }
+      };
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(text)
+          .then(() => flash('COPIED!'))
+          .catch(() => {
+            flash(execFallback() ? 'COPIED!' : 'SELECT & COPY');
+          });
+      } else {
+        flash(execFallback() ? 'COPIED!' : 'SELECT & COPY');
+      }
+    };
+
+    document.getElementById('btn-p2p-close')?.addEventListener('click', () => this.callbacks.onCloseP2PLobby?.());
+    document.querySelectorAll('.p2p-tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        const key = (tab as HTMLElement).dataset.p2ptab;
+        document.querySelectorAll('.p2p-tab').forEach((t) => t.classList.toggle('active', t === tab));
+        document.getElementById('p2p-pane-room')?.classList.toggle('hidden', key !== 'room');
+        document.getElementById('p2p-pane-direct')?.classList.toggle('hidden', key !== 'direct');
+      });
+    });
+
+    this.el.p2pMapSelect?.addEventListener('change', () => {
+      const id = this.el.p2pMapSelect.value as MapId;
+      if (MAPS[id]) this.callbacks.onP2PMapChange?.(id);
+    });
+    document.querySelectorAll('#p2p-kills-group button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const kills = parseInt((btn as HTMLElement).dataset.kills || '5', 10);
+        document.querySelectorAll('#p2p-kills-group button').forEach((b) => b.classList.toggle('active', b === btn));
+        this.callbacks.onP2PKillLimitChange?.(kills);
+      });
+    });
+
+    document.getElementById('btn-p2p-create')?.addEventListener('click', () => this.callbacks.onP2PHostCreate?.());
+    document.getElementById('btn-p2p-copy-code')?.addEventListener('click', (ev) => {
+      copyWithFeedback(ev.currentTarget as HTMLButtonElement, this.el.p2pRoomCodeDisplay.textContent?.trim() || '');
+    });
+    const submitJoin = () => {
+      const code = this.el.p2pJoinInput.value.trim();
+      this.callbacks.onP2PJoin?.(code);
+    };
+    document.getElementById('btn-p2p-join')?.addEventListener('click', submitJoin);
+    this.el.p2pJoinInput?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        submitJoin();
+      }
+    });
+
+    document.getElementById('btn-p2p-gen-offer')?.addEventListener('click', async () => {
+      if (!this.callbacks.onP2PGenerateOffer) return;
+      try {
+        const code = await this.callbacks.onP2PGenerateOffer();
+        this.el.p2pOfferOut.value = code;
+      } catch (err) {
+        this.setP2PError(err instanceof Error ? err.message : 'Failed to generate offer code.');
+      }
+    });
+    document.getElementById('btn-p2p-copy-offer')?.addEventListener('click', (ev) => {
+      copyWithFeedback(ev.currentTarget as HTMLButtonElement, this.el.p2pOfferOut.value.trim());
+    });
+    document.getElementById('btn-p2p-gen-answer')?.addEventListener('click', async () => {
+      if (!this.callbacks.onP2PGenerateAnswer) return;
+      const offer = this.el.p2pOfferIn.value.trim();
+      if (!offer) {
+        this.setP2PError('PASTE THE HOST BF1-... OFFER CODE FIRST');
+        return;
+      }
+      try {
+        const ans = await this.callbacks.onP2PGenerateAnswer(offer);
+        this.el.p2pAnswerOut.value = ans;
+      } catch (err) {
+        this.setP2PError(err instanceof Error ? err.message : 'Invalid BF1 offer code.');
+      }
+    });
+    document.getElementById('btn-p2p-copy-answer')?.addEventListener('click', (ev) => {
+      copyWithFeedback(ev.currentTarget as HTMLButtonElement, this.el.p2pAnswerOut.value.trim());
+    });
+    document.getElementById('btn-p2p-apply-answer')?.addEventListener('click', async () => {
+      if (!this.callbacks.onP2PApplyAnswer) return;
+      const ans = this.el.p2pAnswerIn.value.trim();
+      if (!ans) {
+        this.setP2PError('PASTE THE GUEST BF2-... ANSWER CODE FIRST');
+        return;
+      }
+      try {
+        await this.callbacks.onP2PApplyAnswer(ans);
+      } catch (err) {
+        this.setP2PError(err instanceof Error ? err.message : 'Invalid BF2 answer code.');
+      }
+    });
+    this.el.btnP2pDisconnect?.addEventListener('click', () => {
+      this.el.p2pJoinInput.value = '';
+      this.el.p2pOfferOut.value = '';
+      this.el.p2pOfferIn.value = '';
+      this.el.p2pAnswerOut.value = '';
+      this.el.p2pAnswerIn.value = '';
+      this.callbacks.onP2PDisconnect?.();
+    });
+    this.el.btnP2pStart?.addEventListener('click', () => this.callbacks.onP2PStartDuel?.());
 
     // Pause Modal Tabs (Settings vs Controls Reference)
     document.querySelectorAll('.pause-tab').forEach((tab) => {
@@ -907,7 +1164,99 @@ export class HUDController {
     this.deathOverlay.classList.add('hidden');
   }
 
-  public setPhase(phase: GamePhase, preserveVehSelection = false): void {
+  public setP2PLobbyVisible(open: boolean): void {
+    this.el.p2pLobbyModal.classList.toggle('hidden', !open);
+  }
+
+  public isP2PLobbyOpen(): boolean {
+    return !this.el.p2pLobbyModal.classList.contains('hidden');
+  }
+
+  public setP2PError(msg: string): void {
+    this.el.p2pStatusStrip.classList.remove('connected');
+    this.el.p2pStatusStrip.classList.add('error');
+    this.setText(this.el.p2pStatusText, msg);
+  }
+
+  public updateP2PLobbyUI(snap: P2PStatusSnapshot, mapId: MapId, killLimit: number): void {
+    const e = this.el;
+    const isConn = snap.state === 'connected';
+    const isErr = snap.state === 'error' || snap.state === 'disconnected';
+    e.p2pStatusStrip.classList.toggle('connected', isConn);
+    e.p2pStatusStrip.classList.toggle('error', isErr);
+
+    let statusLine = snap.statusText || "CREATE A ROOM CODE OR ENTER YOUR RIVAL'S CODE TO CONNECT";
+    if (isConn && snap.rttMs > 0) {
+      statusLine = `${statusLine} • ${snap.rttMs}MS RTT`;
+    }
+    this.setText(e.p2pStatusText, statusLine);
+
+    const showCode = snap.role === 'host' && Boolean(snap.roomCode) && snap.roomCode !== 'DIRECT';
+    e.p2pHostCodeBox.classList.toggle('hidden', !showCode);
+    if (showCode) {
+      this.setText(e.p2pRoomCodeDisplay, snap.roomCode);
+    }
+
+    const isGuest = snap.role === 'guest';
+    e.p2pGuestSummary.classList.toggle('hidden', !isGuest);
+    if (isGuest) {
+      this.setText(e.p2pGuestMap, MAPS[mapId]?.name ?? mapId);
+      this.setText(e.p2pGuestKills, `FIRST TO ${killLimit} KILLS`);
+    }
+
+    if (e.p2pMapSelect.value !== mapId) {
+      e.p2pMapSelect.value = mapId;
+    }
+    e.p2pMapSelect.disabled = isGuest;
+    document.querySelectorAll('#p2p-kills-group button').forEach((b) => {
+      const k = parseInt((b as HTMLElement).dataset.kills || '5', 10);
+      b.classList.toggle('active', k === killLimit);
+      (b as HTMLButtonElement).disabled = isGuest;
+    });
+
+    const btnCreate = document.getElementById('btn-p2p-create') as HTMLButtonElement | null;
+    const btnJoin = document.getElementById('btn-p2p-join') as HTMLButtonElement | null;
+    if (btnCreate) btnCreate.disabled = isConn;
+    if (btnJoin) btnJoin.disabled = isConn;
+    e.p2pJoinInput.disabled = isConn;
+
+    const showDisconnect = snap.state !== 'idle' && !(snap.state === 'error' && snap.role === 'none');
+    e.btnP2pDisconnect.classList.toggle('hidden', !showDisconnect);
+    if (isConn && snap.role === 'host') {
+      e.btnP2pStart.disabled = false;
+      this.setText(e.p2pStartLabel, 'START 1V1 DUEL');
+    } else if (isConn && snap.role === 'guest') {
+      e.btnP2pStart.disabled = true;
+      this.setText(e.p2pStartLabel, 'LINKED — WAITING FOR HOST TO LAUNCH...');
+    } else {
+      e.btnP2pStart.disabled = true;
+      this.setText(e.p2pStartLabel, 'WAITING FOR RIVAL CONNECTION...');
+    }
+  }
+
+  public updateDuelHud(
+    gameMode: GameMode,
+    youKills: number,
+    rivalKills: number,
+    killLimit: number,
+    playerTeam: Team,
+    snap: P2PStatusSnapshot
+  ): void {
+    const isDuel = gameMode === 'duel_1v1';
+    this.setToggle(this.el.conquestBar, 'hidden', isDuel);
+    this.setToggle(this.el.duelTopBar, 'hidden', !isDuel);
+    if (!isDuel) return;
+    const rivalTeam: Team = playerTeam === 'US' ? 'RU' : 'US';
+    this.setText(this.el.duelYouTag, `YOU • ${playerTeam}`);
+    this.setText(this.el.duelRivalTag, `RIVAL • ${rivalTeam}`);
+    this.setText(this.el.duelYouScore, String(youKills));
+    this.setText(this.el.duelRivalScore, String(rivalKills));
+    this.setText(this.el.duelGoalLabel, `FIRST TO ${killLimit}`);
+    const linkKind = snap.transport === 'webrtc' ? 'P2P DIRECT' : snap.transport === 'relay' ? 'P2P RELAY' : 'OFFLINE';
+    this.setText(this.el.duelLinkLabel, `${linkKind} • ${snap.rttMs || 1}ms`);
+  }
+
+  public setPhase(phase: GamePhase, preserveVehSelection = false, playerTeam: Team = 'US'): void {
     this.deployTimer = 0;
     this.minimapTimer = 0;
     if (phase !== 'PLAYING') {
@@ -919,7 +1268,7 @@ export class HUDController {
       }
     }
     if (phase === 'DEPLOY' && !preserveVehSelection && this.selectedSpawnId.startsWith('VEH_')) {
-      this.selectedSpawnId = 'HQ_US';
+      this.selectedSpawnId = playerTeam === 'RU' ? 'HQ_RU' : 'HQ_US';
     }
     this.loadingScreen.classList.toggle('hidden', phase !== 'LOADING');
     this.mainMenu.classList.toggle('hidden', phase !== 'MENU');
@@ -971,13 +1320,30 @@ export class HUDController {
     conquest: ConquestMode,
     player: PlayerController,
     ai: AISystem,
-    fromGameOver = false
+    fromGameOver = false,
+    remotePlayer?: RemotePlayer | null,
+    gameMode: GameMode = 'conquest'
   ): void {
     this.scoreboardEl.classList.toggle('hidden', !show);
     if (!show) return;
 
-    document.getElementById('sb-us-tickets')!.textContent = String(Math.round(conquest.tickets.US));
-    document.getElementById('sb-ru-tickets')!.textContent = String(Math.round(conquest.tickets.RU));
+    const isDuel = gameMode === 'duel_1v1';
+    const sbModeEl = document.querySelector('.sb-mode') as HTMLElement | null;
+    if (sbModeEl) sbModeEl.textContent = isDuel ? '1V1 P2P DUEL // DIRECT WEBRTC' : 'CONQUEST LARGE // 32 COMBATANTS';
+    const usHead = document.querySelector('.sb-team-head.us') as HTMLElement | null;
+    const ruHead = document.querySelector('.sb-team-head.ru') as HTMLElement | null;
+    if (usHead) usHead.textContent = isDuel ? 'US HOST (1)' : 'US COALITION (16)';
+    if (ruHead) ruHead.textContent = isDuel ? 'RU GUEST (1)' : 'RU OPPOSITION (16)';
+
+    if (isDuel) {
+      const usKills = player.stats.team === 'US' ? player.stats.kills : remotePlayer?.stats.kills ?? 0;
+      const ruKills = player.stats.team === 'RU' ? player.stats.kills : remotePlayer?.stats.kills ?? 0;
+      document.getElementById('sb-us-tickets')!.textContent = String(usKills);
+      document.getElementById('sb-ru-tickets')!.textContent = String(ruKills);
+    } else {
+      document.getElementById('sb-us-tickets')!.textContent = String(Math.round(conquest.tickets.US));
+      document.getElementById('sb-ru-tickets')!.textContent = String(Math.round(conquest.tickets.RU));
+    }
     this.setToggle(this.el.btnSbClose, 'hidden', !fromGameOver);
     this.el.sbFooterHint.innerHTML = fromGameOver
       ? 'END-OF-ROUND SCOREBOARD • CLICK <b>CLOSE</b> OR PRESS <kbd>ESC</kbd>'
@@ -998,10 +1364,15 @@ export class HUDController {
       return '<span class="sb-veh-ico" title="Naval">⚓</span>';
     };
 
-    const entries: { stats: CombatantStats; vehType: VehicleType | null }[] = [
-      { stats: player.stats, vehType: player.currentVehicle?.type ?? null },
-      ...ai.bots.map((b) => ({ stats: b.stats, vehType: b.vehicle?.type ?? null })),
-    ];
+    const entries: { stats: CombatantStats; vehType: VehicleType | null }[] = isDuel
+      ? [
+          { stats: player.stats, vehType: player.currentVehicle?.type ?? null },
+          ...(remotePlayer ? [{ stats: remotePlayer.stats, vehType: remotePlayer.vehicle?.type ?? null }] : []),
+        ]
+      : [
+          { stats: player.stats, vehType: player.currentVehicle?.type ?? null },
+          ...ai.bots.map((b) => ({ stats: b.stats, vehType: b.vehicle?.type ?? null })),
+        ];
     const renderCol = (team: Team, containerId: string) => {
       const list = entries.filter((item) => item.stats.team === team).sort((a, b) => b.stats.score - a.stats.score);
       const el = document.getElementById(containerId)!;
@@ -1080,13 +1451,13 @@ export class HUDController {
     this.bannerPriorityActive = priority;
   }
 
-  /** Clears all live Match 1 HUD banners, kill feed, score rows, and resets default deploy spawn to US HQ! */
-  public resetForNewMatch(): void {
+  /** Clears all live Match 1 HUD banners, kill feed, score rows, and resets default deploy spawn to team HQ! */
+  public resetForNewMatch(playerTeam: Team = 'US'): void {
     for (const tid of this.feedTimers) {
       window.clearTimeout(tid);
     }
     this.feedTimers.clear();
-    this.selectedSpawnId = 'HQ_US';
+    this.selectedSpawnId = playerTeam === 'RU' ? 'HQ_RU' : 'HQ_US';
     this.bannerTimer = 0;
     this.bannerPriorityActive = false;
     this.hitmarkerTimer = 0;
@@ -1126,35 +1497,115 @@ export class HUDController {
     this.el.c4ArmedBadge.classList.add('hidden');
   }
 
-  public showGameOver(winner: Team, conquest: ConquestMode, player: PlayerController): void {
+  public showGameOver(
+    winner: Team,
+    conquest: ConquestMode,
+    player: PlayerController,
+    gameMode: GameMode = 'conquest',
+    duelUsKills = 0,
+    duelRuKills = 0
+  ): void {
     const titleEl = document.getElementById('go-title')!;
-    const isWin = winner === 'US';
+    const panelEl = document.querySelector('.gameover-panel');
+    const isDuel = gameMode === 'duel_1v1';
+    const isWin = winner === player.stats.team;
     titleEl.textContent = isWin ? 'VICTORY' : 'DEFEAT';
     titleEl.className = isWin ? 'victory' : 'defeat';
-    document.getElementById('go-us-tickets')!.textContent = String(Math.round(conquest.tickets.US));
-    document.getElementById('go-ru-tickets')!.textContent = String(Math.round(conquest.tickets.RU));
+    panelEl?.classList.toggle('defeat', !isWin);
+    document.getElementById('go-us-tickets')!.textContent = String(isDuel ? duelUsKills : Math.round(conquest.tickets.US));
+    document.getElementById('go-ru-tickets')!.textContent = String(isDuel ? duelRuKills : Math.round(conquest.tickets.RU));
+
+    const playAgainBtn = document.getElementById('btn-play-again');
+    if (playAgainBtn) {
+      playAgainBtn.textContent = isDuel ? 'REMATCH 1V1 DUEL ▸' : 'DEPLOY NEW MATCH ▸';
+    }
 
     const kd = player.stats.deaths > 0 ? (player.stats.kills / player.stats.deaths).toFixed(2) : player.stats.kills.toFixed(2);
+    const fourthVal = isDuel ? `TEAM ${player.stats.team}` : String(player.stats.captures);
+    const fourthLbl = isDuel ? '1V1 P2P DUEL' : 'FLAGS CAPTURED';
     document.getElementById('go-stats-grid')!.innerHTML = `
       <div class="go-stat-card"><div class="go-stat-val">${player.stats.score}</div><div class="go-stat-lbl">COMBAT SCORE</div></div>
       <div class="go-stat-card"><div class="go-stat-val">${player.stats.kills}</div><div class="go-stat-lbl">ELIMINATIONS</div></div>
       <div class="go-stat-card"><div class="go-stat-val">${kd}</div><div class="go-stat-lbl">K / D RATIO</div></div>
-      <div class="go-stat-card"><div class="go-stat-val">${player.stats.captures}</div><div class="go-stat-lbl">FLAGS CAPTURED</div></div>
+      <div class="go-stat-card"><div class="go-stat-val">${fourthVal}</div><div class="go-stat-lbl">${fourthLbl}</div></div>
     `;
   }
 
+  public setGameOverPeerDisconnected(): void {
+    const playAgainBtn = document.getElementById('btn-play-again');
+    if (playAgainBtn) {
+      playAgainBtn.textContent = 'RIVAL DISCONNECTED — NEW CONQUEST ▸';
+    }
+    const goKicker = document.getElementById('go-kicker');
+    if (goKicker) {
+      goKicker.textContent = `1V1 LINK LOST // ${ACTIVE_MAP.name}`;
+    }
+  }
+
+  private lastDeployTeam: Team | null = null;
+
   /** Renders live 1:1 Square Topographic Tactical Deploy Map, Direct HQ/Harbor/Airfield Vehicle Deploy + Live Targeting Reticle (15 Hz) */
-  public updateDeployScreen(conquest: ConquestMode, terrain: TerrainSystem, ai: AISystem, vehicles: VehicleSystem, dt = 0.066): void {
+  public updateDeployScreen(
+    conquest: ConquestMode,
+    terrain: TerrainSystem,
+    ai: AISystem,
+    vehicles: VehicleSystem,
+    dt = 0.066,
+    playerTeam: Team = 'US',
+    gameMode: GameMode = 'conquest',
+    duelUsKills = 0,
+    duelRuKills = 0
+  ): void {
     this.deployTimer -= dt;
     if (this.deployTimer > 0) return;
     this.deployTimer = 0.066;
 
-    this.setText(this.el.deployTicketsUs, String(Math.round(conquest.tickets.US)));
-    this.setText(this.el.deployTicketsRu, String(Math.round(conquest.tickets.RU)));
+    const isDuel = gameMode === 'duel_1v1';
+    this.setText(this.el.deployTicketsUs, String(isDuel ? duelUsKills : Math.round(conquest.tickets.US)));
+    this.setText(this.el.deployTicketsRu, String(isDuel ? duelRuKills : Math.round(conquest.tickets.RU)));
+
+    if (this.lastDeployTeam !== playerTeam) {
+      this.lastDeployTeam = playerTeam;
+      const isRu = playerTeam === 'RU';
+      const setBtnLabel = (btn: HTMLButtonElement, prefix: string, name: string, cntId: string) => {
+        const cntEl = document.getElementById(cntId);
+        const cntTxt = cntEl?.textContent ?? '0';
+        btn.innerHTML = `${prefix} ${name} <b id="${cntId}">${cntTxt}</b>`;
+      };
+      setBtnLabel(this.el.vehBtnTank, '■', isRu ? 'T-90' : 'M1A2', 'veh-cnt-tank');
+      setBtnLabel(this.el.vehBtnJeep, '▲', isRu ? 'TIGR' : 'HUMVEE', 'veh-cnt-jeep');
+      setBtnLabel(this.el.vehBtnHeli, '✕', isRu ? 'MI-28' : 'APACHE', 'veh-cnt-heli');
+      setBtnLabel(this.el.vehBtnJet, '✈', isRu ? 'SU-35S' : 'F-16C', 'veh-cnt-jet');
+      this.el.vehBtnTank.title = isRu
+        ? 'Deploy directly into T-90M Main Battle Tank at RU Base'
+        : 'Deploy directly into M1A2 Abrams Main Battle Tank at US Base';
+      this.el.vehBtnJeep.title = isRu
+        ? 'Deploy directly into GAZ Tigr Scout (Kord HMG + Turbo) at RU Base'
+        : 'Deploy directly into M1151 Humvee Scout (.50 Cal + Turbo) at US Base';
+      this.el.vehBtnHeli.title = isRu
+        ? 'Deploy directly into Mi-28N Havoc Attack Helicopter at RU Base'
+        : 'Deploy directly into AH-64D Apache Attack Helicopter at US Base';
+      this.el.vehBtnJet.title = isRu
+        ? 'Deploy directly into Su-35S Flanker-E on RU Airstrip'
+        : 'Deploy directly into F-16C Fighting Falcon on Airfield D Runway';
+      this.el.vehBtnBoat.title = isRu
+        ? 'Deploy directly into Raptor-Class Fast Patrol Boat at RU Pier'
+        : 'Deploy directly into RCB-90 Fast Patrol Boat at US Pier';
+      this.el.vehBtnShip.title = isRu
+        ? 'Deploy directly into Admiral Gorshkov Guided-Missile Frigate at RU Harbor'
+        : 'Deploy directly into Arleigh Burke Guided-Missile Destroyer at US Harbor';
+      this.el.vehBtnSub.title = isRu
+        ? 'Deploy directly into Yasen-Class Nuclear Attack Submarine'
+        : 'Deploy directly into Virginia-Class Nuclear Attack Submarine';
+      this.el.vehCntTank = document.getElementById('veh-cnt-tank')!;
+      this.el.vehCntJeep = document.getElementById('veh-cnt-jeep')!;
+      this.el.vehCntHeli = document.getElementById('veh-cnt-heli')!;
+      this.el.vehCntJet = document.getElementById('veh-cnt-jet')!;
+    }
 
     const countAvail = (type: VehicleType) =>
       vehicles.vehicles.filter(
-        (v) => v.alive && v.homeTeam === 'US' && v.type === type && v.driverId !== 'player'
+        (v) => v.alive && v.homeTeam === playerTeam && v.type === type && v.driverId !== 'player' && v.driverId !== 'remote_peer'
       ).length;
     const availTank = countAvail('tank');
     const availJeep = countAvail('jeep');
@@ -1179,27 +1630,35 @@ export class HUDController {
     this.el.vehBtnShip.disabled = availShip === 0;
     this.el.vehBtnSub.disabled = availSub === 0;
 
+    const myHq = HQ_SPAWNS[playerTeam];
+    const enemyTeam: Team = playerTeam === 'US' ? 'RU' : 'US';
+    const enemyHq = HQ_SPAWNS[enemyTeam];
+    const myHqId = playerTeam === 'RU' ? 'HQ_RU' : 'HQ_US';
+    const hqIsland = ACTIVE_MAP.islands.find((isl) => isl.id === (playerTeam === 'RU' ? 'RU_HQ' : 'US_HQ'));
+    const myHqLabel = hqIsland?.name ?? (playerTeam === 'RU' ? 'RU NAVAL BASE' : 'US NAVAL BASE');
+
     const options: SpawnPointOption[] = [
-      { id: 'HQ_US', label: 'US NAVAL BASE', shortTag: 'HQ', x: HQ_SPAWNS.US.x, z: HQ_SPAWNS.US.z, available: true, owner: 'US' },
+      { id: myHqId, label: myHqLabel, shortTag: 'HQ', x: myHq.x, z: myHq.z, available: true, owner: playerTeam },
       ...conquest.objectives.map((o) => ({
         id: `OBJ_${o.def.id}`,
         label: `${o.def.id} — ${o.def.name}`,
         shortTag: o.def.id,
         x: o.def.x,
         z: o.def.z,
-        available: o.owner === 'US',
+        available: !isDuel && o.owner === playerTeam,
         owner: o.owner,
       })),
     ];
 
+    const isRu = playerTeam === 'RU';
     const vehLabels: Record<string, { label: string; type: VehicleType; avail: boolean }> = {
-      VEH_TANK: { label: 'US BASE — M1A2 ABRAMS', type: 'tank', avail: availTank > 0 },
-      VEH_JEEP: { label: 'US BASE — M1151 HUMVEE', type: 'jeep', avail: availJeep > 0 },
-      VEH_HELI: { label: 'US BASE — AH-64D APACHE', type: 'helicopter', avail: availHeli > 0 },
-      VEH_JET: { label: 'AIRFIELD D — F-16C FIGHTING FALCON', type: 'jet', avail: availJet > 0 },
-      VEH_BOAT: { label: 'US PIER — RCB-90 PATROL BOAT', type: 'patrol_boat', avail: availBoat > 0 },
-      VEH_SHIP: { label: 'US HARBOR — ARLEIGH BURKE DDG', type: 'warship', avail: availShip > 0 },
-      VEH_SUB: { label: 'US DEEP BERTH — VIRGINIA-CLASS SSN', type: 'submarine', avail: availSub > 0 },
+      VEH_TANK: { label: isRu ? 'RU BASE — T-90M MAIN BATTLE TANK' : 'US BASE — M1A2 ABRAMS', type: 'tank', avail: availTank > 0 },
+      VEH_JEEP: { label: isRu ? 'RU BASE — GAZ TIGR SCOUT' : 'US BASE — M1151 HUMVEE', type: 'jeep', avail: availJeep > 0 },
+      VEH_HELI: { label: isRu ? 'RU BASE — MI-28N HAVOC' : 'US BASE — AH-64D APACHE', type: 'helicopter', avail: availHeli > 0 },
+      VEH_JET: { label: isRu ? 'RU AIRSTRIP — SU-35S FLANKER-E' : 'AIRFIELD D — F-16C FIGHTING FALCON', type: 'jet', avail: availJet > 0 },
+      VEH_BOAT: { label: isRu ? 'RU PIER — RAPTOR PATROL BOAT' : 'US PIER — RCB-90 PATROL BOAT', type: 'patrol_boat', avail: availBoat > 0 },
+      VEH_SHIP: { label: isRu ? 'RU HARBOR — GORSHKOV FRIGATE' : 'US HARBOR — ARLEIGH BURKE DDG', type: 'warship', avail: availShip > 0 },
+      VEH_SUB: { label: isRu ? 'RU DEEP BERTH — YASEN-M SSN' : 'US DEEP BERTH — VIRGINIA-CLASS SSN', type: 'submarine', avail: availSub > 0 },
     };
 
     const vehChoice = vehLabels[this.selectedSpawnId];
@@ -1224,7 +1683,7 @@ export class HUDController {
     const H = this.deployRadarCanvas.height;
     ctx.clearRect(0, 0, W, H);
 
-    // Draw real 880m Iron Archipelago bathymetric + 7-island + 6-bridge topographic map (true 1:1 aspect ratio!)
+    // Draw real 880m bathymetric + island + bridge topographic map (true 1:1 aspect ratio!)
     const topo = this.ensureTopoCanvas(terrain);
     ctx.globalAlpha = 0.94;
     ctx.drawImage(topo, 0, 0, W, H);
@@ -1265,13 +1724,15 @@ export class HUDController {
     };
 
     // Draw live AI soldiers & distinct Land/Air/Naval vehicle silhouettes on the deploy map!
-    for (const bot of ai.bots) {
-      if (!bot.alive || bot.vehicle) continue;
-      const [px, py] = toPx(bot.position.x, bot.position.z);
-      ctx.fillStyle = bot.stats.team === 'US' ? '#38bdf8' : 'rgba(255, 90, 54, 0.8)';
-      ctx.beginPath();
-      ctx.arc(px, py, 2.6, 0, Math.PI * 2);
-      ctx.fill();
+    if (!isDuel) {
+      for (const bot of ai.bots) {
+        if (!bot.alive || bot.vehicle) continue;
+        const [px, py] = toPx(bot.position.x, bot.position.z);
+        ctx.fillStyle = bot.stats.team === 'US' ? '#38bdf8' : 'rgba(255, 90, 54, 0.8)';
+        ctx.beginPath();
+        ctx.arc(px, py, 2.6, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
     for (const v of vehicles.vehicles) {
       if (!v.alive) continue;
@@ -1294,7 +1755,7 @@ export class HUDController {
         vehicles.vehicles.find(
           (v) =>
             v.alive &&
-            v.homeTeam === 'US' &&
+            v.homeTeam === playerTeam &&
             v.type === vt &&
             !v.driverId &&
             Vector3.DistanceSquared(v.position, v.spawnPos) < 22 * 22
@@ -1302,13 +1763,15 @@ export class HUDController {
         vehicles.vehicles.find(
           (v) =>
             v.alive &&
-            v.homeTeam === 'US' &&
+            v.homeTeam === playerTeam &&
             v.type === vt &&
             !v.driverId &&
-            Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < hqRadius
+            Math.hypot(v.position.x - myHq.x, v.position.z - myHq.z) < hqRadius
         ) ??
-        vehicles.vehicles.find((v) => v.alive && v.homeTeam === 'US' && v.type === vt && !v.driverId) ??
-        vehicles.vehicles.find((v) => v.alive && v.homeTeam === 'US' && v.type === vt && v.driverId !== 'player');
+        vehicles.vehicles.find((v) => v.alive && v.homeTeam === playerTeam && v.type === vt && !v.driverId) ??
+        vehicles.vehicles.find(
+          (v) => v.alive && v.homeTeam === playerTeam && v.type === vt && v.driverId !== 'player' && v.driverId !== 'remote_peer'
+        );
       if (targetVeh) {
         const [tx, ty] = getVehicleMapPos(targetVeh);
         const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.007);
@@ -1330,27 +1793,29 @@ export class HUDController {
       }
     }
 
-    // Draw RU NAVAL BASE stronghold indicator at top-right island!
-    const [ruX, ruY] = toPx(HQ_SPAWNS.RU.x, HQ_SPAWNS.RU.z);
-    ctx.fillStyle = 'rgba(104, 24, 15, 0.90)';
-    ctx.strokeStyle = '#ff5a36';
+    // Draw enemy HQ stronghold indicator on the opposite side of the map!
+    const [ehX, ehY] = toPx(enemyHq.x, enemyHq.z);
+    ctx.fillStyle = enemyTeam === 'RU' ? 'rgba(104, 24, 15, 0.90)' : 'rgba(14, 56, 86, 0.90)';
+    ctx.strokeStyle = enemyTeam === 'RU' ? '#ff5a36' : '#38bdf8';
     ctx.lineWidth = 2;
-    ctx.fillRect(ruX - 15, ruY - 13, 30, 26);
-    ctx.strokeRect(ruX - 15, ruY - 13, 30, 26);
+    ctx.fillRect(ehX - 15, ehY - 13, 30, 26);
+    ctx.strokeRect(ehX - 15, ehY - 13, 30, 26);
     ctx.fillStyle = '#ffffff';
     ctx.font = 'bold 12px Barlow Condensed, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillText('RU', ruX, ruY + 0.5);
+    ctx.fillText(enemyTeam, ehX, ehY + 0.5);
     ctx.fillStyle = 'rgba(8, 13, 20, 0.90)';
-    ctx.fillRect(ruX - 44, ruY - 30, 88, 14);
-    ctx.fillStyle = '#fca5a5';
+    ctx.fillRect(ehX - 44, ehY - 30, 88, 14);
+    ctx.fillStyle = enemyTeam === 'RU' ? '#fca5a5' : '#bae6fd';
     ctx.font = 'bold 9px JetBrains Mono, monospace';
-    ctx.fillText('RU NAVAL BASE', ruX, ruY - 22.5);
+    ctx.fillText(`${enemyTeam} NAVAL BASE`, ehX, ehY - 22.5);
 
-    // Sync clickable spawn buttons
+    // Sync clickable spawn buttons (rebuild whenever team or objective labels change!)
     const nodesEl = this.el.deploySpawnNodes;
-    if (nodesEl.children.length !== options.length) {
+    const firstId = (nodesEl.children[0] as HTMLElement | undefined)?.dataset.spawnId;
+    const secondLabel = (nodesEl.children[1]?.querySelector('.spawn-name') as HTMLElement | null)?.textContent;
+    if (nodesEl.children.length !== options.length || firstId !== options[0].id || secondLabel !== options[1]?.label) {
       nodesEl.innerHTML = '';
       options.forEach((opt) => {
         const btn = document.createElement('button');
@@ -1380,7 +1845,7 @@ export class HUDController {
         btn.dataset.top = topStr;
         btn.style.top = topStr;
       }
-      const labelTop = opt.id === 'OBJ_B' || opt.id === 'HQ_US' ? 'label-top' : '';
+      const labelTop = opt.id === 'OBJ_B' || opt.id === 'HQ_US' || opt.id === 'HQ_RU' ? 'label-top' : '';
       const cls = `spawn-node ${labelTop} ${opt.owner === 'US' ? 'us' : opt.owner === 'RU' ? 'ru' : ''} ${
         opt.id === this.selectedSpawnId ? 'selected' : ''
       } ${!opt.available ? 'disabled' : ''}`;
@@ -1422,7 +1887,8 @@ export class HUDController {
     destruction: DestructionSystem,
     ai: AISystem,
     vehicles: VehicleSystem,
-    maxDist = 700
+    maxDist = 700,
+    remotePlayer?: RemotePlayer | null
   ): number {
     camera.getForwardRayToRef(this.tmpRay, maxDist);
     const ox = this.tmpRay.origin.x;
@@ -1470,6 +1936,20 @@ export class HUDController {
       const perpSq = bx * bx + by * by + bz * bz - proj * proj;
       if (perpSq <= 0.95 * 0.95) {
         if (proj < bestDist) bestDist = proj;
+      }
+    }
+
+    // 3b. Live 1v1 P2P remote rival soldier (bounding sphere test)
+    if (remotePlayer && remotePlayer.active && remotePlayer.alive && !remotePlayer.vehicle) {
+      const rx = remotePlayer.position.x - ox;
+      const ry = remotePlayer.position.y + 1.0 - oy;
+      const rz = remotePlayer.position.z - oz;
+      const proj = rx * dx + ry * dy + rz * dz;
+      if (proj > 0.5 && proj < bestDist) {
+        const perpSq = rx * rx + ry * ry + rz * rz - proj * proj;
+        if (perpSq <= 0.95 * 0.95) {
+          bestDist = proj;
+        }
       }
     }
 
@@ -1531,7 +2011,17 @@ export class HUDController {
 
   private getMarkerStyle(
     el: HTMLElement
-  ): { disp: string; op: string; z: string; tf: string; sk: string; vid: string; vdist: number } {
+  ): {
+    disp: string;
+    op: string;
+    z: string;
+    tf: string;
+    sk: string;
+    vid: string;
+    vdist: number;
+    rTag?: HTMLSpanElement;
+    rFill?: HTMLDivElement;
+  } {
     let s = this.markerStyleCache.get(el);
     if (!s) {
       s = { disp: '', op: '', z: '', tf: '', sk: '', vid: '', vdist: -1 };
@@ -1585,7 +2075,10 @@ export class HUDController {
     vehicles: VehicleSystem,
     camera: Camera,
     incomingMissileDist = -1,
-    audio?: AudioManager
+    audio?: AudioManager,
+    remotePlayer?: RemotePlayer | null,
+    gameMode: GameMode = 'conquest',
+    duelElapsedSec = 0
   ): void {
     const e = this.el;
 
@@ -1660,9 +2153,10 @@ export class HUDController {
       }
     }
 
-    // Match Timer & FPS
-    const mins = Math.floor(conquest.timeRemaining / 60);
-    const secs = Math.floor(conquest.timeRemaining % 60);
+    // Match Timer & FPS (live elapsed MM:SS in 1v1 Duel; countdown in Conquest)
+    const clockSec = gameMode === 'duel_1v1' ? Math.max(0, duelElapsedSec) : Math.max(0, conquest.timeRemaining);
+    const mins = Math.floor(clockSec / 60);
+    const secs = Math.floor(clockSec % 60);
     this.setText(e.hudTimer, `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`);
     this.setText(e.hudFps, `${Math.round(fps)} FPS`);
 
@@ -1802,7 +2296,11 @@ export class HUDController {
       this.setText(e.capFlagName, playerObj.def.name);
       this.setText(
         e.capStatus,
-        playerObj.contested ? 'CONTESTED' : playerObj.owner === 'US' && playerObj.progress >= 99 ? 'SECURED' : 'CAPTURING'
+        playerObj.contested
+          ? 'CONTESTED'
+          : playerObj.owner === player.stats.team && Math.abs(playerObj.progress) >= 99
+          ? 'SECURED'
+          : 'CAPTURING'
       );
       const capW = `${(((playerObj.progress + 100) / 200) * 100).toFixed(1)}%`;
       if (capW !== this.lastCapFillW) {
@@ -1831,7 +2329,7 @@ export class HUDController {
         v.subDepth <= 6.2 ? `PERISCOPE -${v.subDepth.toFixed(1)}M` : `SUBMERGED -${v.subDepth.toFixed(1)}M`
       );
     } else if (!v && player.isSwimming) {
-      this.setText(e.hudSector, 'SWIMMING — OPEN STRAIT');
+      this.setText(e.hudSector, `SWIMMING — ${ACTIVE_MAP.seaLabel}`);
     } else if (v && player.isFreeLooking) {
       this.setText(e.hudSector, '360° FREE-LOOK ORBIT');
     } else if (!v && player.isParachuting) {
@@ -1846,7 +2344,7 @@ export class HUDController {
         const isl = terrain.getNearestIsland(player.position.x, player.position.z);
         this.setText(e.hudSector, isl.name);
       } else {
-        this.setText(e.hudSector, 'IRON ARCHIPELAGO SEA');
+        this.setText(e.hudSector, ACTIVE_MAP.seaLabel);
       }
     }
 
@@ -1889,8 +2387,8 @@ export class HUDController {
     // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG/Javelin Scope!
     if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || anyScoped);
 
-    // Generic Infantry Crosshair visibility & spread: hidden in ALL vehicles, ADS, scoped, and swimming!
-    const hideCrosshair = Boolean(v) || anyScoped || player.isAds || player.isSwimming;
+    // Generic Infantry Crosshair visibility & spread: hidden in ALL vehicles, ADS, and scoped views (visible while swimming!)
+    const hideCrosshair = Boolean(v) || anyScoped || player.isAds;
     const chOp = hideCrosshair ? '0' : '1';
     if (chOp !== this.lastCrosshairOp) {
       this.lastCrosshairOp = chOp;
@@ -1912,7 +2410,7 @@ export class HUDController {
 
     if (anyScoped) {
       if (doRangePick) {
-        const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 700);
+        const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 700, remotePlayer);
         this.cachedScopeRange = bestDist < 699 ? `${Math.round(bestDist)}m` : '---m';
       }
       const zoomTxt = `${player.scopeZoom.toFixed(1)}x`;
@@ -1960,8 +2458,8 @@ export class HUDController {
       }
     }
 
-    // Compact Launcher IR Seeker Bar (FIM-92 Stinger Hip/ADS & FGM-148 Javelin Hip)
-    const showMissileBar = !v && !javelinScoped && !player.isSwimming && Boolean(activeWep.lockTargets);
+    // Compact Launcher IR Seeker Bar (FIM-92 Stinger Hip/ADS & FGM-148 Javelin Hip — works in water too!)
+    const showMissileBar = !v && !javelinScoped && Boolean(activeWep.lockTargets);
     this.setToggle(e.missileLockHud, 'hidden', !showMissileBar);
     if (showMissileBar) {
       const lState = player.lockState;
@@ -2108,7 +2606,7 @@ export class HUDController {
         e.tankTurretSvg.setAttribute('transform', tankTf);
       }
       if (doRangePick) {
-        const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 700);
+        const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 700, remotePlayer);
         this.cachedTankRange = bestDist < 699 ? `${Math.round(bestDist)}M` : '---M';
       }
       this.setText(e.tankOpticRange, `RNG: ${this.cachedTankRange}`);
@@ -2289,7 +2787,7 @@ export class HUDController {
       this.setToggle(e.navalRangePill, 'hidden', !showNavalRange);
       if (showNavalRange) {
         if (doRangePick) {
-          const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 850);
+          const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 850, remotePlayer);
           this.cachedNavalRange = bestDist < 849 ? `${Math.round(bestDist)}M` : '---M';
         }
         this.setText(e.navalRangePill, `RNG ${this.cachedNavalRange}`);
@@ -2638,7 +3136,7 @@ export class HUDController {
       const slot = player.getActiveSlot();
       const gDef = GADGET_DEFS[player.activeLoadout.gadgetId] ?? CLASSES[player.stats.classId].gadget;
       const hasLauncher = player.slots.length > 2;
-      this.setText(e.weaponName, player.isReloading ? 'RELOADING...' : slot.def.name);
+      this.setText(e.weaponName, slot.def.name);
       const fireTag = player.isAdsToggled ? `${slot.def.fireMode} • ADS LOCK [V]` : slot.def.fireMode;
       this.setText(e.fireMode, fireTag);
 
@@ -2745,21 +3243,27 @@ export class HUDController {
       this.setToggle(e.healthFill, 'critical', hpInt <= 30);
     }
 
-    // Vehicle Interaction Prompt (HIJACK / CAPTURE / ENTER — including naval craft!)
+    // Vehicle Interaction Prompt (HIJACK / CAPTURE / ENTER / BOARD) & Swimmer Pier Mantle Prompt!
     if (!v && !anyScoped && !(showAirborneBadge && player.vehicleToggleCooldown > 0.05)) {
       const nearV = vehicles.getNearestEnterable(player.position);
       if (nearV) {
         this.setToggle(e.interactPrompt, 'hidden', false);
+        if (e.interactKey) this.setText(e.interactKey, 'E');
+        const enemyTeam: Team = player.stats.team === 'US' ? 'RU' : 'US';
         const verb =
-          nearV.driverId && nearV.driverId !== 'player' && nearV.team === 'RU'
+          nearV.driverId && nearV.driverId !== 'player' && nearV.team === enemyTeam
             ? 'HIJACK'
-            : nearV.team === 'RU'
+            : nearV.team === enemyTeam
             ? 'CAPTURE'
             : isNavalVehicle(nearV.type)
             ? 'BOARD'
             : 'ENTER';
         const cdSuffix = player.vehicleToggleCooldown > 0.05 ? ` (${player.vehicleToggleCooldown.toFixed(1)}S)` : '';
         this.setText(e.interactText, `${verb} ${nearV.name}${cdSuffix}`);
+      } else if (player.isSwimming && terrain.getNearPierClimbPoint(player.position.x, player.position.z)) {
+        this.setToggle(e.interactPrompt, 'hidden', false);
+        if (e.interactKey) this.setText(e.interactKey, 'SPACE');
+        this.setText(e.interactText, 'CLIMB PIER');
       } else {
         this.setToggle(e.interactPrompt, 'hidden', true);
       }
@@ -2770,9 +3274,20 @@ export class HUDController {
     this.minimapTimer -= dt;
     if (this.minimapTimer <= 0) {
       this.minimapTimer = 0.066;
-      this.renderMinimap(player, camYaw, conquest, terrain, ai, vehicles);
+      this.renderMinimap(player, camYaw, conquest, terrain, ai, vehicles, remotePlayer, gameMode);
     }
-    this.renderWorldMarkers(camera, player, conquest, terrain, destruction, ai, vehicles, capBannerVisible);
+    this.renderWorldMarkers(
+      camera,
+      player,
+      conquest,
+      terrain,
+      destruction,
+      ai,
+      vehicles,
+      capBannerVisible,
+      remotePlayer,
+      gameMode
+    );
   }
 
   private drawVehicleIcon(ctx: CanvasRenderingContext2D, x: number, y: number, type: VehicleType, color: string): void {
@@ -2895,12 +3410,17 @@ export class HUDController {
     conquest: ConquestMode,
     terrain: TerrainSystem,
     ai: AISystem,
-    vehicles: VehicleSystem
+    vehicles: VehicleSystem,
+    remotePlayer?: RemotePlayer | null,
+    gameMode: GameMode = 'conquest'
   ): void {
     const ctx = this.minimapCtx;
     const S = this.minimapCanvas.width;
     const half = S * 0.5;
     const curV = player.currentVehicle;
+    const myTeam = player.stats.team;
+    const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
+    const isDuel = gameMode === 'duel_1v1';
     const rangeMeters =
       curV && (curV.type === 'jet' || curV.type === 'helicopter' || isNavalVehicle(curV.type)) ? 265 : 195;
     const scale = half / rangeMeters;
@@ -2913,7 +3433,7 @@ export class HUDController {
     ctx.translate(half, half);
     ctx.rotate(-headingYaw);
 
-    // Draw real rotated 880m Iron Archipelago bathymetric terrain, islands, shoals & all 6 bridges!
+    // Draw real rotated 880m bathymetric terrain, islands, shoals & bridges!
     const topo = this.ensureTopoCanvas(terrain);
     const mapPxSize = MAP_SIZE * scale;
     const oxMap = (-MAP_HALF - player.position.x) * scale;
@@ -2931,59 +3451,96 @@ export class HUDController {
       ctx.stroke();
     }
 
-    // Capture Objectives A–E (uses pre-baked glyph sprites -> ZERO per-frame Canvas2D font parsing / fillText!)
+    // Capture Objectives A–E (shown in Conquest; hidden in 1v1 Duel to keep radar razor-clean)
     const glyphs = this.ensureMinimapGlyphs();
-    for (const obj of conquest.objectives) {
-      const ox = (obj.def.x - player.position.x) * scale;
-      const oy = -(obj.def.z - player.position.z) * scale;
-      ctx.strokeStyle = obj.owner === 'US' ? '#38bdf8' : obj.owner === 'RU' ? '#ff5a36' : '#cbd5e1';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(ox, oy, obj.def.radius * scale, 0, Math.PI * 2);
-      ctx.stroke();
+    if (!isDuel) {
+      for (const obj of conquest.objectives) {
+        const ox = (obj.def.x - player.position.x) * scale;
+        const oy = -(obj.def.z - player.position.z) * scale;
+        ctx.strokeStyle = obj.owner === 'US' ? '#38bdf8' : obj.owner === 'RU' ? '#ff5a36' : '#cbd5e1';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(ox, oy, obj.def.radius * scale, 0, Math.PI * 2);
+        ctx.stroke();
 
-      const colIdx = obj.owner === 'US' ? 1 : obj.owner === 'RU' ? 2 : 0;
-      const letterIdx = obj.def.id.charCodeAt(0) - 65; // 0..4 for A..E
-      ctx.drawImage(glyphs, letterIdx * 20, colIdx * 20, 20, 20, ox - 10, oy - 10, 20, 20);
+        const colIdx = obj.owner === 'US' ? 1 : obj.owner === 'RU' ? 2 : 0;
+        const letterIdx = obj.def.id.charCodeAt(0) - 65; // 0..4 for A..E
+        ctx.drawImage(glyphs, letterIdx * 20, colIdx * 20, 20, 20, ox - 10, oy - 10, 20, 20);
+      }
     }
 
     const now = performance.now() * 0.001;
 
-    for (const bot of ai.bots) {
-      if (!bot.alive || bot.vehicle) continue;
-      const isSpotted = bot.spottedUntil > now || bot.muzzleTimer > 0;
-      if (bot.stats.team === 'RU' && !isSpotted) continue;
-      const bx = (bot.position.x - player.position.x) * scale;
-      const by = -(bot.position.z - player.position.z) * scale;
-      if (Math.hypot(bx, by) > half * 1.35) continue;
+    if (!isDuel) {
+      for (const bot of ai.bots) {
+        if (!bot.alive || bot.vehicle) continue;
+        const isSpotted = bot.spottedUntil > now || bot.muzzleTimer > 0;
+        if (bot.stats.team === enemyTeam && !isSpotted) continue;
+        const bx = (bot.position.x - player.position.x) * scale;
+        const by = -(bot.position.z - player.position.z) * scale;
+        if (Math.hypot(bx, by) > half * 1.35) continue;
 
-      ctx.fillStyle = bot.stats.team === 'US' ? '#38bdf8' : '#ff5a36';
-      ctx.beginPath();
-      if (bot.stats.team === 'US') {
-        ctx.arc(bx, by, 3, 0, Math.PI * 2);
-      } else {
-        ctx.moveTo(bx, by - 4);
-        ctx.lineTo(bx + 4, by + 3);
-        ctx.lineTo(bx - 4, by + 3);
-        ctx.closePath();
+        ctx.fillStyle = bot.stats.team === myTeam ? '#38bdf8' : '#ff5a36';
+        ctx.beginPath();
+        if (bot.stats.team === myTeam) {
+          ctx.arc(bx, by, 3, 0, Math.PI * 2);
+        } else {
+          ctx.moveTo(bx, by - 4);
+          ctx.lineTo(bx + 4, by + 3);
+          ctx.lineTo(bx - 4, by + 3);
+          ctx.closePath();
+        }
+        ctx.fill();
       }
+    }
+
+    // Live 1v1 P2P Rival radar contact (clamped to radar edge if farther away so 1v1 duels across 880m always have bearing!)
+    if (isDuel && remotePlayer && remotePlayer.active && remotePlayer.alive && !remotePlayer.vehicle) {
+      let rx = (remotePlayer.position.x - player.position.x) * scale;
+      let ry = -(remotePlayer.position.z - player.position.z) * scale;
+      const rLen = Math.hypot(rx, ry);
+      const maxR = half - 8;
+      if (rLen > maxR && rLen > 0.01) {
+        rx = (rx / rLen) * maxR;
+        ry = (ry / rLen) * maxR;
+      }
+      ctx.fillStyle = '#ff3b2f';
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(rx, ry - 5.5);
+      ctx.lineTo(rx + 5, ry);
+      ctx.lineTo(rx, ry + 5.5);
+      ctx.lineTo(rx - 5, ry);
+      ctx.closePath();
       ctx.fill();
+      ctx.stroke();
     }
 
     for (const veh of vehicles.vehicles) {
       if (!veh.alive) continue;
-      const detectR = isNavalVehicle(veh.type) ? 185 : 125;
-      if (veh.team === 'RU' && veh.spottedUntil < now && Vector3.Distance(veh.position, player.position) > detectR) continue;
-      const vx = (veh.position.x - player.position.x) * scale;
-      const vy = -(veh.position.z - player.position.z) * scale;
-      if (Math.hypot(vx, vy) > half * 1.35) continue;
+      const isRivalVeh = isDuel && veh.driverId === 'remote_peer';
+      const detectR = isRivalVeh ? 9999 : isNavalVehicle(veh.type) ? 185 : 125;
+      if (!isRivalVeh && veh.team === enemyTeam && veh.spottedUntil < now && Vector3.Distance(veh.position, player.position) > detectR) continue;
+      let vx = (veh.position.x - player.position.x) * scale;
+      let vy = -(veh.position.z - player.position.z) * scale;
+      if (isRivalVeh) {
+        const vLen = Math.hypot(vx, vy);
+        const maxR = half - 8;
+        if (vLen > maxR && vLen > 0.01) {
+          vx = (vx / vLen) * maxR;
+          vy = (vy / vLen) * maxR;
+        }
+      } else if (Math.hypot(vx, vy) > half * 1.35) {
+        continue;
+      }
       const vCol =
-        veh.team === 'US'
+        isRivalVeh || veh.team === enemyTeam
+          ? '#ff5a36'
+          : veh.team === myTeam
           ? isNavalVehicle(veh.type)
             ? '#22d3ee'
             : '#7dd3fc'
-          : veh.team === 'RU'
-          ? '#ff5a36'
           : '#cbd5e1';
       this.drawVehicleIcon(ctx, vx, vy, veh.type, vCol);
     }
@@ -3033,7 +3590,7 @@ export class HUDController {
     return true;
   }
 
-  /** Projects 3D Flag Diamonds, Spotted Enemy Red Doritos, Friendly Chevrons & Vehicle Tags with strict AABB deconfliction! */
+  /** Projects 3D Flag Diamonds, Spotted Enemy Red Doritos, Friendly Chevrons, 1v1 Rival Marker & Vehicle Tags with strict AABB deconfliction! */
   private renderWorldMarkers(
     camera: Camera,
     player: PlayerController,
@@ -3042,7 +3599,9 @@ export class HUDController {
     destruction: DestructionSystem,
     ai: AISystem,
     vehicles: VehicleSystem,
-    capBannerVisible: boolean
+    capBannerVisible: boolean,
+    remotePlayer?: RemotePlayer | null,
+    gameMode: GameMode = 'conquest'
   ): void {
     const cssW = this.viewportW;
     const cssH = this.viewportH;
@@ -3055,6 +3614,9 @@ export class HUDController {
     const camFwd = this.tmpRay.direction;
     const cx = cssW * 0.5;
     const cy = cssH * 0.5;
+    const myTeam = player.stats.team;
+    const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
+    const isDuel = gameMode === 'duel_1v1';
     const v = player.currentVehicle;
     const activeWep = player.getActiveWeapon();
     const isScoped = !v && player.isAds && Boolean(activeWep.isScoped);
@@ -3120,6 +3682,10 @@ export class HUDController {
         el.innerHTML = `<div class="wm-flag-diamond"><span>${obj.def.id}</span></div><div class="wm-flag-dist"></div>`;
         this.worldMarkersEl.appendChild(el);
         this.flagMarkers.set(obj.def.id, el);
+      }
+      if (isDuel) {
+        this.setMarkerDisplay(el, 'none');
+        continue;
       }
 
       this.tmpWmPos.set(obj.def.x, obj.poleBaseY + 14.2, obj.def.z);
@@ -3196,7 +3762,7 @@ export class HUDController {
       this.setMarkerZ(el, String(10 - i));
     }
 
-    // 2. Dynamic markers (LOS-verified / Spotted RU Doritos + nearby US Friendlies + AABB-deconflicted Vehicle Tags!)
+    // 2. Dynamic markers (LOS-verified / Spotted Enemy Doritos + Nearby Friendlies + 1v1 Rival Tag + Vehicle Tags!)
     let used = 0;
     const allocMarker = (): HTMLDivElement => {
       if (used < this.dynamicMarkers.length) {
@@ -3215,7 +3781,7 @@ export class HUDController {
     const now = performance.now() * 0.001;
     const deepSubmerged = Boolean(v && v.type === 'submarine' && v.subDepth > 6.2);
 
-    if (!deepSubmerged) {
+    if (!deepSubmerged && !isDuel) {
       for (let bi = 0; bi < ai.bots.length; bi++) {
         const bot = ai.bots[bi];
         if (!bot.alive || bot.vehicle) continue;
@@ -3224,9 +3790,9 @@ export class HUDController {
 
         // Reject by cheap team/range/spotted checks BEFORE running expensive LOS raycast!
         const explicitlySpotted = bot.spottedUntil > now;
-        const maybeRu = bot.stats.team === 'RU' && (explicitlySpotted || dist < 48);
-        const maybeUs = bot.stats.team === 'US' && dist < 85;
-        if (!maybeRu && !maybeUs) continue;
+        const maybeEnemy = bot.stats.team === enemyTeam && (explicitlySpotted || dist < 48);
+        const maybeFriend = bot.stats.team === myTeam && dist < 85;
+        if (!maybeEnemy && !maybeFriend) continue;
 
         this.tmpWmPos.set(bot.position.x, bot.position.y + 2.2, bot.position.z);
         this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
@@ -3239,30 +3805,78 @@ export class HUDController {
         if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 16)) continue;
 
         if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
-        const isVisibleRu = maybeRu;
-        const isNearbyUs = maybeUs;
+        const isVisibleEnemy = maybeEnemy;
+        const isNearbyFriend = maybeFriend;
 
         const m = allocMarker();
         this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
         const cDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
-        if (isNearbyUs) {
+        if (isNearbyFriend) {
           const fOp = player.isAds && cDist < 120 ? '0.18' : cDist < 65 ? '0.35' : '0.92';
           this.setMarkerOpacity(m, fOp);
         } else {
           this.setMarkerOpacity(m, '1');
         }
-        const stateKey = isVisibleRu ? 'ru-spot' : 'us-fr';
+        const stateKey = isVisibleEnemy ? 'ru-spot' : 'us-fr';
         const st = this.getMarkerStyle(m);
         if (st.sk !== stateKey) {
           st.sk = stateKey;
           st.vid = '';
           st.vdist = -1;
-          if (isVisibleRu) {
+          if (isVisibleEnemy) {
             m.className = 'wm-spot';
             m.innerHTML = `<span class="wm-spot-dorito"></span>`;
           } else {
             m.className = 'wm-friendly';
             m.innerHTML = '';
+          }
+        }
+      }
+    }
+
+    // Live 1v1 Rival 3D world marker (LOS-verified so you never wall-hack through mountains/buildings!)
+    if (!deepSubmerged && isDuel && remotePlayer && remotePlayer.active && remotePlayer.alive && !remotePlayer.vehicle) {
+      const dist = Vector3.Distance(player.position, remotePlayer.position);
+      if (dist <= 260) {
+        this.tmpWmPos.set(remotePlayer.position.x, remotePlayer.position.y + 2.45, remotePlayer.position.z);
+        this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
+        const invLen = 1 / (this.tmpWmDelta.length() || 1);
+        const forwardDot =
+          (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
+        if (forwardDot > 0.12) {
+          Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
+          if (
+            this.tmpWmProj.z >= 0 &&
+            this.tmpWmProj.z <= 1 &&
+            isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 48) &&
+            this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)
+          ) {
+            const m = allocMarker();
+            this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
+            const rCenterDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
+            const rOp = rCenterDist < 55 || (player.isAds && rCenterDist < 110) ? '0.20' : '0.92';
+            this.setMarkerOpacity(m, rOp);
+            const distInt = Math.round(dist);
+            const hpPct = Math.max(0, Math.min(100, Math.round(remotePlayer.hp)));
+            const st = this.getMarkerStyle(m);
+            if (st.sk !== 'rival') {
+              st.sk = 'rival';
+              st.vdist = -1;
+              st.vid = '';
+              m.className = 'wm-rival';
+              m.innerHTML = `<span class="wm-rival-tag"></span><div class="wm-rival-bar"><div class="wm-rival-fill"></div></div>`;
+              st.rTag = m.querySelector('.wm-rival-tag') as HTMLSpanElement;
+              st.rFill = m.querySelector('.wm-rival-fill') as HTMLDivElement;
+            }
+            if (st.vdist !== distInt && st.rTag) {
+              st.vdist = distInt;
+              st.rTag.textContent = `RIVAL ${distInt}M`;
+            }
+            const hpKey = String(hpPct);
+            if (st.vid !== hpKey && st.rFill) {
+              st.vid = hpKey;
+              st.rFill.style.width = `${hpPct}%`;
+            }
           }
         }
       }
@@ -3277,13 +3891,20 @@ export class HUDController {
         const veh = vehicles.vehicles[vi];
         if (!veh.alive || veh === player.currentVehicle) continue;
         if (deepSubmerged && !isNavalVehicle(veh.type)) continue;
-        if (veh.type === 'submarine' && veh.subDepth > 2.5 && veh.team === 'RU' && veh.spottedUntil < now) continue;
+        const isRivalVeh = isDuel && veh.driverId === 'remote_peer';
+        if (veh.type === 'submarine' && veh.subDepth > 2.5 && veh.team === enemyTeam && veh.spottedUntil < now && !isRivalVeh) continue;
         const dist = Vector3.Distance(player.position, veh.position);
-        const maxTagDist = isNavalVehicle(veh.type) ? 260 : 185;
+        const maxTagDist = isRivalVeh
+          ? 340
+          : !veh.driverId && veh.team === myTeam
+          ? 65
+          : isNavalVehicle(veh.type)
+          ? 260
+          : 185;
         if (dist > maxTagDist) continue;
 
-        const spotted = veh.spottedUntil > now;
-        if (veh.team === 'RU' && !spotted && dist > (isNavalVehicle(veh.type) ? 145 : 95)) continue;
+        const spotted = veh.spottedUntil > now || isRivalVeh;
+        if (veh.team === enemyTeam && !spotted && dist > (isNavalVehicle(veh.type) ? 145 : 95)) continue;
 
         this.tmpWmPos.set(veh.position.x, veh.position.y + veh.height + 1.6, veh.position.z);
         this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
@@ -3296,8 +3917,8 @@ export class HUDController {
         if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 96)) continue;
 
         const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
-        if (isScoped && centerDist < 240) continue;
-        if (player.isAds && centerDist < 120) continue;
+        if (!isRivalVeh && isScoped && centerDist < 240) continue;
+        if (!isRivalVeh && player.isAds && centerDist < 120) continue;
 
         if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
 
@@ -3310,7 +3931,7 @@ export class HUDController {
     labeledPadPositions.clear();
     for (let i = 0; i < vehCandidates.length; i++) {
       const c = vehCandidates[i];
-      if (!c.veh.driverId && c.veh.team !== 'RU') {
+      if (!c.veh.driverId && c.veh.team !== enemyTeam) {
         const prevPos = labeledPadPositions.get(c.veh.padId);
         if (prevPos && Vector3.DistanceSquared(prevPos, c.veh.position) < 65 * 65) {
           continue;
@@ -3361,9 +3982,11 @@ export class HUDController {
       }
 
       const m = allocMarker();
+      const veh = c.veh;
+      const isRivalVeh = isDuel && veh.driverId === 'remote_peer';
       let vOp = '0.92';
       if (player.isAds) {
-        vOp = c.centerDist < 210 ? '0.16' : '0.62';
+        vOp = isRivalVeh && c.centerDist < 120 ? '0.28' : c.centerDist < 210 ? '0.16' : '0.62';
       } else if (tankOpticOn || heliHudOn) {
         vOp = c.centerDist < 175 ? '0.16' : '0.84';
       } else if (c.centerDist < 105) {
@@ -3371,17 +3994,22 @@ export class HUDController {
       }
       this.setMarkerOpacity(m, vOp);
 
-      const veh = c.veh;
-      const cls = veh.team === 'US' ? 'wm-vehicle us' : veh.team === 'RU' ? 'wm-vehicle ru' : 'wm-vehicle';
+      const cls =
+        isRivalVeh || veh.team === enemyTeam
+          ? 'wm-vehicle ru'
+          : veh.team === myTeam
+          ? 'wm-vehicle us'
+          : 'wm-vehicle';
       const distInt = Math.round(c.dist);
       this.setMarkerPos(m, c.x, vy);
       if (m.className !== cls) m.className = cls;
       const st = this.getMarkerStyle(m);
-      if (st.sk !== 'veh' || st.vid !== veh.id || st.vdist !== distInt) {
-        st.sk = 'veh';
+      const tagKey = isRivalVeh ? 'veh-rival' : 'veh';
+      if (st.sk !== tagKey || st.vid !== veh.id || st.vdist !== distInt) {
+        st.sk = tagKey;
         st.vid = veh.id;
         st.vdist = distInt;
-        m.textContent = `${veh.name} ${distInt}m`;
+        m.textContent = isRivalVeh ? `RIVAL ${veh.name} ${distInt}m` : `${veh.name} ${distInt}m`;
       }
     }
 

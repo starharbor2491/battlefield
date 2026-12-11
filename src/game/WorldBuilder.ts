@@ -17,6 +17,7 @@ import {
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import {
+  ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
   HQ_SPAWNS,
   ISLAND_DEFS,
@@ -43,14 +44,13 @@ export interface AmbientF15 {
 }
 
 /**
- * Constructs the full 880m x 880m Iron Archipelago combined-arms battlefield environment:
- * - Six high-clearance Warren-Truss Armored Bridges connecting all 7 islands (merged into just 3 draw calls!)
+ * Constructs the full 880m x 880m combined-arms battlefield environment across all 3 theatres:
+ * - Iron Archipelago (Temperate Volcanic Islands), Frostbite Fjord (Arctic Glacial Bay), Crimson Canyon (Red-Rock Desert Refinery)
+ * - High-clearance Warren-Truss Armored Bridges connecting all 7 islands (merged into just 3 draw calls!)
  * - US & RU Naval Base Concrete Piers / Harbor Quays for Patrol Boats, Warships & Submarines
- * - Merged Corrugated Airfield Hangar & 112m Runway on Airfield Atoll D
- * - Batched War-Torn Concrete/Brick Compounds across Radar A, Plaza B, Citadel C, Tower E & Naval HQs
- * - 45m Levolution Steel Comm Tower Ridge on Island E
- * - Frostbite-style Thin-Instanced Pine & Golden-Autumn Birch Island Forests + Coastal Meadow Grass
- * - Photoscanned Poly Haven Boulders, Rocks, Shrubs, Destructible Concrete Barriers, Crates & Barrels!
+ * - Merged Corrugated Airfield Hangar & 112m Runway on Objective D + RU Forward Fighter Strip
+ * - Biome-specific signature setpieces (Glacial Icebergs & Polar Radomes / Oil Refinery Tanks & Red-Rock Mesas)
+ * - 45m Levolution Steel Comm Tower on Objective E + Thin-Instanced Biome Foliage & Photoscanned Cover!
  */
 export class WorldBuilder {
   public shadowCasters: Mesh[] = [];
@@ -76,6 +76,7 @@ export class WorldBuilder {
   private compoundRoots: TransformNode[] = [];
   private grassIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
   private shrubIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
+  private distantTrunkChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
   private aboveWaterWorldMeshes: Mesh[] = [];
   private lastSubmergedCull = false;
   private ambientPlumes: {
@@ -88,6 +89,13 @@ export class WorldBuilder {
   private readonly tmpJetDir = new Vector3();
   private readonly tmpBuildNorm = new Vector3();
 
+  // Exact scene resource ownership snapshot for guaranteed 0-leak disposal across map switches!
+  private ownedMeshes: Mesh[] = [];
+  private ownedNodes: TransformNode[] = [];
+  private ownedMaterials: { dispose: (forceDisposeEffect?: boolean, forceDisposeTextures?: boolean) => void }[] = [];
+  private ownedTextures: { dispose: () => void }[] = [];
+  private ownedParticles: { dispose: (disposeTexture?: boolean) => void }[] = [];
+
   constructor(
     private scene: Scene,
     private assets: AssetManager,
@@ -96,27 +104,127 @@ export class WorldBuilder {
     private vfx: VFXSystem
   ) {}
 
-  public async build(onProgress?: (pct: number, label: string) => void): Promise<void> {
-    const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
-    this.createSharedMaterials();
-    onProgress?.(90, 'BUILDING ARCHIPELAGO BRIDGES & NAVAL QUAYS...');
-    await yieldFrame();
-    this.buildArchipelagoBridges();
-    this.buildNavalPiers();
-    onProgress?.(91, 'FORTIFYING SECTORS A–E & AIRFIELD D...');
-    await yieldFrame();
-    this.buildRadarOutpostA();
-    this.buildRuinedPlazaB();
-    this.buildCitadelC();
-    this.buildAirfieldD();
-    this.buildCommTowerE();
-    this.buildMainHQs();
-    this.flushBatchedCompounds();
-    onProgress?.(92, 'PLANTING ISLAND FORESTS, GRASS & TACTICAL COVER...');
-    await yieldFrame();
-    await this.scatterEnvironmentThinInstances();
-    this.spawnAmbientWarzonePlumes();
-    this.setupAmbientF15();
+  /** Disposes EVERY mesh, node, material, texture & particle system created during build() with zero leaks! */
+  public dispose(): void {
+    for (const ps of this.ownedParticles) {
+      try {
+        ps.dispose(false);
+      } catch {
+        // already disposed
+      }
+    }
+    this.ownedParticles.length = 0;
+
+    for (const m of this.ownedMeshes) {
+      if (m && !m.isDisposed()) {
+        try {
+          // Babylon 7.54 binds 4 VertexBuffers (world0..world3) to one thin-instance matrix Buffer (references=4),
+          // so Mesh.dispose() only decrements 4->3 and leaks the GPU VBO! Explicitly drain matrix/color buffers first!
+          const storage = (m as unknown as {
+            _thinInstanceDataStorage?: { matrixBuffer?: { dispose: () => void; isDisposed?: boolean } | null };
+          })._thinInstanceDataStorage;
+          const mb = storage?.matrixBuffer;
+          if (mb) {
+            for (let tries = 0; tries < 6 && !mb.isDisposed; tries++) {
+              mb.dispose();
+            }
+          }
+          if (m.thinInstanceCount > 0) {
+            m.thinInstanceSetBuffer('color', null);
+          }
+          m.dispose(false, false);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.ownedMeshes.length = 0;
+
+    for (const n of this.ownedNodes) {
+      if (n && !n.isDisposed()) {
+        try {
+          n.dispose(false, false);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    this.ownedNodes.length = 0;
+
+    for (const mat of this.ownedMaterials) {
+      try {
+        mat.dispose(false, false);
+      } catch {
+        // ignore
+      }
+    }
+    this.ownedMaterials.length = 0;
+
+    for (const tex of this.ownedTextures) {
+      try {
+        tex.dispose();
+      } catch {
+        // ignore
+      }
+    }
+    this.ownedTextures.length = 0;
+
+    this.shadowCasters.length = 0;
+    this.radarDishPivot = null;
+    this.ambientF15 = null;
+    this.runwayMat = null;
+    this.radarBeaconMat = null;
+    this.compoundBrickParts.length = 0;
+    this.compoundConcParts.length = 0;
+    this.compoundTrimParts.length = 0;
+    this.compoundDarkParts.length = 0;
+    this.compoundRoots.length = 0;
+    this.grassIslandChunks.length = 0;
+    this.shrubIslandChunks.length = 0;
+    this.distantTrunkChunks.length = 0;
+    this.aboveWaterWorldMeshes.length = 0;
+    this.ambientPlumes.length = 0;
+    this.lastSubmergedCull = false;
+  }
+
+  public async build(onProgress?: (pct: number, label: string) => void, sync = false): Promise<void> {
+    const yieldFrame = () => (sync ? Promise.resolve() : new Promise<void>((r) => setTimeout(r, 0)));
+
+    // Snapshot pre-build scene resources so dispose() guarantees 0 leaks on map switches
+    const preMeshes = new Set(this.scene.meshes);
+    const preNodes = new Set(this.scene.transformNodes);
+    const preMats = new Set(this.scene.materials);
+    const preTexs = new Set(this.scene.textures);
+    const prePs = new Set(this.scene.particleSystems);
+
+    try {
+      this.createSharedMaterials();
+      onProgress?.(90, `BUILDING ${ACTIVE_MAP.name} BRIDGES & NAVAL QUAYS...`);
+      await yieldFrame();
+      this.buildArchipelagoBridges();
+      this.buildNavalPiers();
+      onProgress?.(91, 'FORTIFYING SECTORS A–E & AIRFIELD D...');
+      await yieldFrame();
+      this.buildRadarOutpostA();
+      this.buildRuinedPlazaB();
+      this.buildCitadelC();
+      this.buildAirfieldD();
+      this.buildCommTowerE();
+      this.buildMainHQs();
+      this.buildBiomeLandmarks();
+      this.flushBatchedCompounds();
+      onProgress?.(92, 'PLANTING BIOME ENVIRONMENT & TACTICAL COVER...');
+      await yieldFrame();
+      await this.scatterEnvironmentThinInstances(sync);
+      this.spawnAmbientWarzonePlumes();
+      this.setupAmbientF15();
+    } finally {
+      this.ownedMeshes = this.scene.meshes.filter((m) => !preMeshes.has(m)) as Mesh[];
+      this.ownedNodes = this.scene.transformNodes.filter((n) => !preNodes.has(n));
+      this.ownedMaterials = this.scene.materials.filter((m) => !preMats.has(m));
+      this.ownedTextures = this.scene.textures.filter((t) => !preTexs.has(t));
+      this.ownedParticles = this.scene.particleSystems.filter((p) => !prePs.has(p));
+    }
   }
 
   private createSharedMaterials(): void {
@@ -787,6 +895,16 @@ export class WorldBuilder {
     const concParts: Mesh[] = [];
     const steelParts: Mesh[] = [];
     const roots: TransformNode[] = [];
+    // Road markings strictly on top (+Y, face 4); vertical & bottom faces sample clean weathered asphalt lane band
+    const asphaltSideUV = new Vector4(0.14, 0, 0.42, 1);
+    const bridgeDeckFaceUV = [
+      asphaltSideUV,
+      asphaltSideUV,
+      asphaltSideUV,
+      asphaltSideUV,
+      new Vector4(0, 0, 1, 1),
+      asphaltSideUV,
+    ];
 
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
@@ -808,7 +926,11 @@ export class WorldBuilder {
         const dydx = -b.crownLift * ((Math.PI * 0.5) / b.halfSpan) * Math.sin((clampedX / b.halfSpan) * Math.PI * 0.5);
         const slopeAngle = Math.atan(dydx);
 
-        const deck = MeshBuilder.CreateBox(`${b.id}_deck_${i}`, { width: segLen + 0.5, height: 1.0, depth: b.deckWidth + 0.4 }, this.scene);
+        const deck = MeshBuilder.CreateBox(
+          `${b.id}_deck_${i}`,
+          { width: segLen + 0.5, height: 1.0, depth: b.deckWidth + 0.4, faceUV: bridgeDeckFaceUV },
+          this.scene
+        );
         deck.position.set(lx, y - 0.50, 0);
         deck.rotation.z = slopeAngle;
         deck.parent = root;
@@ -1512,14 +1634,15 @@ export class WorldBuilder {
     this.addExplosiveBarrel('b_barrel_2', obj.x + 6, obj.z - 5);
   }
 
-  /** Objective D: Merged Corrugated Airfield Hangar (Grounded Foundations!), Runway & Parked F-16 Fighting Falcon */
+  /** Objective D: Merged Corrugated Airfield Hangar (Grounded Foundations!), Runway & Parked Strike Fighter */
   private buildAirfieldD(): void {
     const obj = OBJECTIVES[3];
+    const dRot = ACTIVE_MAP.dAirfieldRot;
     const baseY = this.terrain.getGroundHeightOnly(obj.x, obj.z);
 
     const runway = MeshBuilder.CreateGround('airfield_runway', { width: 20, height: 112 }, this.scene);
     runway.position.set(obj.x + 12, baseY + 0.08, obj.z - 4);
-    runway.rotation.y = 0.28;
+    runway.rotation.y = dRot;
     const rwTex = new DynamicTexture('runway_tex', { width: 512, height: 1024 }, this.scene, true);
     const ctx = rwTex.getContext() as unknown as CanvasRenderingContext2D;
     // Weathered sun-faded charcoal-grey military asphalt base (kills MS-Paint navy rectangle!)
@@ -1661,7 +1784,7 @@ export class WorldBuilder {
 
     const hangarRoot = new TransformNode('airfield_hangar', this.scene);
     hangarRoot.position.set(obj.x - 16, baseY, obj.z - 6);
-    hangarRoot.rotation.y = 0.28;
+    hangarRoot.rotation.y = dRot;
 
     const shellParts: Mesh[] = [];
     const ribParts: Mesh[] = [];
@@ -1686,10 +1809,10 @@ export class WorldBuilder {
       hWall.parent = hangarRoot;
       hWall.material = hangarMat;
       shellParts.push(hWall);
-      const wx = obj.x - 16 + side * 10 * Math.cos(0.28);
-      const wz = obj.z - 6 - side * 10 * Math.sin(0.28);
+      const wx = obj.x - 16 + side * 10 * Math.cos(dRot);
+      const wz = obj.z - 6 - side * 10 * Math.sin(dRot);
       // Exact rotated OBB matching the hangar side wall (drive & walk right through the hangar interior!)
-      this.destruction.addStaticCollider(`hangar_wcol_${side}`, wx, baseY + 3.75, wz, 1.35, 8.2, 24.4, 0.28);
+      this.destruction.addStaticCollider(`hangar_wcol_${side}`, wx, baseY + 3.75, wz, 1.35, 8.2, 24.4, dRot);
     }
     const roof = MeshBuilder.CreateCylinder(
       'hangar_roof',
@@ -1985,13 +2108,428 @@ export class WorldBuilder {
     }
 
     // RU Naval Base Coastal Forward Fighter Airstrip (flush 96m paved tarmac strip for RU SU-35S Flanker!)
-    const ruStripY = this.terrain.getGroundHeightOnly(306, 340);
+    const ruAf = ACTIVE_MAP.ruAirfield;
+    const ruStripY = this.terrain.getGroundHeightOnly(ruAf.x, ruAf.z);
     const ruRunway = MeshBuilder.CreateGround('ru_forward_runway', { width: 16, height: 96 }, this.scene);
-    ruRunway.position.set(306, ruStripY + 0.08, 340);
-    ruRunway.rotation.y = -1.52;
+    ruRunway.position.set(ruAf.x, ruStripY + 0.08, ruAf.z);
+    ruRunway.rotation.y = ruAf.rotY;
     ruRunway.material = this.runwayMat ?? this.concreteMat;
     ruRunway.receiveShadows = true;
     ruRunway.freezeWorldMatrix();
+  }
+
+  /** Strict bridge-corridor exclusion helper so no iceberg, mesa, or landmark ever clips an archipelago bridge! */
+  private isNearAnyBridge(x: number, z: number, pad = 16): boolean {
+    for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
+      const b = ARCHIPELAGO_BRIDGES[bi];
+      const dx = x - b.cx;
+      const dz = z - b.cz;
+      const lx = dx * b.cos - dz * b.sin;
+      const lz = dx * b.sin + dz * b.cos;
+      if (Math.abs(lx) < b.halfSpan + pad && Math.abs(lz) < b.deckWidth * 0.5 + pad) return true;
+    }
+    return false;
+  }
+
+  /** Builds bespoke signature biome landmarks (only 3-4 merged draw calls!) to give each map an unforgettable silhouette. */
+  private buildBiomeLandmarks(): void {
+    if (ACTIVE_MAP.biome === 'arctic') {
+      this.buildArcticLandmarks();
+    } else if (ACTIVE_MAP.biome === 'desert') {
+      this.buildDesertLandmarks();
+    }
+  }
+
+  /** Frostbite Fjord signature landmarks: sculpted flat-shaded glacial icebergs + geodesic Polar Radomes with aviation beacons! */
+  private buildArcticLandmarks(): void {
+    const iceMat = new PBRMaterial('bf_arctic_glacier_ice_pbr', this.scene);
+    iceMat.bumpTexture = this.assets.textures.cliffNor;
+    iceMat.bumpTexture.level = 0.52;
+    // Stay well below HDR bloomThreshold (0.88) so icebergs read as crisp sunlit glacial ice, NEVER glowing neon cones!
+    iceMat.albedoColor = new Color3(0.64, 0.78, 0.88);
+    iceMat.emissiveColor = Color3.Black();
+    iceMat.metallic = 0.04;
+    iceMat.roughness = 0.36;
+    iceMat.specularIntensity = 0.62;
+    iceMat.environmentIntensity = 0.65;
+    iceMat.maxSimultaneousLights = 2;
+
+    const snowCapMat = new PBRMaterial('bf_arctic_iceberg_snow_pbr', this.scene);
+    snowCapMat.albedoColor = new Color3(0.76, 0.81, 0.86);
+    snowCapMat.emissiveColor = Color3.Black();
+    snowCapMat.metallic = 0.0;
+    snowCapMat.roughness = 0.92;
+    snowCapMat.specularIntensity = 0.14;
+    snowCapMat.environmentIntensity = 0.55;
+    snowCapMat.maxSimultaneousLights = 2;
+
+    // 14 deeply rooted angular glacial icebergs strictly in open deep-water fjords (100% clear of bridges & piers!)
+    const icebergSpecs: [number, number, number, number, number][] = [
+      [-65, 290, 14, 17, 0.3],
+      [68, 295, 16, 20, 1.1],
+      [310, 88, 15, 21, 0.7],
+      [330, -82, 18, 23, 2.2],
+      [25, -285, 16, 18, 1.5],
+      [-310, -145, 17, 21, 0.5],
+      [-328, 72, 14, 16, 2.7],
+      [-126, -118, 11, 13, 1.9],
+      [96, -186, 12, 15, 0.9],
+      [148, 86, 10, 12, 2.4],
+      [-98, 152, 11, 14, 0.2],
+      [285, 268, 17, 20, 1.3],
+      [-285, -308, 18, 22, 2.9],
+      [66, -138, 9, 11, 0.6],
+    ];
+    const iceParts: Mesh[] = [];
+    const snowCapParts: Mesh[] = [];
+    for (let i = 0; i < icebergSpecs.length; i++) {
+      const [bx, bz, rad, h, rot] = icebergSpecs[i];
+      if (!this.terrain.isNavigableWater(bx, bz, 6.0)) continue;
+      if (this.isNearAnyBridge(bx, bz, rad + 18)) continue;
+
+      // Broad angular tabular glacier slab + jagged peak ridges rooted -28m into seabed (zero floating bases!)
+      const slab = MeshBuilder.CreateCylinder(
+        `arctic_berg_slab_${i}`,
+        { diameterTop: rad * 1.48, diameterBottom: rad * 2.15, height: h * 0.42 + 28, tessellation: 7 },
+        this.scene
+      );
+      slab.position.set(bx, (h * 0.42 - 28) * 0.5, bz);
+      slab.rotation.set(0.05 * Math.sin(i), rot, 0.06 * Math.cos(i));
+      slab.scaling.set(1.24, 1.0, 0.84);
+      slab.material = iceMat;
+      iceParts.push(slab);
+
+      const peakA = MeshBuilder.CreateCylinder(
+        `arctic_berg_pk_${i}`,
+        { diameterTop: rad * 0.24, diameterBottom: rad * 1.25, height: h + 12, tessellation: 6 },
+        this.scene
+      );
+      peakA.position.set(bx + Math.cos(rot) * rad * 0.35, (h - 12) * 0.5, bz + Math.sin(rot) * rad * 0.35);
+      peakA.rotation.set(-0.10, rot + 0.85, 0.09);
+      peakA.scaling.set(1.18, 1.0, 0.72);
+      peakA.material = iceMat;
+      iceParts.push(peakA);
+
+      const ridgeB = MeshBuilder.CreateCylinder(
+        `arctic_berg_sh2_${i}`,
+        { diameterTop: rad * 0.34, diameterBottom: rad * 1.18, height: h * 0.62 + 12, tessellation: 5 },
+        this.scene
+      );
+      ridgeB.position.set(bx - Math.cos(rot + 0.5) * rad * 0.52, (h * 0.62 - 12) * 0.5, bz - Math.sin(rot + 0.5) * rad * 0.52);
+      ridgeB.rotation.set(0.08, rot + 2.0, -0.07);
+      ridgeB.material = iceMat;
+      iceParts.push(ridgeB);
+
+      // Matte wind-packed snow deck perched on top of tabular glacial ledge
+      const cap = MeshBuilder.CreateCylinder(
+        `arctic_berg_cap_${i}`,
+        { diameterTop: rad * 1.22, diameterBottom: rad * 1.44, height: 1.35, tessellation: 7 },
+        this.scene
+      );
+      cap.position.set(bx, h * 0.42 + 0.45, bz);
+      cap.rotation.set(0.04 * Math.sin(i), rot, 0.05 * Math.cos(i));
+      cap.scaling.set(1.18, 1.0, 0.80);
+      cap.material = snowCapMat;
+      snowCapParts.push(cap);
+
+      this.destruction.addCylinderCollider(`arctic_berg_col_${i}`, bx, bz, rad * 0.96, -28, h);
+    }
+    const mergedIce = this.mergeStaticGroup(iceParts, 'arctic_glacial_icebergs_merged', true, true);
+    if (mergedIce) mergedIce.convertToFlatShadedMesh();
+    const mergedSnowCaps = this.mergeStaticGroup(snowCapParts, 'arctic_glacial_snowcaps_merged', false, false);
+    if (mergedSnowCaps) mergedSnowCaps.convertToFlatShadedMesh();
+
+    // Procedural geodesic triangular panel seam texture for Polar Radomes (kills untextured ping-pong ball look!)
+    const domeTex = new DynamicTexture('bf_arctic_geodesic_tex', 256, this.scene, true);
+    const dctx = domeTex.getContext() as unknown as CanvasRenderingContext2D;
+    dctx.fillStyle = '#d4dde4';
+    dctx.fillRect(0, 0, 256, 256);
+    dctx.strokeStyle = '#6c7c89';
+    dctx.lineWidth = 2.2;
+    const step = 32;
+    for (let y = 0; y <= 256; y += step) {
+      dctx.beginPath();
+      dctx.moveTo(0, y);
+      dctx.lineTo(256, y);
+      dctx.stroke();
+      for (let x = 0; x <= 256; x += step) {
+        dctx.beginPath();
+        dctx.moveTo(x, y);
+        dctx.lineTo(x + step * 0.5, y + step);
+        dctx.lineTo(x + step, y);
+        dctx.stroke();
+      }
+    }
+    // Subtle weather grime & polar frost streaks
+    dctx.fillStyle = 'rgba(65, 80, 92, 0.14)';
+    for (let i = 0; i < 18; i++) {
+      dctx.fillRect((i * 37) % 256, (i * 53) % 220, 4, 28);
+    }
+    domeTex.update();
+
+    const domeMat = new PBRMaterial('bf_arctic_radome_white_pbr', this.scene);
+    domeMat.albedoTexture = domeTex;
+    domeMat.bumpTexture = this.assets.textures.steelNor;
+    domeMat.bumpTexture.level = 0.45;
+    domeMat.albedoColor = new Color3(0.84, 0.88, 0.92);
+    domeMat.metallic = 0.14;
+    domeMat.roughness = 0.52;
+    domeMat.maxSimultaneousLights = 2;
+
+    const orangeMat = new PBRMaterial('bf_arctic_polar_orange_pbr', this.scene);
+    orangeMat.albedoTexture = this.assets.textures.steelDiff;
+    orangeMat.bumpTexture = this.assets.textures.steelNor;
+    orangeMat.bumpTexture.level = 0.45;
+    orangeMat.albedoColor = new Color3(0.78, 0.30, 0.08);
+    orangeMat.metallic = 0.28;
+    orangeMat.roughness = 0.58;
+    orangeMat.maxSimultaneousLights = 2;
+
+    const beaconMat = new StandardMaterial('bf_arctic_radome_beacon_mat', this.scene);
+    beaconMat.emissiveColor = new Color3(1.6, 0.18, 0.12);
+    beaconMat.diffuseColor = Color3.Black();
+    beaconMat.disableLighting = true;
+
+    const domeWhiteParts: Mesh[] = [];
+    const domeOrangeParts: Mesh[] = [];
+    const beaconParts: Mesh[] = [];
+    const radomeSpots: [number, number, number][] = [
+      [OBJECTIVES[0].x + 21, OBJECTIVES[0].z - 19, 7.4],
+      [OBJECTIVES[2].x - 20, OBJECTIVES[2].z + 21, 6.8],
+      [HQ_SPAWNS.US.x - 18, HQ_SPAWNS.US.z - 22, 7.0],
+    ];
+    for (let i = 0; i < radomeSpots.length; i++) {
+      const [rx, rz, diam] = radomeSpots[i];
+      const gy = this.terrain.getGroundHeightOnly(rx, rz);
+      if (gy < 2.5) continue;
+      if (!this.destruction.isCircleClear(rx, gy, rz, 8.0, diam * 0.5 + 1.0, true)) continue;
+      const baseRing = MeshBuilder.CreateCylinder(
+        `polar_dome_base_${i}`,
+        { diameterTop: diam * 0.84, diameterBottom: diam * 0.96, height: 3.8, tessellation: 8 },
+        this.scene
+      );
+      baseRing.position.set(rx, gy + 1.3, rz);
+      baseRing.material = orangeMat;
+      domeOrangeParts.push(baseRing);
+
+      // Catwalk collar & access doorway box
+      const collar = MeshBuilder.CreateCylinder(
+        `polar_dome_col_${i}`,
+        { diameter: diam * 0.98, height: 0.35, tessellation: 8 },
+        this.scene
+      );
+      collar.position.set(rx, gy + 3.15, rz);
+      collar.material = orangeMat;
+      domeOrangeParts.push(collar);
+
+      // True flat-faceted geodesic icosphere radome!
+      const ico = MeshBuilder.CreateIcoSphere(
+        `polar_dome_sph_${i}`,
+        { radius: diam * 0.5, subdivisions: 2, flat: true },
+        this.scene
+      );
+      ico.position.set(rx, gy + 2.9 + diam * 0.34, rz);
+      ico.material = domeMat;
+      domeWhiteParts.push(ico);
+
+      // Aviation obstruction warning beacon on crown
+      const bcn = MeshBuilder.CreateSphere(`polar_dome_bcn_${i}`, { diameter: 0.42, segments: 6 }, this.scene);
+      bcn.position.set(rx, gy + 2.9 + diam * 0.86, rz);
+      bcn.material = beaconMat;
+      beaconParts.push(bcn);
+
+      this.destruction.addCylinderCollider(`polar_dome_col_${i}`, rx, rz, diam * 0.48, gy - 0.5, gy + diam + 3.5);
+    }
+    this.mergeStaticGroup(domeWhiteParts, 'arctic_radomes_white_merged', true, true);
+    this.mergeStaticGroup(domeOrangeParts, 'arctic_radomes_orange_merged', false, true);
+    this.mergeStaticGroup(beaconParts, 'arctic_radomes_beacon_merged', false, false);
+  }
+
+  /** Crimson Canyon signature landmarks: Collider-clear Oil Refinery tanks + pipe-rack stanchions + live flare flame + bridge-clear Red-Rock Mesas! */
+  private buildDesertLandmarks(): void {
+    const tankSteelMat = new PBRMaterial('bf_desert_refinery_steel_pbr', this.scene);
+    tankSteelMat.albedoTexture = this.assets.textures.steelDiff;
+    tankSteelMat.albedoColor = new Color3(0.74, 0.70, 0.64);
+    tankSteelMat.bumpTexture = this.assets.textures.steelNor;
+    tankSteelMat.bumpTexture.level = 0.52;
+    tankSteelMat.metallic = 0.48;
+    tankSteelMat.roughness = 0.54;
+    tankSteelMat.maxSimultaneousLights = 2;
+
+    const hazardMat = new PBRMaterial('bf_desert_refinery_hazard_pbr', this.scene);
+    hazardMat.albedoTexture = this.assets.textures.steelDiff;
+    hazardMat.albedoColor = new Color3(0.72, 0.22, 0.11);
+    hazardMat.metallic = 0.24;
+    hazardMat.roughness = 0.60;
+    hazardMat.maxSimultaneousLights = 2;
+
+    const steelParts: Mesh[] = [];
+    const hazardParts: Mesh[] = [];
+    // Place cylindrical Oil Refinery tanks on clear industrial fringes outside Citadel/Plaza buildings!
+    const tankSpots: [number, number, number, number][] = [
+      [OBJECTIVES[2].x - 28, OBJECTIVES[2].z - 22, 10.6, 8.8],
+      [OBJECTIVES[2].x + 28, OBJECTIVES[2].z - 22, 10.6, 8.8],
+      [OBJECTIVES[2].x - 28, OBJECTIVES[2].z + 24, 9.2, 8.0],
+      [OBJECTIVES[2].x + 28, OBJECTIVES[2].z + 24, 9.2, 8.0],
+      [OBJECTIVES[1].x + 25, OBJECTIVES[1].z - 22, 9.6, 8.2],
+      [OBJECTIVES[1].x - 25, OBJECTIVES[1].z + 22, 9.6, 8.2],
+      [OBJECTIVES[0].x + 24, OBJECTIVES[0].z + 22, 9.0, 7.8],
+      [OBJECTIVES[0].x - 24, OBJECTIVES[0].z - 22, 9.0, 7.8],
+    ];
+    for (let i = 0; i < tankSpots.length; i++) {
+      const [tx, tz, diam, h] = tankSpots[i];
+      const gy = this.terrain.getGroundHeightOnly(tx, tz);
+      if (gy < 2.4) continue;
+      if (this.isNearAnyBridge(tx, tz, diam * 0.5 + 8)) continue;
+      if (!this.destruction.isCircleClear(tx, gy, tz, h + 1.0, diam * 0.54 + 1.2, true)) continue;
+      const body = MeshBuilder.CreateCylinder(
+        `refinery_tank_${i}`,
+        { diameter: diam, height: h + 2.2, tessellation: 14 },
+        this.scene
+      );
+      body.position.set(tx, gy + h * 0.5 - 1.1, tz);
+      body.material = tankSteelMat;
+      steelParts.push(body);
+
+      // Conical riveted storage tank dome roof
+      const domeRoof = MeshBuilder.CreateCylinder(
+        `refinery_roof_${i}`,
+        { diameterTop: diam * 0.16, diameterBottom: diam + 0.25, height: 1.45, tessellation: 14 },
+        this.scene
+      );
+      domeRoof.position.set(tx, gy + h + 0.65, tz);
+      domeRoof.material = tankSteelMat;
+      steelParts.push(domeRoof);
+
+      const stripe = MeshBuilder.CreateCylinder(
+        `refinery_stripe_${i}`,
+        { diameter: diam + 0.18, height: 1.15, tessellation: 14 },
+        this.scene
+      );
+      stripe.position.set(tx, gy + h * 0.72, tz);
+      stripe.material = hazardMat;
+      hazardParts.push(stripe);
+
+      this.destruction.addCylinderCollider(`refinery_tank_col_${i}`, tx, tz, diam * 0.52, gy - 0.5, gy + h + 1.2);
+    }
+
+    // Overhead steel refinery pipeline bridge + grounded vertical steel H-bent support stanchions (ZERO floating pipes!)
+    const cY = this.terrain.getGroundHeightOnly(OBJECTIVES[2].x, OBJECTIVES[2].z);
+    for (const pz of [-22, 24]) {
+      const pipe = MeshBuilder.CreateCylinder(
+        `refinery_pipe_${pz}`,
+        { diameter: 1.25, height: 50, tessellation: 10 },
+        this.scene
+      );
+      pipe.position.set(OBJECTIVES[2].x, cY + 7.2, OBJECTIVES[2].z + pz);
+      pipe.rotation.z = Math.PI * 0.5;
+      pipe.material = tankSteelMat;
+      steelParts.push(pipe);
+
+      for (const sx of [-14, 0, 14]) {
+        const stX = OBJECTIVES[2].x + sx;
+        const stZ = OBJECTIVES[2].z + pz;
+        const stY = this.terrain.getGroundHeightOnly(stX, stZ);
+        if (stY < 1.5) continue;
+        const postH = Math.max(4.5, cY + 7.2 - stY + 1.2);
+        const post = MeshBuilder.CreateBox(`refinery_stanchion_${pz}_${sx}`, { width: 0.42, height: postH, depth: 0.42 }, this.scene);
+        post.position.set(stX, stY + postH * 0.5 - 0.8, stZ);
+        post.material = tankSteelMat;
+        steelParts.push(post);
+      }
+    }
+
+    // Vertical cracking flare stack at Iron Refinery C with LIVE burning gas flare plume!
+    const fx = OBJECTIVES[2].x + 31;
+    const fz = OBJECTIVES[2].z;
+    const fy = this.terrain.getGroundHeightOnly(fx, fz);
+    if (fy >= 2.2) {
+      const stack = MeshBuilder.CreateCylinder(
+        'refinery_flare_stack',
+        { diameterTop: 0.85, diameterBottom: 2.1, height: 26, tessellation: 10 },
+        this.scene
+      );
+      stack.position.set(fx, fy + 12.2, fz);
+      stack.material = hazardMat;
+      hazardParts.push(stack);
+      this.destruction.addCylinderCollider('refinery_stack_col', fx, fz, 1.35, fy - 0.5, fy + 25.5);
+
+      const flarePos = new Vector3(fx, fy + 25.4, fz);
+      const flarePlume = this.vfx.spawnPersistentSmokePlume(flarePos, 0.72);
+      this.ambientPlumes.push({ pos: flarePos, smoke: flarePlume.smoke, fire: flarePlume.fire, active: true });
+    }
+
+    this.mergeStaticGroup(steelParts, 'desert_refinery_steel_merged', true, true, 0.28);
+    this.mergeStaticGroup(hazardParts, 'desert_refinery_hazard_merged', false, true);
+
+    // 12 towering Red-Rock Sandstone Buttes & Sea-Stacks strictly in open gulf pockets (100% clear of ALL 8 bridges!)
+    const mesaMat = new PBRMaterial('bf_desert_redrock_mesa_pbr', this.scene);
+    mesaMat.albedoTexture = this.assets.textures.cliffDiff;
+    mesaMat.bumpTexture = this.assets.textures.cliffNor;
+    mesaMat.bumpTexture.level = 0.88;
+    mesaMat.albedoColor = new Color3(0.76, 0.36, 0.22);
+    mesaMat.metallic = 0.0;
+    mesaMat.roughness = 0.95;
+    mesaMat.maxSimultaneousLights = 2;
+
+    const mesaSpots: [number, number, number, number, number][] = [
+      [-10, -295, 19, 26, 0.3],
+      [15, 298, 21, 28, 1.4],
+      [-310, -225, 22, 30, 0.8],
+      [-310, 240, 20, 27, 2.1],
+      [312, 236, 22, 31, 0.5],
+      [318, -238, 19, 25, 1.9],
+      // Relocated inner gulf buttes cleanly in open water pockets between bridge corridors!
+      [-126, -14, 12, 18, 1.2],
+      [126, 14, 12, 19, 2.5],
+      [-14, -142, 11, 17, 0.4],
+      [14, 142, 11, 18, 1.7],
+      [252, 118, 14, 21, 2.8],
+      [-255, -112, 14, 20, 0.9],
+    ];
+    const mesaParts: Mesh[] = [];
+    for (let i = 0; i < mesaSpots.length; i++) {
+      const [mx, mz, rad, h, rot] = mesaSpots[i];
+      if (!this.terrain.isNavigableWater(mx, mz, 5.0)) continue;
+      if (this.isNearAnyBridge(mx, mz, rad + 18)) continue;
+      // Stepped terraced angular sandstone canyon mesa anchored -28m into seabed (solid even for deep submarines!)
+      const tier1 = MeshBuilder.CreateCylinder(
+        `redrock_mesa_base_${i}`,
+        { diameterTop: rad * 1.48, diameterBottom: rad * 2.38, height: h * 0.48 + 28, tessellation: 9 },
+        this.scene
+      );
+      tier1.position.set(mx, (h * 0.48 - 28) * 0.5, mz);
+      tier1.rotation.y = rot;
+      tier1.scaling.set(1.22, 1.0, 0.82);
+      tier1.material = mesaMat;
+      mesaParts.push(tier1);
+
+      const tier2 = MeshBuilder.CreateCylinder(
+        `redrock_mesa_mid_${i}`,
+        { diameterTop: rad * 1.12, diameterBottom: rad * 1.44, height: h * 0.34, tessellation: 9 },
+        this.scene
+      );
+      tier2.position.set(mx + Math.cos(rot) * rad * 0.14, h * 0.48 + h * 0.15, mz + Math.sin(rot) * rad * 0.14);
+      tier2.rotation.y = rot + 0.35;
+      tier2.scaling.set(1.16, 1.0, 0.86);
+      tier2.material = mesaMat;
+      mesaParts.push(tier2);
+
+      const tier3 = MeshBuilder.CreateCylinder(
+        `redrock_mesa_cap_${i}`,
+        { diameterTop: rad * 0.84, diameterBottom: rad * 1.02, height: h * 0.24, tessellation: 8 },
+        this.scene
+      );
+      tier3.position.set(mx - Math.cos(rot) * rad * 0.10, h * 0.80 + h * 0.10, mz - Math.sin(rot) * rad * 0.10);
+      tier3.rotation.y = rot + 0.7;
+      tier3.scaling.set(1.10, 1.0, 0.88);
+      tier3.material = mesaMat;
+      mesaParts.push(tier3);
+
+      this.destruction.addCylinderCollider(`redrock_mesa_col_${i}`, mx, mz, rad * 0.98, -28, h);
+    }
+    const mergedMesas = this.mergeStaticGroup(mesaParts, 'desert_redrock_mesas_merged', true, true, 0.14);
+    if (mergedMesas) mergedMesas.convertToFlatShadedMesh();
   }
 
   /** Concrete Naval Base Harbor Piers with Mooring Bollards & Pilings for US & RU Naval Fleets (2 merged draw calls!) */
@@ -2033,8 +2571,8 @@ export class WorldBuilder {
         }
       }
 
-      // Single OBB collider for pier structure (prevents ships from clipping through the concrete pier!)
-      this.destruction.addStaticCollider(`naval_pier_col_${team}`, berth.x, -0.5, berth.z, 32.0, 4.2, 8.6, berth.rotY);
+      // Substructure OBB collider strictly below the +1.45m walkable deck (maxY=+1.05m): ships & swimmers collide solidly while infantry walk on top with zero shove/teleport!
+      this.destruction.addStaticCollider(`naval_pier_col_${team}`, berth.x, -1.35, berth.z, 31.8, 4.8, 8.2, berth.rotY);
     }
 
     for (const r of roots) r.computeWorldMatrix(true);
@@ -2071,7 +2609,8 @@ export class WorldBuilder {
         s = (s * 1664525 + 1013904223) >>> 0;
         return s / 4294967296;
       };
-      // Multi-depth 3D-shaded spruce needles: deep woody shadow core -> sunlit warm olive-emerald tips!
+      const biome = ACTIVE_MAP.biome;
+      // Multi-depth 3D-shaded spruce needles: deep woody shadow core -> sunlit biome-accurate needle tips!
       const count = Math.round(len * 2.15);
       for (let i = 0; i < count; i++) {
         const t = i / count;
@@ -2086,10 +2625,28 @@ export class WorldBuilder {
           const ey = y - Math.cos(nAng) * nLen;
           const sunLit = 0.56 + t * 0.52 + (rnd() - 0.5) * 0.34;
           const grad = ctx.createLinearGradient(0, y, ex, ey);
-          // Deep shadowed inner needle base -> sunlit warm olive-spruce needle tip
-          grad.addColorStop(0.0, `rgb(${Math.round(24 * sunLit)},${Math.round(40 * sunLit)},${Math.round(20 * sunLit)})`);
-          grad.addColorStop(0.55, `rgb(${Math.round(48 * sunLit)},${Math.round(80 * sunLit)},${Math.round(36 * sunLit)})`);
-          grad.addColorStop(1.0, `rgb(${Math.min(165, Math.round(86 * sunLit))},${Math.min(190, Math.round(118 * sunLit))},${Math.min(98, Math.round(50 * sunLit))})`);
+          if (biome === 'arctic') {
+            // Deep blue-spruce conifer base -> frost-dusted snow-tipped outer boughs!
+            const frostedTip = t > 0.36 && rnd() < 0.52;
+            grad.addColorStop(0.0, `rgb(${Math.round(24 * sunLit)},${Math.round(44 * sunLit)},${Math.round(42 * sunLit)})`);
+            grad.addColorStop(0.58, `rgb(${Math.round(52 * sunLit)},${Math.round(84 * sunLit)},${Math.round(78 * sunLit)})`);
+            grad.addColorStop(
+              1.0,
+              frostedTip
+                ? `rgb(${Math.min(235, Math.round(188 * sunLit))},${Math.min(242, Math.round(204 * sunLit))},${Math.min(248, Math.round(216 * sunLit))})`
+                : `rgb(${Math.min(165, Math.round(96 * sunLit))},${Math.min(192, Math.round(128 * sunLit))},${Math.min(188, Math.round(126 * sunLit))})`
+            );
+          } else if (biome === 'desert') {
+            // Dry sun-baked olive-khaki desert juniper/cypress needles
+            grad.addColorStop(0.0, `rgb(${Math.round(38 * sunLit)},${Math.round(40 * sunLit)},${Math.round(22 * sunLit)})`);
+            grad.addColorStop(0.55, `rgb(${Math.round(78 * sunLit)},${Math.round(76 * sunLit)},${Math.round(42 * sunLit)})`);
+            grad.addColorStop(1.0, `rgb(${Math.min(182, Math.round(118 * sunLit))},${Math.min(170, Math.round(112 * sunLit))},${Math.min(108, Math.round(64 * sunLit))})`);
+          } else {
+            // Deep shadowed inner needle base -> sunlit warm olive-spruce needle tip
+            grad.addColorStop(0.0, `rgb(${Math.round(24 * sunLit)},${Math.round(40 * sunLit)},${Math.round(20 * sunLit)})`);
+            grad.addColorStop(0.55, `rgb(${Math.round(48 * sunLit)},${Math.round(80 * sunLit)},${Math.round(36 * sunLit)})`);
+            grad.addColorStop(1.0, `rgb(${Math.min(165, Math.round(86 * sunLit))},${Math.min(190, Math.round(118 * sunLit))},${Math.min(98, Math.round(50 * sunLit))})`);
+          }
           ctx.strokeStyle = grad;
           ctx.lineWidth = 1.15 + rnd() * 1.05;
           ctx.lineCap = 'round';
@@ -2119,14 +2676,17 @@ export class WorldBuilder {
     drawNeedleTwig(256, 108, -0.40, 86, 28, 1010);
     drawNeedleTwig(256, 98, 0.38, 82, 26, 1111);
 
-    // Alpha-dilate conifer green into transparent pixels for clean mipmaps
+    // Alpha-dilate biome conifer tint into transparent pixels for clean mipmaps
+    const padR = ACTIVE_MAP.biome === 'arctic' ? 76 : ACTIVE_MAP.biome === 'desert' ? 88 : 52;
+    const padG = ACTIVE_MAP.biome === 'arctic' ? 104 : ACTIVE_MAP.biome === 'desert' ? 84 : 84;
+    const padB = ACTIVE_MAP.biome === 'arctic' ? 108 : ACTIVE_MAP.biome === 'desert' ? 50 : 38;
     const img = ctx.getImageData(0, 0, 512, 512);
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       if (d[i + 3] < 20) {
-        d[i] = 52;
-        d[i + 1] = 84;
-        d[i + 2] = 38;
+        d[i] = padR;
+        d[i + 1] = padG;
+        d[i + 2] = padB;
       }
     }
     ctx.putImageData(img, 0, 0);
@@ -2264,7 +2824,12 @@ export class WorldBuilder {
     foliageMat.roughness = 0.94;
     foliageMat.specularIntensity = 0.08; // Soft matte pine needles without glare blowout
     foliageMat.environmentIntensity = 0.44;
-    foliageMat.albedoColor = new Color3(0.76, 0.86, 0.64);
+    foliageMat.albedoColor =
+      ACTIVE_MAP.biome === 'arctic'
+        ? new Color3(0.76, 0.88, 0.96)
+        : ACTIVE_MAP.biome === 'desert'
+        ? new Color3(0.68, 0.66, 0.44)
+        : new Color3(0.76, 0.86, 0.64);
 
     // Organic asymmetric drooping & swept conifer clusters (varied pitch/roll/height -> ZERO stacked horizontal discs!)
     const boughParts: Mesh[] = [];
@@ -2419,6 +2984,8 @@ export class WorldBuilder {
         master.freezeWorldMatrix();
         this.aboveWaterWorldMeshes.push(master);
       }
+      const tbs = tMesh.getBoundingInfo().boundingSphere;
+      this.distantTrunkChunks.push({ mesh: tMesh, cx: tbs.centerWorld.x, cz: tbs.centerWorld.z, cullR: tbs.radiusWorld });
       this.shadowCasters.push(cMesh);
       if (treeEntries.length > 0) {
         this.destruction.registerDestructibleTreeGroup([tMesh, cMesh], buf, treeEntries);
@@ -2757,6 +3324,8 @@ export class WorldBuilder {
         master.freezeWorldMatrix();
         this.aboveWaterWorldMeshes.push(master);
       }
+      const bbs = tMesh.getBoundingInfo().boundingSphere;
+      this.distantTrunkChunks.push({ mesh: tMesh, cx: bbs.centerWorld.x, cz: bbs.centerWorld.z, cullR: bbs.radiusWorld });
       this.shadowCasters.push(cMesh);
       if (treeEntries.length > 0) {
         this.destruction.registerDestructibleTreeGroup([tMesh, cMesh], buf, treeEntries);
@@ -2776,20 +3345,32 @@ export class WorldBuilder {
     const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
     ctx.clearRect(0, 0, 256, 256);
 
+    const biome = ACTIVE_MAP.biome;
     let s = 77331;
     const rnd = () => {
       s = (s * 1664525 + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    for (let i = 0; i < 140; i++) {
+    const bladeCount = biome === 'arctic' ? 88 : biome === 'desert' ? 105 : 140;
+    for (let i = 0; i < bladeCount; i++) {
       const bx = 8 + rnd() * 240;
-      const h = 68 + rnd() * 144;
+      const h = (biome === 'temperate' ? 68 : 48) + rnd() * (biome === 'temperate' ? 144 : 96);
       const lean = (rnd() - 0.5) * 86;
       const g = ctx.createLinearGradient(bx, 256, bx + lean, 256 - h);
       const dry = rnd() > 0.44;
-      g.addColorStop(0.0, 'rgb(64, 70, 38)');
-      g.addColorStop(0.48, dry ? 'rgb(112, 102, 56)' : 'rgb(80, 92, 44)');
-      g.addColorStop(1.0, dry ? 'rgb(138, 124, 68)' : 'rgb(102, 114, 54)');
+      if (biome === 'arctic') {
+        g.addColorStop(0.0, 'rgb(112, 126, 138)');
+        g.addColorStop(0.48, dry ? 'rgb(168, 182, 194)' : 'rgb(144, 160, 174)');
+        g.addColorStop(1.0, dry ? 'rgb(218, 228, 236)' : 'rgb(196, 210, 222)');
+      } else if (biome === 'desert') {
+        g.addColorStop(0.0, 'rgb(106, 86, 48)');
+        g.addColorStop(0.48, dry ? 'rgb(154, 128, 76)' : 'rgb(134, 114, 62)');
+        g.addColorStop(1.0, dry ? 'rgb(190, 162, 102)' : 'rgb(168, 144, 86)');
+      } else {
+        g.addColorStop(0.0, 'rgb(64, 70, 38)');
+        g.addColorStop(0.48, dry ? 'rgb(112, 102, 56)' : 'rgb(80, 92, 44)');
+        g.addColorStop(1.0, dry ? 'rgb(138, 124, 68)' : 'rgb(102, 114, 54)');
+      }
       ctx.strokeStyle = g;
       ctx.lineWidth = 1.1 + rnd() * 1.1;
       ctx.lineCap = 'round';
@@ -2798,13 +3379,16 @@ export class WorldBuilder {
       ctx.quadraticCurveTo(bx + lean * 0.44, 256 - h * 0.62, bx + lean, 256 - h);
       ctx.stroke();
     }
+    const padR = biome === 'arctic' ? 164 : biome === 'desert' ? 142 : 80;
+    const padG = biome === 'arctic' ? 178 : biome === 'desert' ? 118 : 88;
+    const padB = biome === 'arctic' ? 190 : biome === 'desert' ? 68 : 46;
     const img = ctx.getImageData(0, 0, 256, 256);
     const d = img.data;
     for (let i = 0; i < d.length; i += 4) {
       if (d[i + 3] < 18) {
-        d[i] = 80;
-        d[i + 1] = 88;
-        d[i + 2] = 46;
+        d[i] = padR;
+        d[i + 1] = padG;
+        d[i + 2] = padB;
       }
     }
     ctx.putImageData(img, 0, 0);
@@ -2820,7 +3404,12 @@ export class WorldBuilder {
     grassMat.roughness = 0.98;
     grassMat.specularIntensity = 0.03;
     grassMat.environmentIntensity = 0.36;
-    grassMat.albedoColor = new Color3(0.76, 0.78, 0.58);
+    grassMat.albedoColor =
+      ACTIVE_MAP.biome === 'arctic'
+        ? new Color3(0.82, 0.88, 0.92)
+        : ACTIVE_MAP.biome === 'desert'
+        ? new Color3(0.96, 0.78, 0.46)
+        : new Color3(0.76, 0.78, 0.58);
     grassMat.maxSimultaneousLights = 2;
 
     const cards: Mesh[] = [];
@@ -2993,7 +3582,12 @@ export class WorldBuilder {
     shrubMat.roughness = 0.94;
     shrubMat.specularIntensity = 0.05;
     shrubMat.environmentIntensity = 0.44;
-    shrubMat.albedoColor = new Color3(0.84, 0.88, 0.74);
+    shrubMat.albedoColor =
+      ACTIVE_MAP.biome === 'arctic'
+        ? new Color3(0.78, 0.86, 0.92)
+        : ACTIVE_MAP.biome === 'desert'
+        ? new Color3(0.84, 0.72, 0.48)
+        : new Color3(0.84, 0.88, 0.74);
     shrubMat.maxSimultaneousLights = 2;
 
     const cards: Mesh[] = [];
@@ -3088,8 +3682,8 @@ export class WorldBuilder {
    * High-Performance Island-Partitioned Thin-Instanced Multi-Species Caspian Forest,
    * Fine-Bladed Wild Meadow Grass, Woodland Shrubs, Photoscanned Poly Haven Boulders, Rocks, Barriers & Crates!
    */
-  private async scatterEnvironmentThinInstances(): Promise<void> {
-    const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
+  private async scatterEnvironmentThinInstances(sync = false): Promise<void> {
+    const yieldFrame = () => (sync ? Promise.resolve() : new Promise<void>((r) => setTimeout(r, 0)));
     let seed = 421337;
     const rand = () => {
       seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -3104,8 +3698,9 @@ export class WorldBuilder {
     ];
 
     const isInsideAirfieldApron = (x: number, z: number): boolean => {
-      const c = Math.cos(0.28);
-      const s = Math.sin(0.28);
+      const dRot = ACTIVE_MAP.dAirfieldRot;
+      const c = Math.cos(dRot);
+      const s = Math.sin(dRot);
       const dx = x - (OBJECTIVES[3].x + 4);
       const dz = z - (OBJECTIVES[3].z - 4);
       const lx = dx * c - dz * s;
@@ -3116,10 +3711,11 @@ export class WorldBuilder {
       const rlx = rdx * c - rdz * s;
       const rlz = rdx * s + rdz * c;
       if (Math.abs(rlx) < 26 && rlz > -82 && rlz < 120) return true;
-      const ruC = Math.cos(-1.52);
-      const ruS = Math.sin(-1.52);
-      const rudx = x - 306;
-      const rudz = z - 340;
+      const ruAf = ACTIVE_MAP.ruAirfield;
+      const ruC = Math.cos(ruAf.rotY);
+      const ruS = Math.sin(ruAf.rotY);
+      const rudx = x - ruAf.x;
+      const rudz = z - ruAf.z;
       const rulx = rudx * ruC - rudz * ruS;
       const rulz = rudx * ruS + rudz * ruC;
       return Math.abs(rulx) < 22 && rulz > -58 && rulz < 125;
@@ -3175,7 +3771,9 @@ export class WorldBuilder {
       return { x: isl.x + lx * c + lz * s, z: isl.z - lx * s + lz * c };
     };
 
-    // 1. Multi-Species Coastal Island Woodland Groves: 240 Conifer Pines + 135 Golden-Autumn Birches across all 7 islands!
+    // 1. Biome-tuned Island Vegetation (Temperate Pine+Birch / Arctic Frosted Spruce / Desert Arid Oasis Junipers!)
+    const maxPines = ACTIVE_MAP.biome === 'desert' ? 42 : ACTIVE_MAP.biome === 'arctic' ? 270 : 240;
+    const maxBirches = ACTIVE_MAP.biome === 'temperate' ? 135 : 0;
     for (let i = 0; i < 2400; i++) {
       const pt = sampleIslandPoint(0.84);
       const x = pt.x;
@@ -3186,19 +3784,20 @@ export class WorldBuilder {
       if (this.terrain.getNormalAtToRef(x, z, this.tmpBuildNorm).y < 0.74) continue;
 
       const rotY = rand() * Math.PI * 2;
-      const sc = 0.80 + rand() * 0.65;
-      const preferBirch = y < 10.5 && rand() < 0.40;
-      if (preferBirch && birchList.length < 135) {
+      const sc = (ACTIVE_MAP.biome === 'desert' ? 0.65 : 0.80) + rand() * 0.60;
+      const preferBirch = maxBirches > 0 && y < 10.5 && rand() < 0.40;
+      if (preferBirch && birchList.length < maxBirches) {
         const col = this.destruction.addCylinderCollider(`tree_birch_${birchList.length + 1}`, x, z, 0.38 * sc, y - 0.5, y + 7.5);
         birchList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc * 0.96, collider: col });
-      } else if (pineList.length < 240) {
+      } else if (pineList.length < maxPines) {
         const col = this.destruction.addCylinderCollider(`tree_pine_${pineList.length + 1}`, x, z, 0.44 * sc, y - 0.5, y + 8.5);
         pineList.push({ pos: new Vector3(x, y - 0.35, z), rotY, scale: sc, collider: col });
       }
-      if (pineList.length >= 240 && birchList.length >= 135) break;
+      if (pineList.length >= maxPines && birchList.length >= maxBirches) break;
     }
 
-    // 2. Woodland Shrubs clustered on dry island slopes
+    // 2. Woodland / Desert Scrub Shrubs clustered on dry island slopes
+    const maxShrubs = ACTIVE_MAP.biome === 'desert' ? 130 : ACTIVE_MAP.biome === 'arctic' ? 75 : 120;
     for (let i = 0; i < 640; i++) {
       const pt = sampleIslandPoint(0.85);
       if (!isClearForProp(pt.x, pt.z, 19, 1.0)) continue;
@@ -3207,7 +3806,7 @@ export class WorldBuilder {
       if (y < 2.2 || y > 18.0) continue;
       if (this.terrain.getNormalAtToRef(pt.x, pt.z, this.tmpBuildNorm).y < 0.80) continue;
       shrubList.push({ pos: new Vector3(pt.x, y - 0.10, pt.z), rotY: rand() * Math.PI * 2, scale: 0.78 + rand() * 0.52 });
-      if (shrubList.length >= 120) break;
+      if (shrubList.length >= maxShrubs) break;
     }
 
     // 3. Photoscanned Poly Haven Coastal Boulders (`ph_boulder`) & Drivable Scatter Rocks (`ph_rock`)
@@ -3245,7 +3844,8 @@ export class WorldBuilder {
       if (boulderList.length >= 44 && rockList.length >= 52) break;
     }
 
-    // 4. Dense Fine-Bladed Windswept Coastal Meadow Grass clustered across all 7 islands (zero-GC getNormalAtToRef!)
+    // 4. Biome-density Windswept Ground Grass clustered across all 7 islands (zero-GC getNormalAtToRef!)
+    const maxGrass = ACTIVE_MAP.biome === 'temperate' ? 6400 : ACTIVE_MAP.biome === 'arctic' ? 450 : 700;
     const usPadX = HQ_SPAWNS.US.x - 18;
     const usPadZ = HQ_SPAWNS.US.z + 16;
     const ruPadX = HQ_SPAWNS.RU.x + 18;
@@ -3269,7 +3869,7 @@ export class WorldBuilder {
         rotY: rand() * Math.PI * 2,
         scale: isCoastal ? 1.14 + rand() * 0.72 : 0.90 + rand() * 0.88,
       });
-      if (grassList.length >= 6400) break;
+      if (grassList.length >= maxGrass) break;
     }
 
     // 5. Destructible Poly Haven Concrete Jersey Barriers & Wooden Military Supply Crates fortifying Objectives A–E!
@@ -3512,11 +4112,28 @@ export class WorldBuilder {
   private setupAmbientF15(): void {
     const inst = this.assets.instantiate('jet_f15', 'flyby_f15', true);
     if (!inst) return;
+    this.assets.normalizeTransform(inst.root, { targetLength: 16, rotY: Math.PI, groundAtZero: false });
+    this.assets.forceUpdateHierarchy(inst.root);
+    let actualMinY = Infinity;
+    for (const m of inst.meshes) {
+      if (m instanceof Mesh && m.getTotalVertices() > 0) {
+        m.refreshBoundingInfo(true, false);
+        const yMin = m.getBoundingInfo().boundingBox.minimumWorld.y;
+        if (yMin < actualMinY) actualMinY = yMin;
+      }
+    }
     const kept: Mesh[] = [];
     const oldMats = new Set<any>();
     for (const m of inst.meshes) {
       const mn = (m.material?.name ?? m.name).toLowerCase();
+      let isGear = false;
+      if (mn.includes('cock_2.0') && m instanceof Mesh && m.getTotalVertices() > 0 && Number.isFinite(actualMinY)) {
+        const bb = m.getBoundingInfo().boundingBox;
+        const cy = (bb.minimumWorld.y + bb.maximumWorld.y) * 0.5 - actualMinY;
+        if (cy < 1.38) isGear = true;
+      }
       if (
+        isGear ||
         mn.includes('cock_2.1') ||
         mn.includes('cock_2.2') ||
         mn.includes('cock_2.3') ||
@@ -3534,8 +4151,6 @@ export class WorldBuilder {
         kept.push(m);
       }
     }
-    this.assets.normalizeTransform(inst.root, { targetLength: 16, rotY: Math.PI, groundAtZero: false });
-    this.assets.forceUpdateHierarchy(inst.root);
     if (kept.length > 0) {
       const flyMat = new PBRMaterial('bf_mil_flyby_f15_pbr', this.scene);
       flyMat.albedoColor = new Color3(0.46, 0.50, 0.54);
@@ -3666,6 +4281,14 @@ export class WorldBuilder {
         const maxD = s.cullR + 155;
         const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 210;
         if (s.mesh.isEnabled() !== show) s.mesh.setEnabled(show);
+      }
+      for (let i = 0; i < this.distantTrunkChunks.length; i++) {
+        const t = this.distantTrunkChunks[i];
+        const dx = camPos.x - t.cx;
+        const dz = camPos.z - t.cz;
+        const maxD = t.cullR + 260;
+        const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 280;
+        if (t.mesh.isEnabled() !== show) t.mesh.setEnabled(show);
       }
       for (let i = 0; i < this.ambientPlumes.length; i++) {
         const p = this.ambientPlumes[i];

@@ -497,6 +497,21 @@
         </div>
       </div>
 
+      <div id="duel-top-bar" class="hidden">
+        <div class="duel-side you">
+          <span class="duel-tag" id="duel-you-tag">YOU • US</span>
+          <span class="duel-score" id="duel-you-score">0</span>
+        </div>
+        <div class="duel-meta">
+          <span class="duel-goal" id="duel-goal-label">FIRST TO 5</span>
+          <span class="duel-link" id="duel-link-label">P2P DIRECT • 0ms</span>
+        </div>
+        <div class="duel-side rival">
+          <span class="duel-score" id="duel-rival-score">0</span>
+          <span class="duel-tag" id="duel-rival-tag">RIVAL • RU</span>
+        </div>
+      </div>
+
       <div id="capture-banner" class="hidden">
         <div class="cap-header">
           <span id="cap-flag-id">B</span>
@@ -894,14 +909,42 @@
   <div id="main-menu" class="hidden">
     <div class="menu-gradient-veil"></div>
     <div class="menu-panel">
-      <div class="menu-eyebrow">TASK FORCE IRON // COMBINED-ARMS CONQUEST</div>
+      <div class="menu-eyebrow">TASK FORCE IRON // COMBINED-ARMS CONQUEST &amp; 1V1 P2P</div>
       <h1 class="menu-logo">BATTLEFIELD<span class="logo-sub">IRON HORIZON</span></h1>
-      <p class="menu-tagline">32-combatant Conquest Large across the 880m Iron Archipelago. Seven bridge-linked islands, Patrol Boats, Warships, diving Submarines, Tanks, Helicopters, Fighter Jets, destructible cover &amp; Comm Tower Levolution.</p>
+      <p class="menu-tagline">32-combatant Conquest Large &amp; direct browser-to-browser 1v1 P2P across three 880m theatres. Land, Air &amp; Naval combat with AI Fighter Jets, custom loadouts, destructible cover &amp; Comm Tower Levolution.</p>
+
+      <div class="menu-map-picker" id="menu-map-picker">
+        <button type="button" class="menu-map-card active" data-map-id="iron_archipelago">
+          <span class="mmc-pip mmc-pip-temp"></span>
+          <span class="mmc-body">
+            <span class="mmc-name">IRON ARCHIPELAGO</span>
+            <span class="mmc-sub">VOLCANIC ISLANDS • 6 BRIDGES</span>
+          </span>
+        </button>
+        <button type="button" class="menu-map-card" data-map-id="frostbite_fjord">
+          <span class="mmc-pip mmc-pip-arctic"></span>
+          <span class="mmc-body">
+            <span class="mmc-name">FROSTBITE FJORD</span>
+            <span class="mmc-sub">ARCTIC GLACIER • ICEBERGS</span>
+          </span>
+        </button>
+        <button type="button" class="menu-map-card" data-map-id="crimson_canyon">
+          <span class="mmc-pip mmc-pip-desert"></span>
+          <span class="mmc-body">
+            <span class="mmc-name">CRIMSON CANYON</span>
+            <span class="mmc-sub">RED-ROCK REFINERY • 8 BRIDGES</span>
+          </span>
+        </button>
+      </div>
 
       <div class="menu-actions">
         <button id="btn-enter-battle" class="btn-primary-bf">
           <span class="btn-label">DEPLOY TO CONQUEST</span>
           <span class="btn-arrow">▸</span>
+        </button>
+        <button type="button" id="btn-enter-p2p" class="btn-p2p-bf">
+          <span class="btn-label">1V1 DUEL (P2P)</span>
+          <span class="btn-arrow">⚡</span>
         </button>
       </div>
 
@@ -943,7 +986,7 @@
         <div class="controls-title">FIELD CONTROLS</div>
         <div class="controls-columns">
           <div><kbd>WASD</kbd><kbd>SPACE</kbd><kbd>CTRL</kbd> Move / Jump &amp; Chute / Crouch</div>
-          <div><kbd>LMB</kbd><kbd>RMB</kbd><kbd>V</kbd><kbd>SCROLL</kbd> Fire / Aim &amp; CLU / Zoom</div>
+          <div><kbd>LMB</kbd><kbd>RMB</kbd><kbd>V</kbd><kbd>SCROLL</kbd> Fire (Land &amp; Swim) / Aim / Zoom</div>
           <div><kbd>1–4</kbd><kbd>G</kbd><kbd>F</kbd> Weapons / Launcher / Gadget / Frag / C4</div>
           <div><kbd>Q</kbd><kbd>E</kbd><kbd>TAB</kbd><kbd>P</kbd> Spot / Vehicle / Score / Pause</div>
           <div class="ctrl-wide"><b>VEHICLES &amp; NAVAL:</b> <kbd>C</kbd> 1P/Periscope • <kbd>ALT</kbd> 360° • <kbd>T</kbd> FLIR • Sub <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Dive • <kbd>X</kbd> Smoke/Decoys</div>
@@ -954,7 +997,115 @@
 
     <div class="menu-live-badge">
       <span class="live-dot"></span>
-      LIVE 32P SKIRMISH IN PROGRESS — IRON ARCHIPELAGO
+      LIVE 32P SKIRMISH IN PROGRESS — <span id="menu-live-map-name">IRON ARCHIPELAGO</span>
+    </div>
+  </div>
+
+  <!-- 1v1 Peer-to-Peer WebRTC Duel Lobby Modal -->
+  <div id="p2p-lobby-modal" class="hidden">
+    <div class="p2p-lobby-card">
+      <div class="p2p-hdr">
+        <div>
+          <div class="p2p-kicker">WEBRTC PEER-TO-PEER // ZERO-SERVER DUEL</div>
+          <h2>1V1 TACTICAL DUEL LOBBY</h2>
+        </div>
+        <button type="button" id="btn-p2p-close" class="p2p-close-btn">✕ CLOSE</button>
+      </div>
+
+      <div class="p2p-status-strip" id="p2p-status-strip">
+        <span class="p2p-status-dot" id="p2p-status-dot"></span>
+        <span id="p2p-status-text">CREATE A ROOM CODE OR ENTER YOUR RIVAL'S CODE TO CONNECT</span>
+      </div>
+
+      <div class="p2p-tabs">
+        <button type="button" class="p2p-tab active" data-p2ptab="room">ROOM CODE (6-CHAR)</button>
+        <button type="button" class="p2p-tab" data-p2ptab="direct">DIRECT CODE (OFFLINE / FIREWALL)</button>
+      </div>
+
+      <!-- Tab 1: Fast 6-Character Room Code (BroadcastChannel + Public WSS Signaling -> Native WebRTC P2P) -->
+      <div id="p2p-pane-room" class="p2p-pane">
+        <div class="p2p-split">
+          <div class="p2p-col">
+            <div class="p2p-col-title">HOST A 1V1 ROOM (TEAM US)</div>
+            <div class="p2p-field">
+              <label for="p2p-map-select">THEATRE MAP</label>
+              <select id="p2p-map-select" class="p2p-select">
+                <option value="iron_archipelago">IRON ARCHIPELAGO (Volcanic Islands)</option>
+                <option value="frostbite_fjord">FROSTBITE FJORD (Arctic Glacier Bay)</option>
+                <option value="crimson_canyon">CRIMSON CANYON (Red-Rock Refinery)</option>
+              </select>
+            </div>
+            <div class="p2p-field">
+              <label>FIRST TO KILLS</label>
+              <div class="seg-group" id="p2p-kills-group">
+                <button type="button" data-kills="5" class="active">5</button>
+                <button type="button" data-kills="10">10</button>
+                <button type="button" data-kills="15">15</button>
+              </div>
+            </div>
+            <button type="button" id="btn-p2p-create" class="btn-p2p-action">CREATE 6-CHAR ROOM CODE</button>
+
+            <div id="p2p-host-code-box" class="p2p-code-box hidden">
+              <div class="p2p-code-label">SHARE THIS CODE WITH YOUR RIVAL</div>
+              <div class="p2p-code-row">
+                <span id="p2p-room-code-display">------</span>
+                <button type="button" id="btn-p2p-copy-code" class="p2p-mini-btn">COPY</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="p2p-col">
+            <div class="p2p-col-title">JOIN A 1V1 ROOM (TEAM RU)</div>
+            <p class="p2p-help">Enter the 6-character code from your friend to link directly via WebRTC DataChannel.</p>
+            <div class="p2p-field">
+              <label for="p2p-join-input">ROOM CODE</label>
+              <input
+                type="text"
+                id="p2p-join-input"
+                class="p2p-code-input"
+                maxlength="6"
+                placeholder="E.G. K7M4P2"
+                autocomplete="off"
+                spellcheck="false"
+              />
+            </div>
+            <button type="button" id="btn-p2p-join" class="btn-p2p-action secondary">JOIN ROOM ▸</button>
+            <div class="p2p-guest-summary hidden" id="p2p-guest-summary">
+              <div class="p2p-gs-row"><span>MAP:</span><strong id="p2p-guest-map">IRON ARCHIPELAGO</strong></div>
+              <div class="p2p-gs-row"><span>GOAL:</span><strong id="p2p-guest-kills">FIRST TO 5 KILLS</strong></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2: 100% Serverless Manual WebRTC Offer / Answer Code (Works even with zero brokers / strict firewalls!) -->
+      <div id="p2p-pane-direct" class="p2p-pane hidden">
+        <div class="p2p-split">
+          <div class="p2p-col">
+            <div class="p2p-col-title">HOST (TEAM US): OFFER → APPLY ANSWER</div>
+            <button type="button" id="btn-p2p-gen-offer" class="btn-p2p-action">1. GENERATE OFFER CODE (BF1)</button>
+            <textarea id="p2p-offer-out" class="p2p-textarea" rows="2" readonly placeholder="Your BF1-... offer code will appear here"></textarea>
+            <button type="button" id="btn-p2p-copy-offer" class="p2p-mini-btn">COPY OFFER CODE</button>
+            <textarea id="p2p-answer-in" class="p2p-textarea" rows="2" placeholder="3. Paste rival's BF2-... answer code here"></textarea>
+            <button type="button" id="btn-p2p-apply-answer" class="btn-p2p-action">4. LINK DIRECT P2P ▸</button>
+          </div>
+          <div class="p2p-col">
+            <div class="p2p-col-title">GUEST (TEAM RU): OFFER → ANSWER</div>
+            <textarea id="p2p-offer-in" class="p2p-textarea" rows="2" placeholder="1. Paste Host's BF1-... offer code here"></textarea>
+            <button type="button" id="btn-p2p-gen-answer" class="btn-p2p-action secondary">2. CREATE ANSWER CODE (BF2)</button>
+            <textarea id="p2p-answer-out" class="p2p-textarea" rows="2" readonly placeholder="Send this BF2-... code back to Host"></textarea>
+            <button type="button" id="btn-p2p-copy-answer" class="p2p-mini-btn">COPY ANSWER CODE</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="p2p-footer">
+        <button type="button" id="btn-p2p-disconnect" class="p2p-mini-btn hidden">DISCONNECT</button>
+        <button type="button" id="btn-p2p-start" class="btn-primary-bf" disabled>
+          <span class="btn-label" id="p2p-start-label">WAITING FOR RIVAL CONNECTION...</span>
+          <span class="btn-arrow">▸</span>
+        </button>
+      </div>
     </div>
   </div>
 

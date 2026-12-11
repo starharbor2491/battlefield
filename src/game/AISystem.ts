@@ -16,6 +16,7 @@ import {
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
   BridgeDef,
   ClassId,
@@ -86,15 +87,6 @@ export interface BotAgent {
   stridePhase: number;
 }
 
-const NAVAL_PATROL_WAYPOINTS: ReadonlyArray<{ x: number; z: number }> = [
-  { x: -80, z: -240 }, // South-West Deep Strait (between US_HQ, A, C, D)
-  { x: 60, z: -295 },  // South Ocean Channel (south of Airfield D)
-  { x: 305, z: -20 },  // East Pelagic Strait (between D, E, RU_HQ)
-  { x: 55, z: 285 },   // North-East Channel (between B, E, RU_HQ)
-  { x: -305, z: 75 },  // West Deep Ocean (between A & B)
-  { x: -95, z: 52 },   // Inner Archipelago Basin (between A, B, C)
-];
-
 /**
  * 31-Bot Combined-Arms Tactical Battlefield AI (16v16 = 32 Total Combatants!):
  * - Every bot uses our real rigged, animated Mixamo Soldier.glb (`Idle`, `Walk`, `Run`)
@@ -131,6 +123,9 @@ export class AISystem {
   private tmpProbeEnd = new Vector3();
   private tmpWalkSurfA = { y: 0, onBridge: false };
   private tmpWalkSurfB = { y: 0, onBridge: false };
+  public enemyShotsTotal = 0;
+  public enemyShotsIntentionalMiss = 0;
+  public active = true;
   private cachedHitTargets: HitTargetSoldier[] = [];
   private activeOnBotKilled:
     | ((victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => void)
@@ -138,6 +133,34 @@ export class AISystem {
   private activeOnPlayerHitBot:
     | ((bot: BotAgent, dmg: number, headshot: boolean, killed: boolean) => void)
     | null = null;
+
+  /**
+   * Deliberately deflects enemy AI shots 50% of the time (1/2 of all shots) outside the target's hitbox
+   * so enemy gunfights/armor/aircraft produce thrilling near-miss tracers & splashes instead of laser aimbots!
+   */
+  private applyEnemyIntentionalMiss(
+    botTeam: Team,
+    playerTeam: Team,
+    aimDir: Vector3,
+    isHeavyOrdnance = false
+  ): void {
+    if (botTeam === playerTeam) return;
+    this.enemyShotsTotal++;
+    if (Math.random() >= 0.5) return;
+    this.enemyShotsIntentionalMiss++;
+    const side = Math.random() < 0.5 ? 1 : -1;
+    const hLen = Math.hypot(aimDir.x, aimDir.z);
+    const rx = hLen > 0.001 ? -aimDir.z / hLen : 1;
+    const rz = hLen > 0.001 ? aimDir.x / hLen : 0;
+    const missYaw = isHeavyOrdnance ? 0.13 + Math.random() * 0.08 : 0.095 + Math.random() * 0.065;
+    const missPitch = (Math.random() - 0.32) * (isHeavyOrdnance ? 0.085 : 0.055);
+    aimDir.x += rx * side * Math.sin(missYaw);
+    aimDir.z += rz * side * Math.sin(missYaw);
+    aimDir.y += missPitch;
+    aimDir.normalize();
+  }
+
+  public readonly botShadowCasters: Mesh[] = [];
 
   constructor(
     private scene: Scene,
@@ -209,6 +232,7 @@ export class AISystem {
 
   /** Precomputes zero-GC BFS shortest-bridge next-hop table between every pair of the 7 archipelago islands. */
   private buildIslandBridgeGraph(): void {
+    this.nextBridgeTable.clear();
     const adj = new Map<IslandId, Array<{ next: IslandId; bridge: BridgeDef }>>();
     for (const isl of ISLAND_DEFS) adj.set(isl.id, []);
     for (const b of ARCHIPELAGO_BRIDGES) {
@@ -228,6 +252,39 @@ export class AISystem {
           queue.push({ node: edge.next, firstBridge: first });
         }
       }
+    }
+  }
+
+  /** Rebuilds the island bridge graph and resets all bots onto the newly selected map! */
+  public onMapChanged(): void {
+    this.buildIslandBridgeGraph();
+    this.reset();
+    if (!this.active) {
+      this.setActive(false);
+    }
+  }
+
+  /** Enables or completely pauses/hides all 31 AI bots (disabled during 1v1 P2P duels!). */
+  public setActive(enabled: boolean): void {
+    this.active = enabled;
+    for (let i = 0; i < this.bots.length; i++) {
+      const bot = this.bots[i];
+      if (!enabled) {
+        if (bot.vehicle) {
+          if (bot.vehicle.driverId === bot.id) bot.vehicle.driverId = null;
+          bot.vehicle = null;
+        }
+        bot.alive = false;
+        bot.stats.alive = false;
+        bot.root.setEnabled(false);
+        bot.idleAnim?.stop();
+        bot.walkAnim?.stop();
+        bot.runAnim?.stop();
+        bot.animPaused = true;
+      }
+    }
+    if (enabled) {
+      this.reset();
     }
   }
 
@@ -535,7 +592,10 @@ export class AISystem {
             visorMesh = m;
           } else {
             if (bodyMat) m.material = bodyMat;
-            if (idx < 1) this.shadowCasters.push(m);
+            if (idx < 1) {
+              this.shadowCasters.push(m);
+              this.botShadowCasters.push(m);
+            }
           }
           if (oldMat && oldMat !== m.material) {
             oldMat.dispose(false, false);
@@ -635,7 +695,7 @@ export class AISystem {
       vehStuckTimer: 0,
       vehRecoverTimer: 0,
       vehRecoverSteer: idx % 2 === 0 ? 1 : -1,
-      navalWaypointIdx: idx % NAVAL_PATROL_WAYPOINTS.length,
+      navalWaypointIdx: idx % ACTIVE_MAP.navalWaypoints.length,
       avoidSide: idx % 2 === 0 ? 1 : -1,
       avoidTimer: 0,
       detourPos: spawn.clone(),
@@ -920,6 +980,7 @@ export class AISystem {
     camPos?: Vector3,
     isOverview = false
   ): void {
+    if (!this.active) return;
     const cullOrigin = camPos ?? playerPos;
     const submergedCam = cullOrigin.y < -3.5;
     const botCullDist = submergedCam ? 38 : isOverview ? 72 : isZoomed ? 185 : 96;
@@ -1004,7 +1065,18 @@ export class AISystem {
           if (padAlreadyAiCrewed) continue;
           if (v.isExtraClone && liveForPad >= 2) continue;
 
-          if (v.type === 'helicopter') {
+          if (v.type === 'jet') {
+            const canPilotJet =
+              (v.homeTeam === 'RU' && bot.id === 'ru_bot_5' && elapsedSec > 2.5) ||
+              (v.homeTeam === 'US' && bot.id === 'us_bot_5' && elapsedSec > 55);
+            if (canPilotJet) {
+              v.driverId = bot.id;
+              v.team = bot.stats.team;
+              bot.vehicle = v;
+              bot.root.setEnabled(false);
+              break;
+            }
+          } else if (v.type === 'helicopter') {
             const canPilotHeli =
               (v.homeTeam === 'RU' && bot.id === 'ru_bot_1') ||
               (v.homeTeam === 'US' && bot.id === 'us_bot_1' && elapsedSec > 45);
@@ -1055,7 +1127,9 @@ export class AISystem {
         bot.scanTimer = 0.20 + (bi % 5) * 0.015;
         let found = false;
         let bestDist = bot.vehicle
-          ? bot.vehicle.type === 'warship'
+          ? bot.vehicle.type === 'jet'
+            ? 295
+            : bot.vehicle.type === 'warship'
             ? 215
             : isNavalVehicle(bot.vehicle.type) || bot.vehicle.type === 'helicopter'
             ? 180
@@ -1116,6 +1190,7 @@ export class AISystem {
                   this.tmpTargetEye.z - this.tmpEye.z
                 )
                 .normalize();
+              this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
               bot.yaw = Math.atan2(this.tmpAim.x, this.tmpAim.z);
               bot.rpgCooldown = 7.5 + Math.random() * 4.5;
               this.tmpOrigin.set(
@@ -1146,7 +1221,7 @@ export class AISystem {
         }
       }
 
-      // AI COMBINED-ARMS VEHICLE COMMANDERS (Tanks, Jeeps, CAS Helicopters, Patrol Boats, Warships & Submarines!)
+      // AI COMBINED-ARMS VEHICLE COMMANDERS (Fighter Jets, CAS Helicopters, Naval Fleet, Tanks & Jeeps!)
       if (bot.vehicle) {
         const v = bot.vehicle;
         if (!v.alive) {
@@ -1173,8 +1248,90 @@ export class AISystem {
         }
         bot.position.copyFrom(v.position);
 
+        if (v.type === 'jet') {
+          // AI Fighter Pilot (Su-35S Flanker / F-16C Falcon): runway takeoff, air-to-air dogfights, CAS strafing & flare defense!
+          if (v.cmCooldown <= 0) {
+            const incD = this.ballistics.getIncomingMissileDistance(v.id, v.position);
+            if (incD > 0 && incD < 115) {
+              this.vehicles.triggerCountermeasure(v);
+            }
+          }
+          let jetTargetPos: Vector3 | null = null;
+          let jetTargetDist = 310;
+          let isAirTarget = false;
+          const vehs = this.vehicles.vehicles;
+          for (let vi = 0; vi < vehs.length; vi++) {
+            const ev = vehs[vi];
+            if (!ev.alive || !ev.driverId || ev.team === bot.stats.team) continue;
+            if (ev.type === 'submarine' && ev.subDepth > 2.5) continue;
+            const d = Vector3.Distance(v.position, ev.position);
+            const priorityDist = ev.type === 'jet' || ev.type === 'helicopter' ? d * 0.62 : d;
+            if (d > 55 && d < 320 && priorityDist < jetTargetDist) {
+              jetTargetDist = priorityDist;
+              jetTargetPos = ev.position;
+              isAirTarget = ev.type === 'jet' || ev.type === 'helicopter';
+            }
+          }
+          if (!jetTargetPos && hasNearestEnemy && nearestEnemyDist > 60 && nearestEnemyDist < 260) {
+            jetTargetPos = this.tmpNearestPos;
+            jetTargetDist = nearestEnemyDist;
+          }
+
+          const orbitAngle = elapsedSec * 0.24 + (v.homeTeam === 'RU' ? 0.4 : Math.PI + 0.4);
+          const patrolX = Math.cos(orbitAngle) * 260;
+          const patrolZ = Math.sin(orbitAngle) * 235;
+          let desiredYaw = Math.atan2(patrolX - v.position.x, patrolZ - v.position.z);
+          let desiredAlt = 112 + Math.sin(elapsedSec * 0.45 + (v.homeTeam === 'RU' ? 0 : 2)) * 26;
+          let desiredSpd = 60;
+          let useAfterburner = !v.hasLiftedOff;
+
+          if (v.hasLiftedOff && jetTargetPos) {
+            const realDist = Vector3.Distance(v.position, jetTargetPos);
+            const toTgtYaw = Math.atan2(jetTargetPos.x - v.position.x, jetTargetPos.z - v.position.z);
+            const angleToTgt = Math.abs(Math.atan2(Math.sin(toTgtYaw - v.yaw), Math.cos(toTgtYaw - v.yaw)));
+            if (realDist > 92) {
+              desiredYaw = toTgtYaw;
+              desiredAlt = isAirTarget
+                ? Math.max(68, Math.min(220, jetTargetPos.y + 8))
+                : Math.max(72, jetTargetPos.y + 42);
+              desiredSpd = isAirTarget ? 72 : 64;
+              useAfterburner = isAirTarget || realDist > 190;
+            } else {
+              desiredAlt = 135;
+              desiredSpd = 70;
+              useAfterburner = true;
+            }
+
+            if (realDist > 75 && realDist < 265 && angleToTgt < 0.36) {
+              this.tmpAim
+                .set(
+                  jetTargetPos.x - v.position.x,
+                  jetTargetPos.y + (isAirTarget ? 0.5 : 1.5) - v.position.y,
+                  jetTargetPos.z - v.position.z
+                )
+                .normalize();
+              if (v.secondaryCooldown <= 0 && v.rocketsAmmo > 0 && realDist > 115) {
+                this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
+                this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
+              } else if (v.primaryCooldown <= 0) {
+                this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
+                this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
+              }
+            }
+          }
+
+          this.vehicles.flyJetAI(v, dt, desiredYaw, desiredAlt, desiredSpd, useAfterburner);
+          continue;
+        }
+
         if (v.type === 'helicopter') {
-          // Sweeping CAS Attack Helicopter patrol orbit across the 880m Iron Archipelago!
+          // Sweeping CAS Attack Helicopter patrol orbit across the theater!
+          if (v.cmCooldown <= 0) {
+            const incD = this.ballistics.getIncomingMissileDistance(v.id, v.position);
+            if (incD > 0 && incD < 95) {
+              this.vehicles.triggerCountermeasure(v);
+            }
+          }
           const orbitAngle = elapsedSec * 0.18 + (v.homeTeam === 'RU' ? 0 : Math.PI);
           const orbitX = Math.cos(orbitAngle) * 215;
           const orbitZ = Math.sin(orbitAngle) * 185;
@@ -1198,18 +1355,20 @@ export class AISystem {
                 this.tmpNearestPos.z - v.position.z
               )
               .normalize();
+            this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
             this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
           }
           continue;
         }
 
         if (isNavalVehicle(v.type)) {
-          // AI Naval Captain: navigates deep shipping channels around islands & under bridges, engaging enemy vessels & shores!
-          const wp = NAVAL_PATROL_WAYPOINTS[bot.navalWaypointIdx % NAVAL_PATROL_WAYPOINTS.length];
-          const dxW = wp.x - v.position.x;
-          const dzW = wp.z - v.position.z;
+          // AI Naval Captain: navigates deep shipping channels around islands & under bridges on the active map!
+          const mapWps = ACTIVE_MAP.navalWaypoints;
+          const wp = mapWps[bot.navalWaypointIdx % mapWps.length];
+          const dxW = wp[0] - v.position.x;
+          const dzW = wp[1] - v.position.z;
           if (Math.hypot(dxW, dzW) < 42) {
-            bot.navalWaypointIdx = (bot.navalWaypointIdx + 1) % NAVAL_PATROL_WAYPOINTS.length;
+            bot.navalWaypointIdx = (bot.navalWaypointIdx + 1) % mapWps.length;
           }
           const desiredYaw = Math.atan2(dxW, dzW);
           const diffW = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
@@ -1309,8 +1468,10 @@ export class AISystem {
             v.turretPitch = Math.atan2(this.tmpToEnemy.y, Math.hypot(this.tmpToEnemy.x, this.tmpToEnemy.z));
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
             if (v.primaryCooldown <= 0) {
+              this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
               this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
             } else if (v.secondaryCooldown <= 0 && targetDist < 140) {
+              this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
               this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
             }
           } else {
@@ -1434,9 +1595,11 @@ export class AISystem {
           v.turretPitch = Math.atan2(this.tmpToEnemy.y, Math.hypot(this.tmpToEnemy.x, this.tmpToEnemy.z));
           if (nearestEnemyDist < 130 && v.primaryCooldown <= 0) {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
+            this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
             this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
           } else if (v.type === 'tank' && nearestEnemyDist < 80 && v.secondaryCooldown <= 0) {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
+            this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, false);
             this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
           }
         } else {
@@ -1530,6 +1693,7 @@ export class AISystem {
           this.tmpAim.y += (Math.random() - 0.5) * spread * 0.75 + nearestEnemyDist * 0.0005;
           this.tmpAim.z += (Math.random() - 0.5) * spread;
           this.tmpAim.normalize();
+          this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, false);
 
           this.tmpOrigin.set(
             bot.position.x + this.tmpAim.x * 0.85,

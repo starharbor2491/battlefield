@@ -655,8 +655,9 @@ export class AssetManager {
       }
 
       // Pre-allocate unique Geometry per island chunk BEFORE any thinInstanceSetBuffer call!
-      // (Babylon stores thin-instance vertex buffers on Mesh._geometry — sharing Geometry across
-      // chunks of different instance counts causes out-of-bounds GPU matrix reads & exploded tris!)
+      // (Babylon stores thin-instance vertex buffers on Mesh._geometry — EVERY chunk including
+      // firstGroup MUST isolate its Geometry from the AssetContainer template so map switches
+      // never inherit stale thin-instance buffers or crash Geometry.copy()!)
       const chunkEntries: [string, typeof transforms, Mesh][] = [];
       let firstGroup = true;
       for (const [gid, gList] of groups) {
@@ -664,6 +665,7 @@ export class AssetManager {
         if (firstGroup) {
           targetMesh = mesh;
           targetMesh.name = `${mesh.name}_${gid}`;
+          targetMesh.makeGeometryUnique();
         } else {
           targetMesh = mesh.clone(`${mesh.name}_${gid}`, null, true)!;
           targetMesh.makeGeometryUnique();
@@ -735,6 +737,7 @@ export class AssetManager {
       mesh.rotationQuaternion = null;
       mesh.rotation.set(0, 0, 0);
       mesh.scaling.set(1, 1, 1);
+      mesh.makeGeometryUnique();
 
       const matBuffer = new Float32Array(transforms.length * 16);
       for (let i = 0; i < transforms.length; i++) {

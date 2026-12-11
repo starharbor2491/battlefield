@@ -27,6 +27,8 @@ import {
   JET_CEILING_START,
   MAP_HALF,
   PlayerLoadout,
+  Team,
+  VehicleType,
   WEAPONS,
   WeaponDef,
   getDefaultLoadout,
@@ -203,6 +205,76 @@ export class PlayerController {
   public onPlayerDied?: (recap: DeathRecapInfo) => void;
   public onCallAirstrike?: (targetPos: Vector3) => boolean;
   public onDetonateC4?: () => number;
+  public onLocalFire?: (
+    origin: Vector3,
+    dir: Vector3,
+    wpnId: string,
+    vehType?: VehicleType,
+    isSec?: boolean
+  ) => void;
+  public resolveRemoteAttacker?: () => { name: string; team: Team; hp: number; maxHp: number; pos: Vector3 | null; inVehicle: boolean };
+
+  public setTeam(team: Team, name?: string): void {
+    this.stats.team = team;
+    this.stats.name = name ?? (team === 'US' ? 'YOU (US)' : 'YOU (RU)');
+    if (this.cachedHitTarget) this.cachedHitTarget.team = team;
+  }
+
+  /** Applies authoritative incoming damage from a 1v1 P2P rival over WebRTC! */
+  public applyRemoteDamage(
+    damage: number,
+    weaponName: string,
+    headshot: boolean,
+    distM: number,
+    attackerPos: Vector3,
+    killerName: string,
+    killerTeam: Team,
+    killerHp: number
+  ): void {
+    if (!this.alive) return;
+    if (this.currentVehicle && this.currentVehicle.alive) {
+      this.currentVehicle.hp -= damage;
+      this.damageFlash = 0.55;
+      this.addScreenShake(0.32);
+      if (this.currentVehicle.hp <= 0) {
+        this.currentVehicle.lastAttackerId = 'remote_peer';
+        this.currentVehicle.lastWeaponName = weaponName;
+      }
+      return;
+    }
+    this.hp -= damage;
+    this.damageFlash = 0.85;
+    this.outOfCombatTimer = 0;
+    this.addScreenShake(headshot ? 0.42 : 0.28);
+    const toAtt = attackerPos.subtract(this.position);
+    const incomingYaw = Math.atan2(toAtt.x, toAtt.z);
+    this.lastDamageAngle = incomingYaw - this.yaw;
+    this.lastDamageTimer = 1.2;
+    this.pushDamageDirection(incomingYaw);
+
+    if (this.hp <= 0) {
+      this.hp = 0;
+      this.alive = false;
+      this.stats.alive = false;
+      this.stats.deaths++;
+      this.forceLeaveVehicle();
+      this.clearInputs();
+      this.viewModel.setVisible(false);
+      this.releasePointerLock();
+      this.onPlayerDied?.({
+        killerName,
+        killerTeam,
+        weaponName,
+        distanceMeters: Math.round(distM),
+        killerHp: Math.max(0, Math.round(killerHp)),
+        killerMaxHp: 100,
+        headshot,
+        isVehicleKill: false,
+        isSelfKill: false,
+        killerPos: attackerPos.clone(),
+      });
+    }
+  }
 
   public get armedC4Count(): number {
     return this.ballistics.getPlayerC4Count();
@@ -245,7 +317,7 @@ export class PlayerController {
   ) {
     this.cachedHitTarget = {
       id: 'player',
-      team: 'US',
+      team: this.stats.team,
       position: this.position,
       radius: 0.55,
       height: 1.82,
@@ -275,7 +347,7 @@ export class PlayerController {
           if (attackerId === 'player') {
             this.onPlayerDied?.({
               killerName: this.stats.name,
-              killerTeam: 'US',
+              killerTeam: this.stats.team,
               weaponName,
               distanceMeters: 0,
               killerHp: 0,
@@ -285,13 +357,29 @@ export class PlayerController {
               isSelfKill: true,
               killerPos: null,
             });
+          } else if (attackerId === 'remote_peer' && this.resolveRemoteAttacker) {
+            const r = this.resolveRemoteAttacker();
+            const distM = r.pos ? Math.round(Vector3.Distance(this.position, r.pos)) : 0;
+            this.onPlayerDied?.({
+              killerName: r.name,
+              killerTeam: r.team,
+              weaponName,
+              distanceMeters: distM,
+              killerHp: Math.max(0, Math.round(r.hp)),
+              killerMaxHp: r.maxHp,
+              headshot: hs,
+              isVehicleKill: r.inVehicle,
+              isSelfKill: false,
+              killerPos: r.pos,
+            });
           } else {
             const bot = this.ai.bots.find((b) => b.id === attackerId);
             const kPos = bot ? bot.position.clone() : null;
             const distM = kPos ? Math.round(Vector3.Distance(this.position, kPos)) : 0;
+            const fallbackEnemy: Team = this.stats.team === 'US' ? 'RU' : 'US';
             this.onPlayerDied?.({
               killerName: bot ? bot.stats.name : 'ENEMY FORCES',
-              killerTeam: bot ? bot.stats.team : 'RU',
+              killerTeam: bot ? bot.stats.team : fallbackEnemy,
               weaponName,
               distanceMeters: distM,
               killerHp: bot ? Math.max(0, Math.round(bot.hp)) : 100,
@@ -422,9 +510,7 @@ export class PlayerController {
       else if (e.code === 'KeyQ') this.trySpotTarget();
       else if (e.code === 'KeyE') this.tryToggleVehicle();
       else if (e.code === 'KeyV' && !this.currentVehicle) {
-        if (!this.isSwimming) {
-          this.isAdsToggled = !this.isAdsToggled;
-        }
+        this.isAdsToggled = !this.isAdsToggled;
       } else if (e.code === 'KeyC') {
         if (this.currentVehicle) {
           this.currentVehicle.isFirstPersonCam = !this.currentVehicle.isFirstPersonCam;
@@ -475,8 +561,19 @@ export class PlayerController {
       } else if (e.code === 'Space') {
         if (!this.currentVehicle) {
           if (this.isSwimming) {
-            // Swim boost upward onto low riverbanks
-            this.velocity.y = 4.6;
+            const pierClimb = this.terrain.getNearPierClimbPoint(this.position.x, this.position.z);
+            if (pierClimb) {
+              // Smooth tactical water-to-pier mantle vault onto the +1.45m concrete pier deck!
+              this.position.set(pierClimb.x, pierClimb.y, pierClimb.z);
+              this.velocity.set(0, 0, 0);
+              this.isSwimming = false;
+              this.grounded = true;
+              this.isCrouching = false;
+              this.audio.playWaterSplash(0);
+            } else {
+              // Swim boost upward onto low riverbanks & beaches
+              this.velocity.y = 4.8;
+            }
           } else if (this.grounded || this.coyoteTimer > 0) {
             this.velocity.y = 7.4;
             this.grounded = false;
@@ -514,7 +611,7 @@ export class PlayerController {
       if (!(target instanceof Element)) return false;
       return Boolean(
         target.closest(
-          'button, input, select, textarea, a, label, #main-menu, #deploy-screen, #pause-menu, #gameover-screen, #scoreboard, #loading-screen'
+          'button, input, select, textarea, a, label, #main-menu, #deploy-screen, #pause-menu, #gameover-screen, #scoreboard, #loading-screen, #p2p-lobby-modal, #death-overlay'
         )
       );
     };
@@ -943,7 +1040,7 @@ export class PlayerController {
   }
 
   public startReload(): void {
-    if (this.currentVehicle || this.isReloading || this.isSwimming) return;
+    if (this.currentVehicle || this.isReloading) return;
     const slot = this.getActiveSlot();
     if (slot.mag >= slot.def.magSize || slot.reserve <= 0) return;
     this.isReloading = true;
@@ -955,7 +1052,7 @@ export class PlayerController {
   }
 
   public useClassGadget(): void {
-    if (this.currentVehicle || this.isSwimming) return;
+    if (this.currentVehicle) return;
     const gid = this.activeLoadout.gadgetId;
     const gdef = GADGET_DEFS[gid];
     const gadgetKeyLabel = this.slots.length > 2 ? '[4]' : '[3]';
@@ -968,18 +1065,22 @@ export class PlayerController {
       if (this.gadgetCharges > 0) {
         this.gadgetCharges--;
         const dir = this.getAimDirection();
+        const throwOrigin = this.camera.position.clone();
+        if (this.isSwimming) throwOrigin.y = Math.max(throwOrigin.y, this.terrain.waterLevel + 0.2);
         this.ballistics.throwC4(
-          this.camera.position.clone(),
+          throwOrigin,
           dir,
           'player',
-          'US',
+          this.stats.team,
           this.vehicles.getHitTargets()
         );
-        const hasNearbyAmmo = this.deployedGadgets.some(
-          (g) => g.kind === 'ammo' && Vector3.Distance(g.position, this.position) < 8.0
-        );
-        if (!hasNearbyAmmo) {
-          this.spawnFieldGadget('ammo');
+        if (!this.isSwimming) {
+          const hasNearbyAmmo = this.deployedGadgets.some(
+            (g) => g.kind === 'ammo' && Vector3.Distance(g.position, this.position) < 8.0
+          );
+          if (!hasNearbyAmmo) {
+            this.spawnFieldGadget('ammo');
+          }
         }
         this.onScoreEvent?.(`C4 PLANTED ([F] DETONATE • ${gadgetKeyLabel} PLANT MORE)`, 25);
         this.audio.playSpotChirp();
@@ -993,7 +1094,7 @@ export class PlayerController {
       let bestVeh: VehicleInstance | null = null;
       let bestDist = 11.5;
       for (const v of this.vehicles.vehicles) {
-        if (!v.alive || v.team === 'RU' || v.hp >= v.maxHp) continue;
+        if (!v.alive || (v.team && v.team !== this.stats.team) || v.hp >= v.maxHp) continue;
         const d = Vector3.Distance(this.position, v.position) - v.radius * 0.65;
         if (d < bestDist) {
           bestDist = d;
@@ -1022,14 +1123,47 @@ export class PlayerController {
     this.gadgetCooldown = gdef.cooldown;
 
     if (gid === 'medkit') {
-      this.spawnFieldGadget('medkit');
-      this.onScoreEvent?.('MEDIC BAG DEPLOYED', 25);
+      if (this.isSwimming) {
+        if (this.hp >= this.maxHp - 0.5) {
+          this.onScoreEvent?.('HEALTH ALREADY FULL', 0);
+          this.gadgetCharges++;
+          this.gadgetCooldown = 0;
+          return;
+        }
+        const healed = Math.round(Math.min(this.maxHp - this.hp, 45));
+        this.hp = Math.min(this.maxHp, this.hp + 45);
+        this.onScoreEvent?.(`FIELD MEDKIT APPLIED (+${healed} HP)`, 25);
+      } else {
+        this.spawnFieldGadget('medkit');
+        this.onScoreEvent?.('MEDIC BAG DEPLOYED', 25);
+      }
       this.audio.playSpotChirp();
     } else if (gid === 'ammo') {
-      this.spawnFieldGadget('ammo');
-      this.onScoreEvent?.('AMMO BOX DEPLOYED', 25);
+      if (this.isSwimming) {
+        const needsAmmo = this.slots.some((s) => s.reserve < s.def.reserveAmmo) || this.grenades < 3;
+        if (!needsAmmo) {
+          this.onScoreEvent?.('AMMO ALREADY FULL', 0);
+          this.gadgetCharges++;
+          this.gadgetCooldown = 0;
+          return;
+        }
+        for (const s of this.slots) {
+          s.reserve = Math.min(s.def.reserveAmmo, s.reserve + s.def.magSize);
+        }
+        this.grenades = Math.min(3, this.grenades + 1);
+        this.onScoreEvent?.('AMMO RESUPPLIED IN WATER', 25);
+      } else {
+        this.spawnFieldGadget('ammo');
+        this.onScoreEvent?.('AMMO BOX DEPLOYED', 25);
+      }
       this.audio.playSpotChirp();
     } else if (gid === 'beacon') {
+      if (this.isSwimming) {
+        this.onScoreEvent?.('T-UGS REQUIRES DRY LAND', 0);
+        this.gadgetCharges++;
+        this.gadgetCooldown = 0;
+        return;
+      }
       this.spawnFieldGadget('beacon');
       this.onScoreEvent?.('T-UGS MOTION RADAR ONLINE', 50);
       this.audio.playSpotChirp();
@@ -1178,17 +1312,19 @@ export class PlayerController {
   }
 
   public throwFragGrenade(): void {
-    if (this.currentVehicle || this.isSwimming || this.grenades <= 0) return;
+    if (this.currentVehicle || this.grenades <= 0) return;
     this.grenades--;
     const dir = this.getAimDirection().add(new Vector3(0, 0.22, 0)).normalize();
+    const origin = this.camera.position.add(dir.scale(0.8));
+    if (this.isSwimming) origin.y = Math.max(origin.y, this.terrain.waterLevel + 0.18);
     this.ballistics.spawn({
-      origin: this.camera.position.add(dir.scale(0.8)),
+      origin,
       direction: dir,
       speed: 24,
       gravityScale: 1.5,
       damage: 145,
       headshotMult: 1.0,
-      team: 'US',
+      team: this.stats.team,
       ownerId: 'player',
       weaponName: 'M67 FRAG',
       kind: 'grenade',
@@ -1207,7 +1343,7 @@ export class PlayerController {
     let spottedSomething = false;
 
     for (const bot of this.ai.bots) {
-      if (!bot.alive || bot.stats.team === 'US') continue;
+      if (!bot.alive || bot.stats.team === this.stats.team) continue;
       const toBot = bot.position.add(new Vector3(0, 1.3, 0)).subtract(camPos);
       const dist = toBot.length();
       if (dist > 220) continue;
@@ -1217,7 +1353,7 @@ export class PlayerController {
       }
     }
     for (const v of this.vehicles.vehicles) {
-      if (!v.alive || v.team === 'US') continue;
+      if (!v.alive || v.team === this.stats.team) continue;
       const toV = v.position.add(new Vector3(0, 1.6, 0)).subtract(camPos);
       const dist = toV.length();
       if (dist > 260) continue;
@@ -1243,7 +1379,7 @@ export class PlayerController {
       v.driverId = null;
       v.team = null;
       v.lastPilotId = 'player';
-      v.lastPilotTeam = 'US';
+      v.lastPilotTeam = this.stats.team;
       v.pilotLingerTimer = 22.0;
       v.isFirstPersonCam = false;
       v.isThermalOptic = false;
@@ -1373,7 +1509,7 @@ export class PlayerController {
       this.lastDamageTimer = 0;
       this.damageFlash = 0;
       this.suppression = 0;
-      this.viewModel.setVisible(!this.isSwimming);
+      this.viewModel.setVisible(true);
       this.audio.updateVehicleEngine('none', 0);
       return;
     }
@@ -1414,14 +1550,16 @@ export class PlayerController {
       this.currentVehicle.isThermalOptic = false;
     }
 
-    // Eject ANY previous AI driver (friendly OR hostile RU!) cleanly beside the hull with full OBB collision check!
+    // Prevent boarding a vehicle currently driven by the live 1v1 P2P rival!
+    if (veh.driverId === 'remote_peer') return;
     const prevDriverId = veh.driverId;
-    const wasEnemyVeh = veh.team === 'RU';
+    const enemyTeam: Team = this.stats.team === 'US' ? 'RU' : 'US';
+    const wasEnemyVeh = veh.team === enemyTeam;
     let hijackedEnemyBot = false;
     if (prevDriverId && prevDriverId !== 'player') {
       const bot = this.ai.bots.find((b) => b.id === prevDriverId);
       if (bot) {
-        if (bot.stats.team === 'RU') hijackedEnemyBot = true;
+        if (bot.stats.team === enemyTeam) hijackedEnemyBot = true;
         bot.vehicle = null;
         const sideD = Math.max(veh.halfWidth, 1.5) + 2.3;
         const rawEx = Math.max(-MAP_HALF + 10, Math.min(MAP_HALF - 10, veh.position.x + Math.cos(veh.yaw) * sideD));
@@ -1447,9 +1585,9 @@ export class PlayerController {
     }
 
     veh.driverId = 'player';
-    veh.team = 'US';
+    veh.team = this.stats.team;
     veh.lastPilotId = 'player';
-    veh.lastPilotTeam = 'US';
+    veh.lastPilotTeam = this.stats.team;
     veh.pilotLingerTimer = 0;
     veh.turretYaw = veh.yaw;
     veh.turretPitch = 0;
@@ -1636,7 +1774,7 @@ export class PlayerController {
   }
 
   public fireCurrentWeapon(): void {
-    if (this.currentVehicle || this.isReloading || this.isSwimming || this.fireCooldown > 0) return;
+    if (this.currentVehicle || this.isReloading || this.fireCooldown > 0) return;
     const slot = this.getActiveSlot();
     if (slot.mag <= 0) {
       this.startReload();
@@ -1669,6 +1807,9 @@ export class PlayerController {
         .add(aimDir.scale(1.45))
         .add(right.scale(sideBias))
         .add(up.scale(-0.08));
+      if (this.isSwimming) {
+        origin.y = Math.max(origin.y, this.terrain.waterLevel + 0.16);
+      }
       const targetPt = this.computeCrosshairTargetPoint(def.lockRange ?? 450);
       let launchDir = targetPt.subtract(origin);
       if (launchDir.lengthSquared() < 16) launchDir = shotDir.clone();
@@ -1689,7 +1830,7 @@ export class PlayerController {
           gravityScale: isGuidedLocked ? 0.03 : 0.12,
           damage: def.damage,
           headshotMult: def.headshotMult,
-          team: 'US',
+          team: this.stats.team,
           ownerId: 'player',
           weaponName: def.shortName,
           kind: 'missile',
@@ -1716,7 +1857,7 @@ export class PlayerController {
           gravityScale: isGuidedLocked ? 0.06 : 0.16,
           damage: def.damage,
           headshotMult: def.headshotMult,
-          team: 'US',
+          team: this.stats.team,
           ownerId: 'player',
           weaponName: def.shortName,
           kind: 'missile',
@@ -1739,7 +1880,7 @@ export class PlayerController {
           gravityScale: def.gravityScale,
           damage: def.damage,
           headshotMult: def.headshotMult,
-          team: 'US',
+          team: this.stats.team,
           ownerId: 'player',
           weaponName: def.shortName,
           kind: 'rocket',
@@ -1754,8 +1895,12 @@ export class PlayerController {
           this.audio.playGunshot('rpg', 0);
         }
       }
+      this.onLocalFire?.(origin, launchDir, def.id);
     } else {
       const origin = this.camera.position.add(aimDir.scale(0.65));
+      if (this.isSwimming) {
+        origin.y = Math.max(origin.y, this.terrain.waterLevel + 0.14);
+      }
       const tracerScale = def.category === 'sniper' ? 1.25 : def.category === 'lmg' ? 1.05 : def.category === 'pistol' ? 0.72 : 0.92;
       this.ballistics.spawn({
         origin,
@@ -1764,7 +1909,7 @@ export class PlayerController {
         gravityScale: def.gravityScale,
         damage: def.damage,
         headshotMult: def.headshotMult,
-        team: 'US',
+        team: this.stats.team,
         ownerId: 'player',
         weaponName: def.shortName,
         kind: 'bullet',
@@ -1775,6 +1920,7 @@ export class PlayerController {
         tracerLengthScale: tracerScale,
       });
       this.audio.playGunshot(def.soundType, 0);
+      this.onLocalFire?.(origin, shotDir, def.id);
     }
 
     // Punchy recoil climb & viewmodel kick
@@ -1795,7 +1941,7 @@ export class PlayerController {
   private updateMissileLock(dt: number): void {
     const slot = this.getActiveSlot();
     const def = slot.def;
-    if (!def.lockTargets || this.isReloading || this.isSwimming || slot.mag <= 0) {
+    if (!def.lockTargets || this.isReloading || slot.mag <= 0) {
       this.clearMissileLock();
       return;
     }
@@ -1809,12 +1955,13 @@ export class PlayerController {
     let bestVeh: VehicleInstance | null = null;
     let bestScore = -1;
     let bestDist = maxRange;
+    const enemyTeam = this.stats.team === 'US' ? 'RU' : 'US';
 
     for (let i = 0; i < this.vehicles.vehicles.length; i++) {
       const v = this.vehicles.vehicles[i];
       if (!v.alive) continue;
-      // Lock onto hostile RU forces (active RU vehicles or unoccupied RU home vehicles)
-      const isHostile = v.team === 'RU' || (v.team === null && v.homeTeam === 'RU');
+      // Lock onto hostile forces (active enemy vehicles or unoccupied enemy home vehicles)
+      const isHostile = v.team === enemyTeam || (v.team === null && v.homeTeam === enemyTeam);
       if (!isHostile) continue;
       // Countermeasure flares/smoke break IR seeker lock!
       if (v.cmActiveTimer > 0) continue;
@@ -1937,7 +2084,7 @@ export class PlayerController {
         if (v.lastAttackerId === 'player' || v.lastWeaponName === 'DEEP WATER SUBMERSION') {
           this.onPlayerDied?.({
             killerName: this.stats.name,
-            killerTeam: 'US',
+            killerTeam: this.stats.team,
             weaponName: v.lastWeaponName || 'VEHICLE DESTROYED',
             distanceMeters: 0,
             killerHp: 0,
@@ -1947,13 +2094,29 @@ export class PlayerController {
             isSelfKill: true,
             killerPos: null,
           });
+        } else if (v.lastAttackerId === 'remote_peer' && this.resolveRemoteAttacker) {
+          const r = this.resolveRemoteAttacker();
+          const distM = r.pos ? Math.round(Vector3.Distance(this.position, r.pos)) : 0;
+          this.onPlayerDied?.({
+            killerName: r.name,
+            killerTeam: r.team,
+            weaponName: v.lastWeaponName || 'VEHICLE DESTROYED',
+            distanceMeters: distM,
+            killerHp: Math.max(0, Math.round(r.hp)),
+            killerMaxHp: r.maxHp,
+            headshot: false,
+            isVehicleKill: true,
+            isSelfKill: false,
+            killerPos: r.pos,
+          });
         } else {
           const killerBot = v.lastAttackerId ? this.ai.bots.find((b) => b.id === v.lastAttackerId) : null;
           const kPos = killerBot ? killerBot.position.clone() : null;
           const distM = kPos ? Math.round(Vector3.Distance(this.position, kPos)) : 0;
+          const fallbackEnemy: Team = this.stats.team === 'US' ? 'RU' : 'US';
           this.onPlayerDied?.({
             killerName: killerBot?.stats.name ?? 'ENEMY FORCES',
-            killerTeam: killerBot?.stats.team ?? 'RU',
+            killerTeam: killerBot?.stats.team ?? fallbackEnemy,
             weaponName: v.lastWeaponName || 'VEHICLE DESTROYED',
             distanceMeters: distM,
             killerHp: killerBot ? Math.max(0, Math.round(killerBot.hp)) : 100,
@@ -2091,12 +2254,18 @@ export class PlayerController {
         const targetPt = this.computeCrosshairTargetPoint(isNavalVehicle(v.type) ? 380 : 280);
         const aimDir = this.tmpRay.direction;
         if (wantPrimary) {
-          const fired = this.vehicles.fireVehiclePrimary(v, 'player', 'US', true, aimDir, targetPt);
-          if (fired && (v.type === 'tank' || v.type === 'warship')) this.addScreenShake(0.52);
-          else if (fired && v.type === 'submarine') this.addScreenShake(0.28);
+          const fired = this.vehicles.fireVehiclePrimary(v, 'player', this.stats.team, true, aimDir, targetPt);
+          if (fired) {
+            this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimDir, v.name, v.type, false);
+            if (v.type === 'tank' || v.type === 'warship') this.addScreenShake(0.52);
+            else if (v.type === 'submarine') this.addScreenShake(0.28);
+          }
         }
         if (wantSecondary) {
-          this.vehicles.fireVehicleSecondary(v, 'player', 'US', true, aimDir, targetPt);
+          const firedSec = this.vehicles.fireVehicleSecondary(v, 'player', this.stats.team, true, aimDir, targetPt);
+          if (firedSec) {
+            this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimDir, v.name, v.type, true);
+          }
         }
       }
       this.mouseLeftQueued = false;
@@ -2110,13 +2279,16 @@ export class PlayerController {
     const waterDepthNow = this.terrain.getWaterDepthAt(this.position.x, this.position.y, this.position.z);
     const wading = waterDepthNow > 0.35 && waterDepthNow <= 1.15;
 
-    this.isAds = (this.mouseRight || this.isAdsToggled) && !this.isReloading && !this.isSwimming;
+    this.isAds = (this.mouseRight || this.isAdsToggled) && !this.isReloading;
     this.isSprinting =
       this.keys.has('ShiftLeft') && moveFwd > 0 && !this.isAds && !this.isCrouching && !this.isSwimming && this.grounded;
     this.isHoldingBreath = this.isAds && Boolean(this.getActiveWeapon().isScoped) && this.keys.has('ShiftLeft');
 
+    const swimSprinting = this.isSwimming && this.keys.has('ShiftLeft') && moveFwd > 0 && !this.isAds;
     let baseSpeed = this.isSwimming
-      ? 3.8
+      ? swimSprinting
+        ? 5.5
+        : 3.8
       : this.isSprinting
       ? 8.8
       : this.isCrouching
@@ -2293,6 +2465,9 @@ export class PlayerController {
           );
           this.audio.playWaterSplash(0);
           this.addScreenShake(0.18);
+        } else {
+          // Gentle wade/plunge water-entry feedback so entering water never feels silent
+          this.audio.playWaterSplash(28);
         }
         // Safe water entry — damp speed without fall death!
         this.velocity.y = Math.max(-3.2, this.velocity.y * 0.28);
@@ -2302,18 +2477,18 @@ export class PlayerController {
       this.isParachuting = false;
       this.isCrouching = false;
       this.isSprinting = false;
-      this.isAds = false;
-      this.isAdsToggled = false;
       this.grounded = false;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
 
-      const targetSwimY = this.terrain.waterLevel - 1.10 + (this.keys.has('Space') ? 0.38 : 0);
-      this.velocity.y += (targetSwimY - this.position.y) * 14.0 * dt;
-      this.velocity.y *= Math.pow(0.03, dt);
-      this.velocity.y = Math.max(-4.5, Math.min(4.2, this.velocity.y));
+      const shallowRise = waterDepth < 1.45 && this.keys.has('Space');
+      const targetSwimY = this.terrain.waterLevel - 1.10 + (shallowRise ? 0.85 : this.keys.has('Space') ? 0.38 : 0);
+      const deepSub = this.position.y < this.terrain.waterLevel - 2.2;
+      this.velocity.y += (targetSwimY - this.position.y) * (deepSub ? 10.0 : 14.0) * dt;
+      this.velocity.y *= Math.pow(deepSub ? 0.14 : 0.03, dt);
+      this.velocity.y = Math.max(-4.5, Math.min(deepSub ? 9.5 : 4.6, this.velocity.y));
       this.position.y += this.velocity.y * dt;
-      const maxSwimY = this.terrain.waterLevel - 0.35;
+      const maxSwimY = shallowRise ? this.terrain.waterLevel + 0.25 : this.terrain.waterLevel - 0.35;
       if (this.position.y > maxSwimY && this.velocity.y > 0) {
         this.position.y = maxSwimY;
         this.velocity.y = 0;
@@ -2416,9 +2591,9 @@ export class PlayerController {
     // Update live Stinger AA & Javelin Top-Attack IR seeker lock-on!
     this.updateMissileLock(dt);
 
-    // Firing input (disabled while swimming or reloading; honors single-frame tap-click buffer!)
+    // Firing input (works on dry land, freefall, AND while swimming; honors single-frame tap-click buffer!)
     const wantFire = this.mouseLeft || this.mouseLeftQueued;
-    if (wantFire && !this.isReloading && !this.isSwimming) {
+    if (wantFire && !this.isReloading) {
       const def = this.getActiveWeapon();
       if (def.fireMode === 'AUTO') {
         this.fireCurrentWeapon();
@@ -2436,9 +2611,9 @@ export class PlayerController {
       Math.hypot(this.velocity.x, this.velocity.z) * 0.002;
     this.currentSpread += (targetSpread - this.currentSpread) * Math.min(1, dt * 10);
 
-    // Hide 3D viewmodel cleanly during Sniper / LMG / Javelin CLU scope OR swimming!
+    // Hide 3D viewmodel cleanly during Sniper / LMG / Javelin CLU scope (remains visible while swimming!)
     const scopedActive = this.isAds && Boolean(this.getActiveWeapon().isScoped);
-    this.viewModel.setVisible(!scopedActive && !this.isSwimming);
+    this.viewModel.setVisible(!scopedActive);
 
     const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     const reloadProg = this.isReloading ? 1 - this.reloadTimer / this.getActiveWeapon().reloadTime : 0;
@@ -2467,7 +2642,7 @@ export class PlayerController {
         for (const bot of this.ai.bots) {
           if (
             bot.alive &&
-            bot.stats.team === 'US' &&
+            bot.stats.team === this.stats.team &&
             bot.hp < bot.maxHp &&
             Vector3.Distance(bot.position, g.position) < 6.5
           ) {
@@ -2485,8 +2660,9 @@ export class PlayerController {
         }
       } else if (g.kind === 'beacon' && g.pulseTimer >= 2.0) {
         g.pulseTimer = 0;
+        const enemyTeam: Team = this.stats.team === 'US' ? 'RU' : 'US';
         for (const bot of this.ai.bots) {
-          if (bot.alive && bot.stats.team === 'RU' && Vector3.Distance(bot.position, g.position) < 78) {
+          if (bot.alive && bot.stats.team === enemyTeam && Vector3.Distance(bot.position, g.position) < 78) {
             bot.spottedUntil = now + 4.0;
           }
         }

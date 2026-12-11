@@ -20,6 +20,7 @@ import {
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  ACTIVE_MAP,
   AI_HELI_CEILING_LIMIT,
   AI_HELI_CEILING_START,
   HELI_CEILING_LIMIT,
@@ -191,6 +192,7 @@ export class VehicleSystem {
   private tmpFireMuzzle = new Vector3();
   private tmpFireOrigin = new Vector3();
   private tmpFireSpread = new Vector3();
+  public readonly vehicleShadowCasters: Mesh[] = [];
   private tmpFireRight = new Vector3();
   private tmpFxPos = new Vector3();
   private tmpToTarget = new Vector3();
@@ -404,48 +406,99 @@ export class VehicleSystem {
     return mat;
   }
 
+  private getActiveFleetSpawns(): Record<string, { x: number; z: number; yaw: number; naval: boolean }> {
+    const rwRot = ACTIVE_MAP.dAirfieldRot;
+    const ruAf = ACTIVE_MAP.ruAirfield;
+    return {
+      us_tank_1: { x: HQ_SPAWNS.US.x + 14, z: HQ_SPAWNS.US.z + 2, yaw: HQ_SPAWNS.US.yaw, naval: false },
+      us_tank_2: { x: OBJECTIVES[0].x + 22, z: OBJECTIVES[0].z - 16, yaw: HQ_SPAWNS.US.yaw + 0.1, naval: false },
+      us_jeep_1: { x: HQ_SPAWNS.US.x + 4, z: HQ_SPAWNS.US.z + 18, yaw: HQ_SPAWNS.US.yaw, naval: false },
+      us_heli_1: { x: HQ_SPAWNS.US.x - 18, z: HQ_SPAWNS.US.z + 16, yaw: HQ_SPAWNS.US.yaw, naval: false },
+      us_jet_1: {
+        x: OBJECTIVES[3].x + 12 + Math.sin(rwRot) * -42,
+        z: OBJECTIVES[3].z - 4 + Math.cos(rwRot) * -42,
+        yaw: rwRot,
+        naval: false,
+      },
+      us_boat_1: { ...NAVAL_BERTHS.US.patrolBoat, naval: true },
+      us_ship_1: { ...NAVAL_BERTHS.US.warship, naval: true },
+      us_sub_1: { ...NAVAL_BERTHS.US.submarine, naval: true },
+      ru_tank_1: { x: HQ_SPAWNS.RU.x - 14, z: HQ_SPAWNS.RU.z - 2, yaw: HQ_SPAWNS.RU.yaw, naval: false },
+      ru_tank_2: { x: OBJECTIVES[4].x - 24, z: OBJECTIVES[4].z + 16, yaw: HQ_SPAWNS.RU.yaw, naval: false },
+      ru_jeep_1: { x: HQ_SPAWNS.RU.x - 4, z: HQ_SPAWNS.RU.z - 18, yaw: HQ_SPAWNS.RU.yaw, naval: false },
+      ru_heli_1: { x: HQ_SPAWNS.RU.x + 18, z: HQ_SPAWNS.RU.z - 16, yaw: HQ_SPAWNS.RU.yaw, naval: false },
+      ru_jet_1: {
+        x: ruAf.x + Math.sin(ruAf.rotY) * -36,
+        z: ruAf.z + Math.cos(ruAf.rotY) * -36,
+        yaw: ruAf.rotY,
+        naval: false,
+      },
+      ru_boat_1: { ...NAVAL_BERTHS.RU.patrolBoat, naval: true },
+      ru_ship_1: { ...NAVAL_BERTHS.RU.warship, naval: true },
+      ru_sub_1: { ...NAVAL_BERTHS.RU.submarine, naval: true },
+    };
+  }
+
+  /** Relocates all 16 fleet vehicles & respawn pads cleanly to the active map in <1ms with zero mesh/shader leaks! */
+  public rebuildForActiveMap(): void {
+    this.reset();
+    const spawns = this.getActiveFleetSpawns();
+    // Move all vehicles out of the way first so findClearSpawnSpot never collides with stale positions from the previous map
+    for (const v of this.vehicles) {
+      v.position.set(9999, 0, 9999);
+    }
+    const resolved = new Map<string, { x: number; y: number; z: number; yaw: number }>();
+    for (const v of this.vehicles) {
+      const sp = spawns[v.id];
+      if (!sp) continue;
+      if (sp.naval) {
+        const pt = { x: sp.x, y: this.terrain.waterLevel, z: sp.z, yaw: sp.yaw };
+        v.spawnPos.set(pt.x, pt.y, pt.z);
+        v.spawnYaw = pt.yaw;
+        v.position.set(pt.x, pt.y, pt.z);
+        resolved.set(v.id, pt);
+      } else {
+        const ext = this.getHullHalfExtents(v.type);
+        const clear = this.findClearSpawnSpot(sp.x, sp.z, ext.h, ext.hw, ext.hl, sp.yaw);
+        const pt = { x: clear.x, y: Math.max(this.terrain.waterLevel + 0.5, clear.y), z: clear.z, yaw: sp.yaw };
+        v.spawnPos.set(pt.x, pt.y, pt.z);
+        v.spawnYaw = pt.yaw;
+        v.position.set(pt.x, pt.y, pt.z);
+        resolved.set(v.id, pt);
+      }
+    }
+    for (const pad of this.spawnPads) {
+      const pt = resolved.get(pad.padId);
+      if (!pt) continue;
+      pad.spawnPos.set(pt.x, pt.y, pt.z);
+      pad.spawnYaw = pt.yaw;
+      pad.respawnTimer = 0;
+      pad.cloneCounter = 0;
+    }
+    this.reset();
+  }
+
   private spawnInitialFleet(): void {
+    const sp = this.getActiveFleetSpawns();
     // === US COMBINED-ARMS FLEET (Land + Air + Sea: 8 vehicles!) ===
-    this.createVehicle('us_tank_1', 'M1A2 ABRAMS', 'tank', 'US', HQ_SPAWNS.US.x + 14, HQ_SPAWNS.US.z + 2, Math.PI * 0.25);
-    this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', OBJECTIVES[0].x + 22, OBJECTIVES[0].z - 16, Math.PI * 0.35);
-    this.createVehicle('us_jeep_1', 'M1151 HUMVEE', 'jeep', 'US', HQ_SPAWNS.US.x + 4, HQ_SPAWNS.US.z + 18, Math.PI * 0.25);
-    this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', HQ_SPAWNS.US.x - 18, HQ_SPAWNS.US.z + 16, Math.PI * 0.25);
-    // Exact Airfield D runway centerline (center = (obj.x+12, obj.z-4), rotY = 0.28, -42m toward south threshold -> 98m takeoff roll & clean separation below D map badge!)
-    const rwRot = 0.28;
-    this.createVehicle(
-      'us_jet_1',
-      'F-16C FIGHTING FALCON',
-      'jet',
-      'US',
-      OBJECTIVES[3].x + 12 + Math.sin(rwRot) * -42,
-      OBJECTIVES[3].z - 4 + Math.cos(rwRot) * -42,
-      rwRot
-    );
-    // US Naval Strike Group staged directly off US Naval Base Pier in deep harbor water!
-    this.createNavalVehicle('us_boat_1', 'RCB-90 PATROL BOAT', 'patrol_boat', 'US', NAVAL_BERTHS.US.patrolBoat.x, NAVAL_BERTHS.US.patrolBoat.z, NAVAL_BERTHS.US.patrolBoat.yaw);
-    this.createNavalVehicle('us_ship_1', 'ARLEIGH BURKE DDG', 'warship', 'US', NAVAL_BERTHS.US.warship.x, NAVAL_BERTHS.US.warship.z, NAVAL_BERTHS.US.warship.yaw);
-    this.createNavalVehicle('us_sub_1', 'VIRGINIA-CLASS SSN', 'submarine', 'US', NAVAL_BERTHS.US.submarine.x, NAVAL_BERTHS.US.submarine.z, NAVAL_BERTHS.US.submarine.yaw);
+    this.createVehicle('us_tank_1', 'M1A2 ABRAMS', 'tank', 'US', sp.us_tank_1.x, sp.us_tank_1.z, sp.us_tank_1.yaw);
+    this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', sp.us_tank_2.x, sp.us_tank_2.z, sp.us_tank_2.yaw);
+    this.createVehicle('us_jeep_1', 'M1151 HUMVEE', 'jeep', 'US', sp.us_jeep_1.x, sp.us_jeep_1.z, sp.us_jeep_1.yaw);
+    this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', sp.us_heli_1.x, sp.us_heli_1.z, sp.us_heli_1.yaw);
+    this.createVehicle('us_jet_1', 'F-16C FIGHTING FALCON', 'jet', 'US', sp.us_jet_1.x, sp.us_jet_1.z, sp.us_jet_1.yaw);
+    this.createNavalVehicle('us_boat_1', 'RCB-90 PATROL BOAT', 'patrol_boat', 'US', sp.us_boat_1.x, sp.us_boat_1.z, sp.us_boat_1.yaw);
+    this.createNavalVehicle('us_ship_1', 'ARLEIGH BURKE DDG', 'warship', 'US', sp.us_ship_1.x, sp.us_ship_1.z, sp.us_ship_1.yaw);
+    this.createNavalVehicle('us_sub_1', 'VIRGINIA-CLASS SSN', 'submarine', 'US', sp.us_sub_1.x, sp.us_sub_1.z, sp.us_sub_1.yaw);
 
     // === RU COMBINED-ARMS FLEET (Land + Air + Sea: 8 vehicles — ALL hijackable/enterable!) ===
-    this.createVehicle('ru_tank_1', 'T-90AM MBT', 'tank', 'RU', HQ_SPAWNS.RU.x - 14, HQ_SPAWNS.RU.z - 2, -Math.PI * 0.75);
-    this.createVehicle('ru_tank_2', 'T-90AM MBT', 'tank', 'RU', OBJECTIVES[4].x - 24, OBJECTIVES[4].z + 16, -Math.PI * 0.75);
-    this.createVehicle('ru_jeep_1', 'GAZ-2975 TIGR', 'jeep', 'RU', HQ_SPAWNS.RU.x - 4, HQ_SPAWNS.RU.z - 18, -Math.PI * 0.75);
-    this.createVehicle('ru_heli_1', 'MI-28N HAVOC', 'helicopter', 'RU', HQ_SPAWNS.RU.x + 18, HQ_SPAWNS.RU.z - 16, -Math.PI * 0.75);
-    // RU Naval Base Coastal Forward Fighter Airstrip centerline (center = (306, 340), rotY = -1.52 WNW -> 84m tarmac roll straight over open sea!)
-    const ruRwRot = -1.52;
-    this.createVehicle(
-      'ru_jet_1',
-      'SU-35S FLANKER',
-      'jet',
-      'RU',
-      306 + Math.sin(ruRwRot) * -36,
-      340 + Math.cos(ruRwRot) * -36,
-      ruRwRot
-    );
-    // RU Naval Task Force staged off RU Naval Base Pier!
-    this.createNavalVehicle('ru_boat_1', 'RAPTOR PATROL BOAT', 'patrol_boat', 'RU', NAVAL_BERTHS.RU.patrolBoat.x, NAVAL_BERTHS.RU.patrolBoat.z, NAVAL_BERTHS.RU.patrolBoat.yaw);
-    this.createNavalVehicle('ru_ship_1', 'STEREGUSHCHIY DDG', 'warship', 'RU', NAVAL_BERTHS.RU.warship.x, NAVAL_BERTHS.RU.warship.z, NAVAL_BERTHS.RU.warship.yaw);
-    this.createNavalVehicle('ru_sub_1', 'YASEN-CLASS SSN', 'submarine', 'RU', NAVAL_BERTHS.RU.submarine.x, NAVAL_BERTHS.RU.submarine.z, NAVAL_BERTHS.RU.submarine.yaw);
+    this.createVehicle('ru_tank_1', 'T-90AM MBT', 'tank', 'RU', sp.ru_tank_1.x, sp.ru_tank_1.z, sp.ru_tank_1.yaw);
+    this.createVehicle('ru_tank_2', 'T-90AM MBT', 'tank', 'RU', sp.ru_tank_2.x, sp.ru_tank_2.z, sp.ru_tank_2.yaw);
+    this.createVehicle('ru_jeep_1', 'GAZ-2975 TIGR', 'jeep', 'RU', sp.ru_jeep_1.x, sp.ru_jeep_1.z, sp.ru_jeep_1.yaw);
+    this.createVehicle('ru_heli_1', 'MI-28N HAVOC', 'helicopter', 'RU', sp.ru_heli_1.x, sp.ru_heli_1.z, sp.ru_heli_1.yaw);
+    this.createVehicle('ru_jet_1', 'SU-35S FLANKER', 'jet', 'RU', sp.ru_jet_1.x, sp.ru_jet_1.z, sp.ru_jet_1.yaw);
+    this.createNavalVehicle('ru_boat_1', 'RAPTOR PATROL BOAT', 'patrol_boat', 'RU', sp.ru_boat_1.x, sp.ru_boat_1.z, sp.ru_boat_1.yaw);
+    this.createNavalVehicle('ru_ship_1', 'STEREGUSHCHIY DDG', 'warship', 'RU', sp.ru_ship_1.x, sp.ru_ship_1.z, sp.ru_ship_1.yaw);
+    this.createNavalVehicle('ru_sub_1', 'YASEN-CLASS SSN', 'submarine', 'RU', sp.ru_sub_1.x, sp.ru_sub_1.z, sp.ru_sub_1.yaw);
   }
 
   public getHullHalfExtents(type: VehicleType): { hw: number; hl: number; h: number } {
@@ -858,6 +911,7 @@ export class VehicleSystem {
       }
       if (largestShadowMesh) {
         this.shadowCasters.push(largestShadowMesh);
+        this.vehicleShadowCasters.push(largestShadowMesh);
       }
       // Mark tiny minor sub-material buckets (<24% of main body tris) for distance LOD culling (>28m for non-player vehicles)
       // NEVER demote structural airframe/hull/wing/tail/glass meshes or groups with skipAutoDetail=true!
@@ -1382,17 +1436,49 @@ export class VehicleSystem {
         flankerMat.backFaceCulling = false;
         thermalMatSet.add(flankerMat);
 
+        const buildSweptFin = (name: string, rootZ0: number, rootZ1: number, tipZ0: number, tipZ1: number, height: number, thick: number): Mesh => {
+          const hw = thick * 0.5;
+          const pos = new Float32Array([
+            // Left face (0..3)
+            -hw, 0, rootZ0, -hw, 0, rootZ1, -hw * 0.55, height, tipZ1, -hw * 0.55, height, tipZ0,
+            // Right face (4..7)
+            hw, 0, rootZ0, hw, 0, rootZ1, hw * 0.55, height, tipZ1, hw * 0.55, height, tipZ0,
+          ]);
+          const idx = [
+            0, 1, 2, 0, 2, 3, // left
+            4, 6, 5, 4, 7, 6, // right
+            0, 4, 5, 0, 5, 1, // bottom
+            3, 2, 6, 3, 6, 7, // top
+            1, 5, 6, 1, 6, 2, // leading edge
+            0, 3, 7, 0, 7, 4, // trailing edge
+          ];
+          const uvs = new Float32Array([
+            0, 0, 1, 0, 0.85, 1, 0.2, 1,
+            0, 0, 1, 0, 0.85, 1, 0.2, 1,
+          ]);
+          const nrm: number[] = [];
+          VertexData.ComputeNormals(pos, idx, nrm);
+          const vd = new VertexData();
+          vd.positions = pos;
+          vd.indices = idx;
+          vd.normals = new Float32Array(nrm);
+          vd.uvs = uvs;
+          const mesh = new Mesh(name, this.scene);
+          vd.applyToMesh(mesh, false);
+          return mesh;
+        };
+
         const finParts: Mesh[] = [];
         for (const side of [-1, 1]) {
-          // Twin swept canted Su-35S vertical tail stabilizers
-          const vFin = MeshBuilder.CreateBox(`${id}_ru_vfin_${side}`, { width: 0.14, height: 2.65, depth: 2.15 }, this.scene);
-          vFin.position.set(side * 1.18, 3.22, -5.65);
-          vFin.rotation.set(-0.34, 0, -side * 0.18);
+          // Twin swept canted Su-35S trapezoidal vertical tail stabilizers (42° leading-edge sweep!)
+          const vFin = buildSweptFin(`${id}_ru_vfin_${side}`, -1.35, 1.35, -1.45, -0.35, 2.72, 0.14);
+          vFin.position.set(side * 1.16, 1.98, -5.45);
+          vFin.rotation.set(0, 0, -side * 0.14);
           finParts.push(vFin);
-          // Forward close-coupled Flanker maneuvering canards
-          const canard = MeshBuilder.CreateBox(`${id}_ru_canard_${side}`, { width: 1.55, height: 0.10, depth: 0.95 }, this.scene);
-          canard.position.set(side * 1.38, 2.12, 2.35);
-          canard.rotation.set(0.06, side * 0.36, 0);
+          // Swept close-coupled Flanker forward maneuvering canards
+          const canard = buildSweptFin(`${id}_ru_canard_${side}`, -0.58, 0.62, -0.46, -0.02, 1.52, 0.09);
+          canard.position.set(side * 0.82, 2.12, 2.28);
+          canard.rotation.set(0.04, 0, -side * Math.PI * 0.5);
           finParts.push(canard);
         }
         const mergedFins = Mesh.MergeMeshes(finParts, true, true, undefined, false, false)!;
@@ -1645,6 +1731,7 @@ export class VehicleSystem {
           mn.includes('_periscope_merged'))
       ) {
         this.shadowCasters.push(m);
+        this.vehicleShadowCasters.push(m);
       }
     }
 
@@ -2068,7 +2155,7 @@ export class VehicleSystem {
     let best: VehicleInstance | null = null;
     let bestD = Infinity;
     for (const v of this.vehicles) {
-      if (!v.alive || v.driverId === 'player') continue;
+      if (!v.alive || v.driverId === 'player' || v.driverId === 'remote_peer') continue;
       const limit = isNavalVehicle(v.type) ? Math.max(maxHullDist, 9.5) : maxHullDist;
       const dy = Math.abs(pos.y - v.position.y);
       if (dy > Math.max(5.5, v.height + 3.2)) continue;
@@ -3931,6 +4018,117 @@ export class VehicleSystem {
     v.roll += (-strafeInput * 0.26 - yawInput * 0.16 - v.roll) * Math.min(1, dt * 6);
     v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
     v.verticalSpeed = (v.position.y - prevY) / Math.max(0.001, dt);
+  }
+
+  /**
+   * Authentic AI Fighter Jet Flight Controller (RU Su-35S Flanker & US F-16C Fighting Falcon):
+   * - Smooth runway takeoff roll with afterburner rotation & landing-gear retraction.
+   * - Coordinated sweeping banked turns, terrain/ocean floor avoidance, Zeno airspace bounds & speed control.
+   */
+  public flyJetAI(
+    v: VehicleInstance,
+    dt: number,
+    desiredYaw: number,
+    desiredAlt: number,
+    desiredSpeed = 62,
+    afterburner = false
+  ): void {
+    const safeDt = Math.max(0.001, dt);
+    v.inDeepWater = false;
+    v.throttleInput = afterburner ? 1.0 : 0.78;
+    v.collectiveInput = v.throttleInput;
+    const prevY = v.position.y;
+    const groundHere = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(v.position.x, v.position.z));
+
+    if (!v.hasLiftedOff) {
+      // Runway takeoff roll: accelerate straight down runway heading, then rotate cleanly into climb!
+      v.flightThrottle = Math.min(1.0, v.flightThrottle + safeDt * 1.15);
+      const curSpd = Math.hypot(v.velocity.x, v.velocity.z);
+      const nextSpd = Math.min(54, curSpd + 24 * safeDt);
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      v.velocity.x = sinY * nextSpd;
+      v.velocity.z = cosY * nextSpd;
+      if (nextSpd > 26) {
+        v.pitch += (-0.26 - v.pitch) * Math.min(1, safeDt * 4.5);
+        v.velocity.y = Math.min(18, v.velocity.y + 16 * safeDt);
+      } else {
+        v.pitch += (0 - v.pitch) * Math.min(1, safeDt * 6);
+        v.velocity.y = 0;
+      }
+      v.roll *= Math.pow(0.08, safeDt);
+      v.position.x += v.velocity.x * safeDt;
+      v.position.z += v.velocity.z * safeDt;
+      v.position.y = Math.max(groundHere + 0.12, v.position.y + v.velocity.y * safeDt);
+      if (v.position.y > groundHere + 4.2) {
+        v.hasLiftedOff = true;
+        if (v.landingGearNode) v.landingGearNode.setEnabled(false);
+      }
+      v.turretYaw = v.yaw;
+      v.turretPitch = v.pitch;
+      v.speedKmh = v.velocity.length() * 3.6;
+      v.verticalSpeed = (v.position.y - prevY) / safeDt;
+      if (v.afterburnerMesh) {
+        const showAb = v.flightThrottle > 0.65;
+        if (v.afterburnerMesh.isEnabled() !== showAb) v.afterburnerMesh.setEnabled(showAb);
+      }
+      return;
+    }
+
+    // Airborne AI Fighter Maneuvering: coordinated bank-to-turn + smooth altitude/terrain clearance!
+    const targetThrottle = afterburner ? 0.98 : 0.78;
+    v.flightThrottle += (targetThrottle - v.flightThrottle) * Math.min(1, safeDt * 3.0);
+
+    // Pull inward smoothly well before map edges so AI jets stay continuously inside the theater!
+    const borderSoft = MAP_HALF - 65;
+    let steerYaw = desiredYaw;
+    if (Math.abs(v.position.x) > borderSoft || Math.abs(v.position.z) > borderSoft) {
+      steerYaw = Math.atan2(-v.position.x, -v.position.z);
+    }
+
+    const yawDiff = wrapAnglePi(steerYaw - v.yaw);
+    const maxTurnRate = 1.15;
+    v.yaw = wrapAnglePi(v.yaw + Math.max(-maxTurnRate, Math.min(maxTurnRate, yawDiff * 1.9)) * safeDt);
+
+    // Look 75m ahead for cliffs / mountains / Comm Tower so AI pilots always clear terrain smoothly!
+    const aheadX = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.x + Math.sin(v.yaw) * 75));
+    const aheadZ = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.z + Math.cos(v.yaw) * 75));
+    const groundAhead = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(aheadX, aheadZ));
+    const safeMinAlt = Math.max(groundHere + 36, groundAhead + 42, this.terrain.waterLevel + 38);
+    const clampedAlt = Math.max(safeMinAlt, Math.min(260, desiredAlt));
+
+    const altErr = clampedAlt - v.position.y;
+    // Note: in Babylon X-pitch, NEGATIVE pitch points nose UP (+Y)!
+    const targetPitch = Math.max(-0.42, Math.min(0.30, -altErr * 0.011));
+    v.pitch += (targetPitch - v.pitch) * Math.min(1, safeDt * 3.2);
+
+    const targetRoll = Math.max(-0.92, Math.min(0.92, -yawDiff * 1.45));
+    v.roll += (targetRoll - v.roll) * Math.min(1, safeDt * 4.2);
+
+    const curSpd = Math.max(38, v.velocity.length());
+    const nextSpd = curSpd + (desiredSpeed - curSpd) * Math.min(1, safeDt * 2.2);
+    const cosP = Math.cos(v.pitch);
+    const fwdX = Math.sin(v.yaw) * cosP;
+    const fwdY = -Math.sin(v.pitch);
+    const fwdZ = Math.cos(v.yaw) * cosP;
+
+    v.velocity.set(fwdX * nextSpd, fwdY * nextSpd, fwdZ * nextSpd);
+    v.position.x = Math.max(-MAP_HALF + 24, Math.min(MAP_HALF - 24, v.position.x + v.velocity.x * safeDt));
+    v.position.z = Math.max(-MAP_HALF + 24, Math.min(MAP_HALF - 24, v.position.z + v.velocity.z * safeDt));
+    v.position.y = Math.max(groundHere + 18, Math.min(JET_CEILING_START, v.position.y + v.velocity.y * safeDt));
+
+    v.turretYaw = v.yaw;
+    v.turretPitch = v.pitch;
+    v.speedKmh = nextSpd * 3.6;
+    v.verticalSpeed = (v.position.y - prevY) / safeDt;
+
+    if (v.landingGearNode && v.landingGearNode.isEnabled()) {
+      v.landingGearNode.setEnabled(false);
+    }
+    if (v.afterburnerMesh) {
+      const showAb = v.flightThrottle > 0.72;
+      if (v.afterburnerMesh.isEnabled() !== showAb) v.afterburnerMesh.setEnabled(showAb);
+    }
   }
 
   /**

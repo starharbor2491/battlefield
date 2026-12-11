@@ -1706,6 +1706,41 @@ export class DestructionSystem {
     this.onLevolutionCallback?.();
   }
 
+  /** Completely clears all map colliders, destructibles, trees, and Levolution state for zero-leak map switching! */
+  public clearWorld(): void {
+    for (const p of this.levoPlumes) p.dispose();
+    this.levoPlumes.length = 0;
+
+    if (this.towerPivot) {
+      this.towerPivot.dispose(false, false);
+    }
+    if (this.towerMastRoot) {
+      this.towerMastRoot.dispose(false, false);
+    }
+    if (this.towerShearedStumps) {
+      this.towerShearedStumps.dispose(false, false);
+      this.towerShearedStumps = null;
+    }
+    this.towerGuyWires.length = 0;
+    this.towerBeacons.length = 0;
+    this.towerState = 'STANDING';
+    this.towerLegsRemaining = 4;
+    this.towerFallAngle = 0;
+    this.towerFallVel = 0;
+    this.towerNextBlastIdx = 0;
+    this.towerFireTimer = 0;
+
+    this.items.length = 0;
+    this.itemsById.clear();
+    this.colliders.length = 0;
+    this.cylinders.length = 0;
+    this.treeGroups.length = 0;
+    this.trees.length = 0;
+    for (let i = 0; i < this.boxGrid.length; i++) this.boxGrid[i].length = 0;
+    for (let i = 0; i < this.cylGrid.length; i++) this.cylGrid[i].length = 0;
+    this.queryStamp = 1;
+  }
+
   /** Restores the 45m Comm Tower, guy wires, felled trees, and all destructible walls/barriers/crates/barrels on match reset! */
   public reset(): void {
     for (const p of this.levoPlumes) p.dispose();

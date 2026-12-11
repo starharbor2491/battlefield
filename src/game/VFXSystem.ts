@@ -1552,9 +1552,9 @@ export class VFXSystem {
       fire,
       dispose: () => {
         ps.stop();
-        ps.dispose();
+        ps.dispose(false);
         fire.stop();
-        fire.dispose();
+        fire.dispose(false);
       },
     };
   }

@@ -50,6 +50,8 @@ export class ConquestMode {
   private flagTexUS!: DynamicTexture;
   private flagTexRU!: DynamicTexture;
   private flagTexNeutral!: DynamicTexture;
+  private ownedMeshes: Mesh[] = [];
+  private ownedMaterials: { dispose: (forceDisposeEffect?: boolean, forceDisposeTextures?: boolean) => void }[] = [];
 
   constructor(
     private scene: Scene,
@@ -60,6 +62,28 @@ export class ConquestMode {
     this.flagTexUS = this.createClothBannerTexture('US');
     this.flagTexRU = this.createClothBannerTexture('RU');
     this.flagTexNeutral = this.createClothBannerTexture('NEUTRAL');
+    this.buildObjectiveFlagpoles(shadowCasters);
+  }
+
+  /** Disposes prior flagpoles/banners and rebuilds them on the active map's 5 objectives with zero leaks! */
+  public rebuildForActiveMap(shadowCasters: Mesh[]): void {
+    for (const m of this.ownedMeshes) {
+      if (m && !m.isDisposed()) m.dispose(false, false);
+    }
+    this.ownedMeshes.length = 0;
+    for (const mat of this.ownedMaterials) {
+      try {
+        mat.dispose(false, false);
+      } catch {
+        // ignore
+      }
+    }
+    this.ownedMaterials.length = 0;
+    this.objectives.length = 0;
+    this.tickets = { US: STARTING_TICKETS, RU: STARTING_TICKETS };
+    this.timeRemaining = MATCH_DURATION_SEC;
+    this.winner = null;
+    this.bleedTimer = 0;
     this.buildObjectiveFlagpoles(shadowCasters);
   }
 
@@ -171,6 +195,7 @@ export class ConquestMode {
     poleMat.metallic = 0.72;
     poleMat.roughness = 0.44;
     poleMat.environmentIntensity = 0.85;
+    this.ownedMaterials.push(poleMat);
 
     const plinthMat = new PBRMaterial('flagpole_plinth', this.scene);
     plinthMat.albedoColor = new Color3(0.24, 0.235, 0.225);
@@ -178,17 +203,18 @@ export class ConquestMode {
     plinthMat.roughness = 0.94;
     plinthMat.environmentIntensity = 0.54;
     plinthMat.maxSimultaneousLights = 2;
+    this.ownedMaterials.push(plinthMat);
 
     const plinthParts: Mesh[] = [];
     const poleParts: Mesh[] = [];
 
     for (const def of OBJECTIVES) {
-      // Side-mount Bridge C flagpole neatly against the north curb so tanks roar straight across the roadway!
+      // Side-mount Sector C flagpole neatly off the central roadway so tanks roar straight through!
       const px = def.id === 'C' ? def.x + Math.sin(0.22) * 5.05 : def.x;
       const pz = def.id === 'C' ? def.z + Math.cos(0.22) * 5.05 : def.z;
       const y = this.terrain.getHeightAt(px, pz);
 
-      // Grounded military concrete pedestal embedded 1m into ground (compact curb pedestal on Bridge C!)
+      // Grounded military concrete pedestal embedded 1m into ground
       const isBridge = def.id === 'C';
       const plinth = MeshBuilder.CreateCylinder(
         `flag_plinth_${def.id}`,
@@ -231,6 +257,8 @@ export class ConquestMode {
       beacon.material = beaconMat;
       beacon.isPickable = false;
       beacon.freezeWorldMatrix();
+      this.ownedMeshes.push(beacon);
+      this.ownedMaterials.push(beaconMat);
 
       // PBR Sculpted Wind-Rippled Cloth Flag Banner anchored cleanly on the flagpole hoist edge (0 extra draw calls!)
       const flagW = 3.6;
@@ -264,6 +292,8 @@ export class ConquestMode {
       flag.material = flagMat;
       flag.position.set(px + 0.08, y + 11.4, pz);
       flag.isPickable = false;
+      this.ownedMeshes.push(flag);
+      this.ownedMaterials.push(flagMat);
 
       const initProg = def.initialOwner === 'US' ? 100 : def.initialOwner === 'RU' ? -100 : 0;
       const state: ObjectiveState = {
@@ -290,12 +320,14 @@ export class ConquestMode {
       mergedPlinths.material = plinthMat;
       mergedPlinths.receiveShadows = true;
       mergedPlinths.freezeWorldMatrix();
+      this.ownedMeshes.push(mergedPlinths);
     }
     const mergedPoles = Mesh.MergeMeshes(poleParts, true, true, undefined, false, false);
     if (mergedPoles) {
       mergedPoles.name = 'objective_poles_merged';
       mergedPoles.material = poleMat;
       mergedPoles.freezeWorldMatrix();
+      this.ownedMeshes.push(mergedPoles);
     }
   }
 

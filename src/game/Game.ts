@@ -19,21 +19,29 @@ import { AISystem } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
   ClassId,
   DeathRecapInfo,
+  GameMode,
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
+  MapId,
+  OBJECTIVES,
   PlayerLoadout,
+  Team,
   VehicleType,
   WEAPONS,
   isNavalVehicle,
+  setActiveMap,
 } from './Config';
 import { ConquestMode } from './ConquestMode';
 import { DestructionSystem } from './DestructionSystem';
 import { HUDController } from './HUDController';
+import { P2PManager, P2PMessage, P2PStateMsg } from './P2PManager';
 import { PlayerController } from './PlayerController';
+import { RemotePlayer } from './RemotePlayer';
 import { TerrainSystem } from './TerrainSystem';
 import { VehicleSystem } from './VehicleSystem';
 import { VFXSystem } from './VFXSystem';
@@ -44,13 +52,19 @@ import { WorldBuilder } from './WorldBuilder';
 /**
  * BATTLEFIELD: IRON HORIZON — Master Babylon.js Combined-Arms Engine
  * Optimized for hyperrealistic 60–240 FPS rendering on Apple Silicon MacBooks and desktop GPUs.
- * Purely skill-based, instant-deploy Conquest Large across the 880m Iron Archipelago (Land, Sea & Air).
+ * Purely skill-based, instant-deploy Conquest Large & 1v1 P2P across 3 unique 880m theatres (Land, Sea & Air).
  */
 export class BattlefieldGame {
   public engine: Engine;
   public scene: Scene;
   public camera: FreeCamera;
   public phase: GamePhase = 'LOADING';
+  public activeMapId: MapId = 'iron_archipelago';
+  public gameMode: GameMode = 'conquest';
+  public duelKillLimit = 5;
+  private mapSwitchInFlight = false;
+  private pendingMapId: MapId | null = null;
+  private p2pSendAccum = 0;
 
   public settings: GameSettings = {
     quality: 'high',
@@ -63,6 +77,7 @@ export class BattlefieldGame {
   };
 
   public audio: AudioManager;
+  public p2p = new P2PManager();
   public assets!: AssetManager;
   public terrain!: TerrainSystem;
   public vfx!: VFXSystem;
@@ -72,6 +87,7 @@ export class BattlefieldGame {
   public ballistics!: WeaponBallistics;
   public vehicles!: VehicleSystem;
   public ai!: AISystem;
+  public remotePlayer!: RemotePlayer;
   public viewModel!: ViewModelSystem;
   public player!: PlayerController;
   public hud!: HUDController;
@@ -84,6 +100,7 @@ export class BattlefieldGame {
   private pipeline: DefaultRenderingPipeline | null = null;
   private instrumentation!: SceneInstrumentation;
   private elapsedSec = 0;
+  private duelElapsedSec = 0;
   private menuOrbitAngle = -2.35;
   private scoreboardOpen = false;
   private pauseReturnPhase: 'PLAYING' | 'DEPLOY' = 'PLAYING';
@@ -139,6 +156,9 @@ export class BattlefieldGame {
     this.hud = new HUDController(this.scene, this.settings, {
       onEnterDeploy: () => {
         this.audio.unlock();
+        if (this.gameMode === 'duel_1v1' || this.p2p.role !== 'none') {
+          this.leaveP2PMode();
+        }
         this.setPhase('DEPLOY');
       },
       onDeployNow: (classId, spawnId, loadout) => {
@@ -158,7 +178,7 @@ export class BattlefieldGame {
       },
       onToggleGameOverScoreboard: (show) => {
         this.scoreboardOpen = show;
-        this.hud.setScoreboardVisible(show, this.conquest, this.player, this.ai, true);
+        this.hud.setScoreboardVisible(show, this.conquest, this.player, this.ai, true, this.remotePlayer, this.gameMode);
       },
       onResume: () => {
         const target = this.pauseReturnPhase;
@@ -191,14 +211,72 @@ export class BattlefieldGame {
         this.player.alive = false;
         this.player.stats.alive = false;
         this.viewModel.setVisible(false);
+        if (this.gameMode === 'duel_1v1' || this.p2p.role !== 'none') {
+          this.leaveP2PMode();
+        }
         this.setPhase('MENU');
       },
       onPlayAgain: () => {
-        this.resetMatch();
+        if (this.gameMode === 'duel_1v1') {
+          if (this.p2p.isConnected()) {
+            this.p2p.send({ type: 'rematch', mapId: this.activeMapId, killLimit: this.duelKillLimit }, true);
+            void this.launch1v1Duel(this.activeMapId, this.duelKillLimit);
+          } else {
+            this.leaveP2PMode();
+            this.resetMatch();
+          }
+        } else {
+          this.resetMatch();
+        }
       },
       onSettingsChanged: () => {
         this.audio.setVolume(this.settings.volume);
         this.applyGraphicsQuality();
+      },
+      onSelectMap: (mapId) => {
+        void this.switchMap(mapId);
+      },
+      onOpenP2PLobby: () => {
+        this.audio.unlock();
+        this.hud.setP2PLobbyVisible(true);
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      },
+      onCloseP2PLobby: () => {
+        this.hud.setP2PLobbyVisible(false);
+        if (this.gameMode !== 'duel_1v1' && this.p2p.role !== 'none') {
+          this.p2p.disconnect(true);
+        }
+      },
+      onP2PHostCreate: () => {
+        this.p2p.hostRoom();
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      },
+      onP2PJoin: (code) => {
+        this.p2p.joinRoom(code);
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      },
+      onP2PMapChange: (mapId) => {
+        void this.switchMap(mapId).then(() => {
+          this.sendP2PLobbySync();
+          this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+        });
+      },
+      onP2PKillLimitChange: (kills) => {
+        this.duelKillLimit = Math.max(1, Math.min(25, kills));
+        this.sendP2PLobbySync();
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      },
+      onP2PGenerateOffer: () => this.p2p.createManualOffer(),
+      onP2PGenerateAnswer: (offerCode) => this.p2p.acceptManualOffer(offerCode),
+      onP2PApplyAnswer: (answerCode) => this.p2p.applyManualAnswer(answerCode),
+      onP2PDisconnect: () => {
+        this.leaveP2PMode();
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      },
+      onP2PStartDuel: () => {
+        if (!this.p2p.isConnected()) return;
+        this.p2p.send({ type: 'start', mapId: this.activeMapId, killLimit: this.duelKillLimit }, true);
+        void this.launch1v1Duel(this.activeMapId, this.duelKillLimit);
       },
     });
 
@@ -208,14 +286,14 @@ export class BattlefieldGame {
       if (e.code === 'Tab') {
         this.scoreboardOpen = false;
         if (this.phase === 'PLAYING') {
-          this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai);
+          this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai, false, this.remotePlayer, this.gameMode);
         }
       }
     });
     const closeScoreboardOnFocusLoss = () => {
       if (this.scoreboardOpen) {
         this.scoreboardOpen = false;
-        this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai);
+        this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai, false, this.remotePlayer, this.gameMode);
       }
     };
     window.addEventListener('blur', closeScoreboardOnFocusLoss);
@@ -331,6 +409,8 @@ export class BattlefieldGame {
       this.world.shadowCasters
     );
 
+    this.remotePlayer = new RemotePlayer(this.scene, this.assets, this.vehicles, this.ballistics, this.audio);
+
     this.viewModel = new ViewModelSystem(this.scene, this.camera, this.assets);
     this.viewModel.setVisible(false);
 
@@ -352,7 +432,72 @@ export class BattlefieldGame {
     this.player.canAcceptInput = () => this.phase === 'PLAYING';
     this.vehicles.onPlayerShake = this.onPlayerShakeCb;
 
+    // Wire WebRTC 1v1 P2P PeerManager callbacks
+    this.p2p.onStatusChange = (snap) => {
+      if (this.hud.isP2PLobbyOpen()) {
+        this.hud.updateP2PLobbyUI(snap, this.activeMapId, this.duelKillLimit);
+      }
+      if (this.gameMode === 'duel_1v1') {
+        this.hud.updateDuelHud(
+          this.gameMode,
+          this.player.stats.kills,
+          this.remotePlayer.stats.kills,
+          this.duelKillLimit,
+          this.player.stats.team,
+          snap
+        );
+      }
+    };
+    this.p2p.onPeerConnected = () => {
+      if (this.p2p.role === 'host') {
+        this.sendP2PLobbySync();
+      }
+      if (this.hud.isP2PLobbyOpen()) {
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      }
+    };
+    this.p2p.onPeerDisconnected = () => {
+      if (this.hud.isP2PLobbyOpen()) {
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      }
+      if (this.gameMode === 'duel_1v1') {
+        this.remotePlayer.setActive(false);
+        if (this.phase === 'GAMEOVER') {
+          this.hud.setGameOverPeerDisconnected();
+        }
+        this.hud.showCenterBanner('1V1 P2P LINK LOST', 'RIVAL DISCONNECTED — PRESS ESC TO RETURN TO TITLE', true, true);
+      }
+    };
+    this.p2p.onMessage = (msg) => this.handleP2PMessage(msg);
+
     // Wire high-impact Battlefield events
+    this.player.onLocalFire = (origin, dir, wpnId, vehType, isSec) => {
+      if (this.gameMode === 'duel_1v1' && this.p2p.isConnected()) {
+        this.p2p.send(
+          {
+            type: 'fire',
+            ox: Math.round(origin.x * 100) * 0.01,
+            oy: Math.round(origin.y * 100) * 0.01,
+            oz: Math.round(origin.z * 100) * 0.01,
+            dx: Math.round(dir.x * 10000) * 0.0001,
+            dy: Math.round(dir.y * 10000) * 0.0001,
+            dz: Math.round(dir.z * 10000) * 0.0001,
+            wpnId,
+            vehType,
+            isSec,
+          },
+          true
+        );
+      }
+    };
+    this.player.resolveRemoteAttacker = () => ({
+      name: this.remotePlayer.stats.name,
+      team: this.remotePlayer.stats.team,
+      hp: this.remotePlayer.hp,
+      maxHp: this.remotePlayer.maxHp,
+      pos: this.remotePlayer.position.clone(),
+      inVehicle: Boolean(this.remotePlayer.vehicle),
+    });
     this.player.onScoreEvent = (label, pts, isKill) => {
       this.player.addScore(pts);
       this.hud.pushScoreEvent(label, pts, isKill);
@@ -361,15 +506,50 @@ export class BattlefieldGame {
     this.player.onPlayerDied = (recap: DeathRecapInfo) => {
       this.player.clearInputs();
       this.player.releasePointerLock();
-      this.conquest.deductTicket('US', 1);
+      const myTeam = this.player.stats.team;
       this.hud.pushKillFeed(
         recap.killerName,
         recap.killerTeam,
         this.player.stats.name,
-        'US',
+        myTeam,
         recap.weaponName,
         recap.headshot
       );
+      if (this.gameMode === 'duel_1v1') {
+        const rivalTeam = this.remotePlayer.stats.team;
+        this.remotePlayer.stats.kills++;
+        if (!recap.isSelfKill) {
+          this.remotePlayer.stats.score += recap.headshot ? 125 : 100;
+        }
+        if (this.p2p.isConnected()) {
+          this.p2p.send(
+            {
+              type: 'kill',
+              killerTeam: rivalTeam,
+              weapon: recap.weaponName,
+              hs: recap.headshot,
+              dist: Math.round(recap.distanceMeters),
+              isSelfKill: Boolean(recap.isSelfKill),
+            },
+            true
+          );
+          this.sendP2PStateSnapshot();
+        }
+        this.hud.updateDuelHud(
+          this.gameMode,
+          this.player.stats.kills,
+          this.remotePlayer.stats.kills,
+          this.duelKillLimit,
+          myTeam,
+          this.p2p.getStatus()
+        );
+        if (this.remotePlayer.stats.kills >= this.duelKillLimit) {
+          this.finish1v1Duel(rivalTeam);
+          return;
+        }
+      } else {
+        this.conquest.deductTicket(myTeam, 1);
+      }
       this.deathRecapTimer = this.deathRecapDuration;
       this.deathKillerPos = recap.killerPos ? recap.killerPos.clone() : null;
       this.hud.showDeathRecap(recap, this.deathRecapDuration);
@@ -452,6 +632,8 @@ export class BattlefieldGame {
       n.startsWith('bf_explosive_barrel') ||
       n.startsWith('bf_compound_win') ||
       n.startsWith('bf_blast_scorch') ||
+      n.startsWith('bf_arctic_') ||
+      n.startsWith('bf_desert_') ||
       n.startsWith('caspian_pine') ||
       n.startsWith('caspian_birch') ||
       n.startsWith('caspian_wild_grass') ||
@@ -525,16 +707,67 @@ export class BattlefieldGame {
       }
     }
 
-    this.sunLight = new DirectionalLight('sun_light', new Vector3(-0.56, -0.23, -0.79).normalize(), this.scene);
-    this.sunLight.position = new Vector3(145, 72, 205);
-    this.sunLight.diffuse = new Color3(1.0, 0.84, 0.62);
-    this.sunLight.specular = new Color3(1.0, 0.88, 0.68);
-    this.sunLight.intensity = 4.10;
+    const a = ACTIVE_MAP.atmosphere;
+    this.sunLight = new DirectionalLight('sun_light', new Vector3(-a.sunDir[0], -a.sunDir[1], -a.sunDir[2]).normalize(), this.scene);
+    this.sunLight.position = new Vector3(a.sunDir[0] * 260, a.sunDir[1] * 260 + 25, a.sunDir[2] * 260);
+    this.sunLight.diffuse = Color3.FromArray(a.sunDiffuse);
+    this.sunLight.specular = Color3.FromArray(a.sunSpecular);
+    this.sunLight.intensity = a.sunIntensity;
 
     this.hemiLight = new HemisphericLight('hemi_fill', new Vector3(0, 1, 0), this.scene);
-    this.hemiLight.diffuse = new Color3(0.48, 0.66, 0.92);
-    this.hemiLight.groundColor = new Color3(0.32, 0.28, 0.21);
-    this.hemiLight.intensity = supportsHdrEnv ? 0.58 : 0.86;
+    this.hemiLight.diffuse = Color3.FromArray(a.hemiDiffuse);
+    this.hemiLight.groundColor = Color3.FromArray(a.hemiGround);
+    this.hemiLight.intensity = supportsHdrEnv ? a.hemiIntensity : a.hemiIntensity + 0.26;
+  }
+
+  private rebuildShadowCasters(): void {
+    if (!this.csm) return;
+    const sm = this.csm.getShadowMap();
+    if (sm && sm.renderList) sm.renderList.length = 0;
+    this.globalShadowCasters.length = 0;
+    this.localShadowCasters.length = 0;
+
+    // Collect live world casters + curated 1-per-entity vehicle/bot/rival casters cleanly (ZERO extra detail/turret/visor shadow draw calls!)
+    const allCasters: AbstractMesh[] = [...this.world.shadowCasters];
+    if (this.vehicles) {
+      for (const m of this.vehicles.vehicleShadowCasters) {
+        if (!m.isDisposed()) allCasters.push(m);
+      }
+    }
+    if (this.ai) {
+      for (const m of this.ai.botShadowCasters) {
+        if (!m.isDisposed()) allCasters.push(m);
+      }
+    }
+    if (this.remotePlayer) {
+      const rpMeshes = this.remotePlayer.getShadowMeshes();
+      if (rpMeshes.length > 0 && !rpMeshes[0].isDisposed()) allCasters.push(rpMeshes[0]);
+    }
+
+    const seen = new Set<AbstractMesh>();
+    for (const m of allCasters) {
+      if (!m || m.isDisposed() || seen.has(m)) continue;
+      seen.add(m);
+      const mn = m.name.toLowerCase();
+      const isGlobal =
+        mn.includes('world_compounds') ||
+        mn.includes('archipelago_bridges') ||
+        mn.includes('naval_piers') ||
+        mn.includes('airfield_hangar_shell') ||
+        mn.includes('radar_bunker_conc') ||
+        mn.includes('arctic_glacial_icebergs') ||
+        mn.includes('desert_refinery_steel') ||
+        mn.includes('desert_redrock_mesas');
+      if (isGlobal) {
+        this.globalShadowCasters.push(m);
+      } else {
+        this.localShadowCasters.push(m);
+      }
+      this.csm.addShadowCaster(m, false);
+    }
+    this.shadowListTimer = 0;
+    this.lastShadowSnapX = 99999;
+    this.lastShadowSnapZ = 99999;
   }
 
   private setupCascadedShadowsAndPostFX(): void {
@@ -561,24 +794,7 @@ export class BattlefieldGame {
       this.csm.normalBias = 0.015;
       this.csm.darkness = 0.24;
 
-      this.globalShadowCasters.length = 0;
-      this.localShadowCasters.length = 0;
-      for (const m of this.world.shadowCasters) {
-        const mn = m.name.toLowerCase();
-        // Keep only landmark architecture in globalShadowCasters; island-partitioned foliage, rocks & vehicles stay in localShadowCasters!
-        const isGlobal =
-          mn.includes('world_compounds') ||
-          mn.includes('archipelago_bridges') ||
-          mn.includes('naval_piers') ||
-          mn.includes('airfield_hangar_shell') ||
-          mn.includes('radar_bunker_conc');
-        if (isGlobal) {
-          this.globalShadowCasters.push(m);
-        } else {
-          this.localShadowCasters.push(m);
-        }
-        this.csm.addShadowCaster(m, false);
-      }
+      this.rebuildShadowCasters();
     } catch (err) {
       console.warn('[Game] ShadowGenerator disabled for GPU compatibility:', err);
       this.csm = null;
@@ -658,24 +874,350 @@ export class BattlefieldGame {
   }
 
   private applyDaylightAtmosphere(): void {
-    this.sunLight.intensity = 4.10;
-    this.hemiLight.diffuse.set(0.48, 0.66, 0.92);
-    this.hemiLight.intensity = 0.58;
-    this.scene.environmentIntensity = 0.82;
-    this.scene.clearColor.set(0.68, 0.74, 0.79, 1);
-    this.scene.fogColor.set(0.68, 0.74, 0.79);
-    this.scene.fogDensity = 0.00078;
+    const a = ACTIVE_MAP.atmosphere;
+    const hasHdr = Boolean(this.scene.environmentTexture);
+    this.sunLight.direction.set(-a.sunDir[0], -a.sunDir[1], -a.sunDir[2]).normalize();
+    this.sunLight.diffuse.set(a.sunDiffuse[0], a.sunDiffuse[1], a.sunDiffuse[2]);
+    this.sunLight.specular.set(a.sunSpecular[0], a.sunSpecular[1], a.sunSpecular[2]);
+    this.sunLight.intensity = a.sunIntensity;
+    this.hemiLight.diffuse.set(a.hemiDiffuse[0], a.hemiDiffuse[1], a.hemiDiffuse[2]);
+    this.hemiLight.groundColor.set(a.hemiGround[0], a.hemiGround[1], a.hemiGround[2]);
+    this.hemiLight.intensity = hasHdr ? a.hemiIntensity : a.hemiIntensity + 0.26;
+    this.scene.environmentIntensity = ACTIVE_MAP.biome === 'arctic' ? 0.92 : 0.82;
+    this.scene.clearColor.set(a.fogColor[0], a.fogColor[1], a.fogColor[2], 1);
+    this.scene.fogColor.set(a.fogColor[0], a.fogColor[1], a.fogColor[2]);
+    this.scene.fogDensity = a.fogDensity;
     this.updatePostProcessIP((ip) => {
-      ip.exposure = 1.08;
+      ip.exposure = ACTIVE_MAP.biome === 'arctic' ? 1.02 : 1.08;
       ip.contrast = 1.18;
       if (ip.colorCurves) {
-        ip.colorCurves.globalSaturation = 12;
-        ip.colorCurves.highlightsHue = 34;
+        ip.colorCurves.globalSaturation = a.curvesSaturation;
+        ip.colorCurves.highlightsHue = a.curvesHighlightsHue;
         ip.colorCurves.highlightsDensity = 24;
-        ip.colorCurves.shadowsHue = 216;
+        ip.colorCurves.shadowsHue = a.curvesShadowsHue;
         ip.colorCurves.shadowsDensity = 24;
       }
     });
+  }
+
+  /**
+   * Switches active battlefield theatre cleanly in <450ms with ZERO mesh/material/texture/collider leaks!
+   * Works seamlessly from Main Menu, 1v1 P2P Lobby, or debug API.
+   */
+  public async switchMap(mapId: MapId, force = false): Promise<void> {
+    if (this.mapSwitchInFlight) {
+      this.pendingMapId = mapId;
+      return;
+    }
+    if (!force && this.activeMapId === mapId) {
+      this.hud.syncMapLabels(this.gameMode);
+      return;
+    }
+    this.mapSwitchInFlight = true;
+    try {
+      // Immediately highlight clicked map card & yield 40ms so UI paint + click pipeline settle cleanly before rebuild
+      document.querySelectorAll('.menu-map-card').forEach((card) => {
+        card.classList.toggle('active', (card as HTMLElement).dataset.mapId === mapId);
+      });
+      await new Promise<void>((r) => window.setTimeout(r, 40));
+      setActiveMap(mapId);
+
+      for (const tid of this.matchTimers) window.clearTimeout(tid);
+      this.matchTimers.clear();
+      this.deathRecapTimer = 0;
+      this.deathKillerPos = null;
+      this.audio.cancelPendingEffects();
+      this.player?.forceLeaveVehicle();
+      this.player?.clearInputs();
+      this.syncThermalPostFX(false);
+      this.syncUnderwaterPostFX(false);
+      if (this.player) {
+        this.player.alive = false;
+        this.player.stats.alive = false;
+      }
+      this.viewModel?.setVisible(false);
+
+      this.ballistics.reset();
+      this.vfx.reset();
+      this.destruction.clearWorld();
+      this.world.dispose();
+      this.terrain.rebuildForActiveMap();
+
+      await this.world.build(undefined, true);
+      this.conquest.rebuildForActiveMap(this.world.shadowCasters);
+      this.vehicles.rebuildForActiveMap();
+      this.ai.onMapChanged();
+      if (this.gameMode === 'duel_1v1') {
+        this.ai.setActive(false);
+      }
+      this.player.resetForNewMatch();
+
+      this.menuTarget.set(OBJECTIVES[2].x, 8, OBJECTIVES[2].z);
+      this.deployTarget.set(OBJECTIVES[2].x, 4, OBJECTIVES[2].z);
+
+      this.rebuildShadowCasters();
+      this.capStaticWorldMaterialLights();
+      this.freezeStaticWorldMaterials();
+      this.applyDaylightAtmosphere();
+
+      this.hud.invalidateTopoCanvas();
+      this.hud.resetForNewMatch(this.player.stats.team);
+      this.activeMapId = mapId;
+      this.hud.syncMapLabels(this.gameMode);
+      if (this.phase === 'DEPLOY') {
+        const dk = this.getDuelTeamKills();
+        this.hud.updateDeployScreen(
+          this.conquest,
+          this.terrain,
+          this.ai,
+          this.vehicles,
+          1,
+          this.player.stats.team,
+          this.gameMode,
+          dk.us,
+          dk.ru
+        );
+      }
+      this.scene.render();
+    } finally {
+      this.mapSwitchInFlight = false;
+      const queued = this.pendingMapId;
+      this.pendingMapId = null;
+      if (queued && queued !== this.activeMapId) {
+        await this.switchMap(queued);
+      }
+    }
+  }
+
+  private getDuelTeamKills(): { us: number; ru: number } {
+    if (!this.player || !this.remotePlayer) return { us: 0, ru: 0 };
+    const us = this.player.stats.team === 'US' ? this.player.stats.kills : this.remotePlayer.stats.kills;
+    const ru = this.player.stats.team === 'RU' ? this.player.stats.kills : this.remotePlayer.stats.kills;
+    return { us, ru };
+  }
+
+  private sendP2PLobbySync(): void {
+    if (!this.p2p.isConnected() || this.p2p.role !== 'host') return;
+    this.p2p.send(
+      {
+        type: 'lobby',
+        mapId: this.activeMapId,
+        killLimit: this.duelKillLimit,
+        hostName: 'HOST [US]',
+        guestName: 'RIVAL [RU]',
+      },
+      true
+    );
+  }
+
+  private sendP2PStateSnapshot(): void {
+    if (this.gameMode !== 'duel_1v1' || !this.p2p.isConnected() || !this.player) return;
+    const veh = this.player.currentVehicle;
+    const slot = this.player.slots.length > 0 ? this.player.getActiveSlot() : null;
+    const pos = veh ? veh.position : this.player.position;
+    const vel = veh ? veh.velocity : this.player.velocity;
+    const msg: P2PStateMsg = {
+      type: 'state',
+      x: Math.round(pos.x * 100) * 0.01,
+      y: Math.round(pos.y * 100) * 0.01,
+      z: Math.round(pos.z * 100) * 0.01,
+      yaw: Math.round(this.player.yaw * 10000) * 0.0001,
+      pitch: Math.round(this.player.pitch * 10000) * 0.0001,
+      vx: Math.round(vel.x * 100) * 0.01,
+      vy: Math.round(vel.y * 100) * 0.01,
+      vz: Math.round(vel.z * 100) * 0.01,
+      hp: Math.max(0, Math.round(this.player.hp)),
+      alive: this.player.alive && this.phase === 'PLAYING',
+      crouch: this.player.isCrouching,
+      swim: this.player.isSwimming,
+      chute: this.player.isParachuting,
+      wpn: slot?.def.id ?? 'm416',
+      vehId: veh?.id ?? null,
+      vehYaw: veh ? Math.round(veh.yaw * 10000) * 0.0001 : 0,
+      vehPitch: veh ? Math.round(veh.pitch * 10000) * 0.0001 : 0,
+      vehRoll: veh ? Math.round(veh.roll * 10000) * 0.0001 : 0,
+      turYaw: veh ? Math.round(veh.turretYaw * 10000) * 0.0001 : 0,
+      turPitch: veh ? Math.round(veh.turretPitch * 10000) * 0.0001 : 0,
+      subDepth: veh ? Math.round(veh.subDepth * 100) * 0.01 : 0,
+      thr: veh ? Math.round(veh.flightThrottle * 100) * 0.01 : 0,
+    };
+    this.p2p.send(msg, false);
+  }
+
+  private handleP2PMessage(msg: P2PMessage): void {
+    if (msg.type === 'lobby') {
+      this.duelKillLimit = Math.max(1, Math.min(25, msg.killLimit || 5));
+      const nextMap = msg.mapId;
+      if (nextMap && nextMap !== this.activeMapId) {
+        void this.switchMap(nextMap).then(() => {
+          this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+        });
+      } else {
+        this.hud.updateP2PLobbyUI(this.p2p.getStatus(), this.activeMapId, this.duelKillLimit);
+      }
+      return;
+    }
+
+    if (msg.type === 'start' || msg.type === 'rematch') {
+      void this.launch1v1Duel(msg.mapId, msg.killLimit);
+      return;
+    }
+
+    if (msg.type === 'state') {
+      this.remotePlayer?.applyState(msg);
+      return;
+    }
+
+    if (msg.type === 'fire') {
+      this.remotePlayer?.applyRemoteFire(msg, this.player.position);
+      return;
+    }
+
+    if (msg.type === 'hit') {
+      if (this.gameMode !== 'duel_1v1') return;
+      const attPos = new Vector3(msg.ax, msg.ay, msg.az);
+      if (msg.vehId && this.player.currentVehicle && this.player.currentVehicle.id === msg.vehId) {
+        this.player.applyRemoteDamage(
+          msg.dmg,
+          msg.wpn,
+          msg.hs,
+          msg.dist,
+          attPos,
+          this.remotePlayer.stats.name,
+          this.remotePlayer.stats.team,
+          this.remotePlayer.hp
+        );
+      } else if (!msg.vehId) {
+        this.player.applyRemoteDamage(
+          msg.dmg,
+          msg.wpn,
+          msg.hs,
+          msg.dist,
+          attPos,
+          this.remotePlayer.stats.name,
+          this.remotePlayer.stats.team,
+          this.remotePlayer.hp
+        );
+      }
+      return;
+    }
+
+    if (msg.type === 'kill') {
+      if (this.gameMode !== 'duel_1v1') return;
+      const myTeam = this.player.stats.team;
+      this.player.stats.kills++;
+      this.remotePlayer.stats.deaths++;
+      this.remotePlayer.alive = false;
+      this.remotePlayer.stats.alive = false;
+      if (msg.isSelfKill) {
+        this.hud.pushScoreEvent('RIVAL SELF-ELIMINATION', 0, false);
+        this.hud.pushKillFeed(
+          this.remotePlayer.stats.name,
+          this.remotePlayer.stats.team,
+          this.remotePlayer.stats.name,
+          this.remotePlayer.stats.team,
+          msg.weapon,
+          false
+        );
+      } else {
+        const pts = msg.hs ? 125 : 100;
+        this.player.addScore(pts);
+        this.hud.showHitmarker(msg.hs, true);
+        this.audio.playHitmarker(msg.hs, true);
+        this.hud.pushScoreEvent(msg.hs ? 'RIVAL HEADSHOT ELIMINATION' : 'RIVAL ELIMINATED', pts, true);
+        this.hud.pushKillFeed(
+          this.player.stats.name,
+          myTeam,
+          this.remotePlayer.stats.name,
+          this.remotePlayer.stats.team,
+          msg.weapon,
+          msg.hs
+        );
+      }
+      this.hud.updateDuelHud(
+        this.gameMode,
+        this.player.stats.kills,
+        this.remotePlayer.stats.kills,
+        this.duelKillLimit,
+        myTeam,
+        this.p2p.getStatus()
+      );
+      if (this.player.stats.kills >= this.duelKillLimit) {
+        this.finish1v1Duel(myTeam);
+      }
+    }
+  }
+
+  public async launch1v1Duel(mapId: MapId, killLimit: number): Promise<void> {
+    this.duelKillLimit = Math.max(1, Math.min(25, killLimit || 5));
+    this.duelElapsedSec = 0;
+    this.gameMode = 'duel_1v1';
+    if (mapId && mapId !== this.activeMapId) {
+      await this.switchMap(mapId);
+    }
+
+    const myTeam: Team = this.p2p.role === 'guest' ? 'RU' : 'US';
+    const rivalTeam: Team = myTeam === 'US' ? 'RU' : 'US';
+
+    for (const tid of this.matchTimers) window.clearTimeout(tid);
+    this.matchTimers.clear();
+    this.deathRecapTimer = 0;
+    this.deathKillerPos = null;
+    this.audio.cancelPendingEffects();
+    this.player.forceLeaveVehicle();
+    this.player.clearInputs();
+    this.syncThermalPostFX(false);
+    this.syncUnderwaterPostFX(false);
+    this.ballistics.reset();
+    this.vfx.reset();
+    this.conquest.reset();
+    this.destruction.reset();
+    this.terrain.resetCraters();
+    this.vehicles.reset();
+
+    this.ai.setActive(false);
+    this.player.setTeam(myTeam, `YOU (${myTeam})`);
+    this.player.resetForNewMatch();
+    this.remotePlayer.setTeam(rivalTeam, `RIVAL (${rivalTeam})`);
+    this.remotePlayer.setActive(true);
+    this.remotePlayer.resetScores();
+    this.rebuildShadowCasters();
+
+    this.hud.setP2PLobbyVisible(false);
+    this.hud.resetForNewMatch(myTeam);
+    this.hud.syncMapLabels('duel_1v1', this.duelKillLimit);
+    this.hud.updateDuelHud('duel_1v1', 0, 0, this.duelKillLimit, myTeam, this.p2p.getStatus());
+    this.setPhase('DEPLOY');
+    this.sendP2PStateSnapshot();
+  }
+
+  private finish1v1Duel(winnerTeam: Team): void {
+    this.deathRecapTimer = 0;
+    this.deathKillerPos = null;
+    this.hud.hideDeathRecap();
+    this.player.forceLeaveVehicle();
+    this.player.clearInputs();
+    this.syncThermalPostFX(false);
+    this.syncUnderwaterPostFX(false);
+    const dk = this.getDuelTeamKills();
+    this.hud.showGameOver(winnerTeam, this.conquest, this.player, 'duel_1v1', dk.us, dk.ru);
+    this.setPhase('GAMEOVER');
+  }
+
+  public leaveP2PMode(): void {
+    const wasDuel = this.gameMode === 'duel_1v1';
+    this.p2p.disconnect(true);
+    this.gameMode = 'conquest';
+    this.duelElapsedSec = 0;
+    this.remotePlayer?.setActive(false);
+    this.remotePlayer?.resetScores();
+    this.player?.setTeam('US', 'YOU (US)');
+    if (wasDuel) {
+      this.ai?.setActive(true);
+      this.hud.resetForNewMatch('US');
+    }
+    this.hud.syncMapLabels('conquest');
+    this.hud.updateDuelHud('conquest', 0, 0, this.duelKillLimit, 'US', this.p2p.getStatus());
   }
 
   /** Switches abyssal underwater cerulean fog & caustic ambiance when diving below the waves in a Submarine! */
@@ -685,9 +1227,10 @@ export class BattlefieldGame {
     if (this.lastThermalState) return;
     if (active) {
       this.sunLight.intensity = 0.55;
+      this.sunLight.specular.set(0.10, 0.28, 0.36);
       this.hemiLight.diffuse.set(0.18, 0.62, 0.78);
       this.hemiLight.intensity = 0.88;
-      this.scene.environmentIntensity = 0.36;
+      this.scene.environmentIntensity = 0.16;
       // sRGB (0.16, 0.38, 0.47) converts in linear PBR fog to (~0.018, 0.118, 0.190), matching bfWater & bfSky underwater fog!
       this.scene.clearColor.set(0.16, 0.38, 0.47, 1);
       this.scene.fogColor.set(0.16, 0.38, 0.47);
@@ -781,7 +1324,8 @@ export class BattlefieldGame {
 
   public setPhase(phase: GamePhase, preserveVehSelection = false): void {
     this.phase = phase;
-    this.hud.setPhase(phase, preserveVehSelection);
+    const myTeam = this.player?.stats.team ?? 'US';
+    this.hud.setPhase(phase, preserveVehSelection, myTeam);
     if (phase !== 'PLAYING') {
       this.scoreboardOpen = false;
       this.syncThermalPostFX(false);
@@ -791,7 +1335,18 @@ export class BattlefieldGame {
       this.audio.updateVehicleEngine('none', 0);
     }
     if (phase === 'DEPLOY' && this.conquest && this.terrain && this.ai && this.vehicles) {
-      this.hud.updateDeployScreen(this.conquest, this.terrain, this.ai, this.vehicles, 1);
+      const dk = this.getDuelTeamKills();
+      this.hud.updateDeployScreen(
+        this.conquest,
+        this.terrain,
+        this.ai,
+        this.vehicles,
+        1,
+        myTeam,
+        this.gameMode,
+        dk.us,
+        dk.ru
+      );
     }
   }
 
@@ -799,10 +1354,12 @@ export class BattlefieldGame {
     this.deathRecapTimer = 0;
     this.deathKillerPos = null;
     this.hud.hideDeathRecap();
+    const myTeam = this.player.stats.team;
+    const hq = HQ_SPAWNS[myTeam];
     const activeLoadout = loadout ?? this.hud.getSelectedLoadout(classId);
-    let sx = HQ_SPAWNS.US.x + 6;
-    let sz = HQ_SPAWNS.US.z + 6;
-    let yaw = HQ_SPAWNS.US.yaw;
+    let sx = hq.x + (myTeam === 'US' ? 6 : -6);
+    let sz = hq.z + (myTeam === 'US' ? 6 : -6);
+    let yaw = hq.yaw;
     let deployVehType: VehicleType | null = null;
 
     if (spawnId === 'VEH_TANK') deployVehType = 'tank';
@@ -819,7 +1376,7 @@ export class BattlefieldGame {
         this.vehicles.vehicles.find(
           (v) =>
             v.alive &&
-            v.homeTeam === 'US' &&
+            v.homeTeam === myTeam &&
             v.type === deployVehType &&
             !v.driverId &&
             Vector3.DistanceSquared(v.position, v.spawnPos) < 22 * 22
@@ -827,19 +1384,24 @@ export class BattlefieldGame {
         this.vehicles.vehicles.find(
           (v) =>
             v.alive &&
-            v.homeTeam === 'US' &&
+            v.homeTeam === myTeam &&
             v.type === deployVehType &&
             !v.driverId &&
-            Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < hqRadius
+            Math.hypot(v.position.x - hq.x, v.position.z - hq.z) < hqRadius
         ) ??
         this.vehicles.vehicles.find(
-          (v) => v.alive && v.homeTeam === 'US' && v.type === deployVehType && !v.driverId
+          (v) => v.alive && v.homeTeam === myTeam && v.type === deployVehType && !v.driverId
         ) ??
         this.vehicles.vehicles.find(
-          (v) => v.alive && v.homeTeam === 'US' && v.type === deployVehType && v.driverId !== 'player'
+          (v) =>
+            v.alive &&
+            v.homeTeam === myTeam &&
+            v.type === deployVehType &&
+            v.driverId !== 'player' &&
+            v.driverId !== 'remote_peer'
         );
       if (avail) {
-        if (avail.driverId && avail.driverId !== 'player') {
+        if (avail.driverId && avail.driverId !== 'player' && avail.driverId !== 'remote_peer') {
           const botDriver = this.ai.bots.find((b) => b.id === avail.driverId);
           if (botDriver) {
             botDriver.vehicle = null;
@@ -852,33 +1414,44 @@ export class BattlefieldGame {
         this.player.requestPointerLock();
         this.hud.showCenterBanner(
           deployVehType === 'jet'
-            ? 'AIRFIELD D // STRIKE FIGHTER'
+            ? myTeam === 'RU'
+              ? 'RU AIRSTRIP // STRIKE FIGHTER'
+              : 'AIRFIELD D // STRIKE FIGHTER'
             : deployVehType === 'helicopter'
             ? 'AIRBORNE // ATTACK GUNSHIP'
             : isNavalVehicle(deployVehType)
             ? 'NAVAL FLEET // SEA COMMAND'
             : 'ARMOR DEPLOYED',
-          `${avail.name} — COMMANDING ARCHIPELAGO ADVANCE`
+          `${avail.name} — ${ACTIVE_MAP.name}`
         );
+        if (this.gameMode === 'duel_1v1') this.sendP2PStateSnapshot();
         return;
       }
     }
 
-    if (spawnId.startsWith('OBJ_')) {
+    if (this.gameMode !== 'duel_1v1' && spawnId.startsWith('OBJ_')) {
       const flagId = spawnId.slice(4);
-      const obj = this.conquest.objectives.find((o) => o.def.id === flagId && o.owner === 'US');
+      const obj = this.conquest.objectives.find((o) => o.def.id === flagId && o.owner === myTeam);
       if (obj) {
         const ang = Math.random() * Math.PI * 2;
         sx = obj.def.x + Math.cos(ang) * 9;
         sz = obj.def.z + Math.sin(ang) * 9;
-        yaw = Math.atan2(4 - sx, -6 - sz);
+        yaw = Math.atan2(OBJECTIVES[2].x - sx, OBJECTIVES[2].z - sz);
       }
     }
 
     this.player.spawn(new Vector3(sx, 0, sz), yaw, classId, activeLoadout);
     this.setPhase('PLAYING');
     this.player.requestPointerLock();
-    this.hud.showCenterBanner('DEPLOYED // IRON ARCHIPELAGO', `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–E`);
+    if (this.gameMode === 'duel_1v1') {
+      this.hud.showCenterBanner(
+        `1V1 P2P DUEL // ${ACTIVE_MAP.name}`,
+        `TEAM ${myTeam} • FIRST TO ${this.duelKillLimit} KILLS`
+      );
+      this.sendP2PStateSnapshot();
+    } else {
+      this.hud.showCenterBanner(`DEPLOYED // ${ACTIVE_MAP.name}`, `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–E`);
+    }
   }
 
   private matchTimers = new Set<number>();
@@ -909,12 +1482,22 @@ export class BattlefieldGame {
     this.terrain.resetCraters();
     this.vehicles.reset();
     this.ai.reset();
+    this.rebuildShadowCasters();
     this.player.resetForNewMatch();
-    this.hud.resetForNewMatch();
+    this.hud.resetForNewMatch(this.player.stats.team);
     this.setPhase('DEPLOY');
   }
 
   private handleGlobalKeys(e: KeyboardEvent): void {
+    if (this.hud.isP2PLobbyOpen()) {
+      if (e.code === 'Escape' && !e.repeat) {
+        this.hud.setP2PLobbyVisible(false);
+        if (this.gameMode !== 'duel_1v1' && this.p2p.role !== 'none') {
+          this.p2p.disconnect(true);
+        }
+      }
+      return;
+    }
     if (e.code === 'Space' && !e.repeat) {
       if (this.phase === 'PLAYING' && !this.player.alive && this.deathRecapTimer > 0) {
         e.preventDefault();
@@ -944,7 +1527,7 @@ export class BattlefieldGame {
     if ((e.code === 'Escape' || e.code === 'KeyP') && !e.repeat) {
       if (this.phase === 'GAMEOVER' && this.scoreboardOpen) {
         this.scoreboardOpen = false;
-        this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai, true);
+        this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai, true, this.remotePlayer, this.gameMode);
         return;
       }
       if (this.phase === 'PLAYING') {
@@ -969,7 +1552,7 @@ export class BattlefieldGame {
       e.preventDefault();
       if (!this.scoreboardOpen) {
         this.scoreboardOpen = true;
-        this.hud.setScoreboardVisible(true, this.conquest, this.player, this.ai);
+        this.hud.setScoreboardVisible(true, this.conquest, this.player, this.ai, false, this.remotePlayer, this.gameMode);
       }
     }
   }
@@ -981,7 +1564,7 @@ export class BattlefieldGame {
     const isPlayerKill = attackerId === 'player';
     const killerBot = this.ai.bots.find((b) => b.id === attackerId);
     const killerName = isPlayerKill ? this.player.stats.name : killerBot?.stats.name ?? 'FORCES';
-    const killerTeam = isPlayerKill ? 'US' : killerBot?.stats.team ?? 'US';
+    const killerTeam = isPlayerKill ? this.player.stats.team : killerBot?.stats.team ?? 'US';
     this.hud.pushKillFeed(killerName, killerTeam, victim.stats.name, victim.stats.team, weaponName, headshot);
     if (isPlayerKill) {
       this.player.stats.kills++;
@@ -993,24 +1576,68 @@ export class BattlefieldGame {
     this.hud.showHitmarker(headshot, killed);
     this.audio.playHitmarker(headshot, killed);
   };
+  private readonly onPlayerHitRemoteCb = (
+    dmg: number,
+    headshot: boolean,
+    weaponName: string
+  ) => {
+    this.hud.showHitmarker(headshot, false);
+    this.audio.playHitmarker(headshot, false);
+    if (this.gameMode === 'duel_1v1' && this.p2p.isConnected()) {
+      const dist = Math.round(Vector3.Distance(this.player.position, this.remotePlayer.position));
+      this.p2p.send(
+        {
+          type: 'hit',
+          dmg: Math.round(dmg),
+          wpn: weaponName,
+          hs: headshot,
+          dist,
+          vehId: null,
+          ax: Number(this.player.position.x.toFixed(2)),
+          ay: Number((this.player.position.y + 1.5).toFixed(2)),
+          az: Number(this.player.position.z.toFixed(2)),
+        },
+        true
+      );
+    }
+  };
   private readonly onVehicleDamagedCb = (
     veh: any,
-    _dmg: number,
+    dmg: number,
     attackerId: string,
     weaponName: string,
     isCrit: boolean,
     zoneLabel?: string
   ) => {
     if (attackerId === 'player') {
-      const isFriendlyVeh = veh.team === 'US' || (!veh.team && veh.homeTeam === 'US');
+      const myTeam = this.player.stats.team;
+      const isRivalVeh = this.gameMode === 'duel_1v1' && veh.driverId === 'remote_peer';
+      const isFriendlyVeh = !isRivalVeh && (veh.team === myTeam || (!veh.team && veh.homeTeam === myTeam));
       if (isFriendlyVeh) return;
       const killed = veh.hp <= 0;
       this.hud.showHitmarker(isCrit, killed);
       this.audio.playHitmarker(isCrit, killed);
+      if (isRivalVeh && this.p2p.isConnected()) {
+        const dist = Math.round(Vector3.Distance(this.player.position, veh.position));
+        this.p2p.send(
+          {
+            type: 'hit',
+            dmg: Math.round(dmg),
+            wpn: weaponName,
+            hs: isCrit,
+            dist,
+            vehId: veh.id,
+            ax: Number(this.player.position.x.toFixed(2)),
+            ay: Number((this.player.position.y + 1.5).toFixed(2)),
+            az: Number(this.player.position.z.toFixed(2)),
+          },
+          true
+        );
+      }
       if (killed) {
         this.player.addScore(350);
         this.hud.pushScoreEvent(`VEHICLE DESTROYED (${veh.name})`, 350, true);
-        this.hud.pushKillFeed(this.player.stats.name, 'US', veh.name, veh.team ?? veh.homeTeam, weaponName, false);
+        this.hud.pushKillFeed(this.player.stats.name, myTeam, veh.name, veh.team ?? veh.homeTeam, weaponName, false);
       } else if (isCrit) {
         this.hud.pushScoreEvent(zoneLabel ? `CRITICAL HIT — ${zoneLabel}` : 'ARMOR CRITICAL HIT', 50);
       }
@@ -1037,13 +1664,14 @@ export class BattlefieldGame {
       }
     }
     if (this.phase === 'PLAYING') {
-      this.audio.playObjectiveCaptured(newOwner === 'US');
+      const myTeam = this.player.stats.team;
+      this.audio.playObjectiveCaptured(newOwner === myTeam);
       this.hud.showCenterBanner(
-        newOwner === 'US' ? 'OBJECTIVE CAPTURED' : 'OBJECTIVE LOST',
+        newOwner === myTeam ? 'OBJECTIVE CAPTURED' : 'OBJECTIVE LOST',
         `${obj.def.id} — ${obj.def.name}`,
-        newOwner !== 'US'
+        newOwner !== myTeam
       );
-      if (playerInside && newOwner === 'US') {
+      if (playerInside && newOwner === myTeam) {
         this.player.stats.captures++;
         this.player.addScore(500);
         this.hud.pushScoreEvent(`CAPTURED ${obj.def.name}`, 500, true);
@@ -1054,13 +1682,19 @@ export class BattlefieldGame {
   private readonly deployTarget = new Vector3(4, 4, 4);
 
   private buildCombatTargets() {
-    const botTargets = this.ai.getHitTargets(this.onBotKilledCb, this.onPlayerHitBotCb);
     this.cachedAllSoldiers.length = 0;
     if (this.player.alive) {
       this.cachedAllSoldiers.push(this.player.getHitTarget());
     }
-    for (let i = 0; i < botTargets.length; i++) {
-      this.cachedAllSoldiers.push(botTargets[i]);
+    if (this.gameMode === 'duel_1v1') {
+      if (this.remotePlayer && this.remotePlayer.active && this.remotePlayer.alive && !this.remotePlayer.vehicle) {
+        this.cachedAllSoldiers.push(this.remotePlayer.getHitTarget(this.onPlayerHitRemoteCb));
+      }
+    } else {
+      const botTargets = this.ai.getHitTargets(this.onBotKilledCb, this.onPlayerHitBotCb);
+      for (let i = 0; i < botTargets.length; i++) {
+        this.cachedAllSoldiers.push(botTargets[i]);
+      }
     }
     const vehTargets = this.vehicles.getHitTargets(this.onVehicleDamagedCb);
     return { allSoldiers: this.cachedAllSoldiers, vehTargets };
@@ -1068,10 +1702,11 @@ export class BattlefieldGame {
 
   private stepSimulation(dt: number): void {
     this.elapsedSec += dt;
-    let liveFogDensity = 0.00078;
+    const baseFog = ACTIVE_MAP.atmosphere.fogDensity;
+    let liveFogDensity = baseFog;
     if (!this.lastThermalState && !this.lastUnderwaterState) {
       const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 880));
-      liveFogDensity = 0.00078 * (1 - altT * 0.48);
+      liveFogDensity = baseFog * (1 - altT * 0.48);
       if (Math.abs(this.scene.fogDensity - liveFogDensity) > 1e-6) {
         this.scene.fogDensity = liveFogDensity;
       }
@@ -1082,6 +1717,10 @@ export class BattlefieldGame {
       this.world.update(dt, this.onJetFlybyCb, this.onAirstrikeBombsCb, this.camera.position);
       this.destruction.update(dt, this.elapsedSec, this.camera.position);
       this.vfx.update(dt, this.onTerrainHeightCb);
+
+      if (this.gameMode === 'duel_1v1' && this.remotePlayer) {
+        this.remotePlayer.update(dt);
+      }
 
       const { allSoldiers, vehTargets } = this.buildCombatTargets();
       this.vehicles.syncCombatContext(allSoldiers, this.camera.position);
@@ -1114,8 +1753,9 @@ export class BattlefieldGame {
           const gm = this.globalShadowCasters[i];
           if (gm.isEnabled()) smList.push(gm);
         }
-        const shadowRad = 104;
-        const canopyRad = 82;
+        const isGL2 = this.engine.webGLVersion >= 2;
+        const shadowRad = isGL2 ? 78 : 64;
+        const canopyRad = isGL2 ? 64 : 48;
         for (let i = 0; i < this.localShadowCasters.length; i++) {
           const lm = this.localShadowCasters[i];
           if (!lm.isEnabled()) continue;
@@ -1141,44 +1781,62 @@ export class BattlefieldGame {
       const preCamX = this.camera.position.x;
       const preCamZ = this.camera.position.z;
       this.vehicles.update(dt, allSoldiers, this.camera.position, isZoomed);
-      this.ai.update(
-        dt,
-        this.elapsedSec,
-        this.player.position,
-        this.player.alive && this.phase === 'PLAYING',
-        'US',
-        isZoomed,
-        this.camera.position,
-        isOverview
-      );
+      if (this.gameMode !== 'duel_1v1') {
+        this.ai.update(
+          dt,
+          this.elapsedSec,
+          this.player.position,
+          this.player.alive && this.phase === 'PLAYING',
+          this.player.stats.team,
+          isZoomed,
+          this.camera.position,
+          isOverview
+        );
+      }
 
       if (this.phase === 'PLAYING') {
+        if (this.gameMode === 'duel_1v1') {
+          this.duelElapsedSec += dt;
+        }
         this.player.update(dt, vehTargets);
       }
 
-      const totalCombatants = 1 + this.ai.bots.length;
-      if (this.cachedCombatants.length !== totalCombatants) {
-        this.cachedCombatants = [
-          { team: 'US', position: this.player.position, alive: false, isPlayer: true },
-          ...this.ai.bots.map((b) => ({ team: b.stats.team, position: b.position, alive: b.alive, isPlayer: false })),
-        ];
-      }
-      this.cachedCombatants[0].alive = this.player.alive && this.phase === 'PLAYING';
-      for (let i = 0; i < this.ai.bots.length; i++) {
-        this.cachedCombatants[i + 1].alive = this.ai.bots[i].alive;
+      // 30Hz P2P state snapshot replication over WebRTC DataChannel
+      if (this.gameMode === 'duel_1v1' && this.p2p.isConnected()) {
+        this.p2pSendAccum += dt;
+        if (this.p2pSendAccum >= 0.033) {
+          this.p2pSendAccum = 0;
+          this.sendP2PStateSnapshot();
+        }
       }
 
-      const playerObj = this.conquest.update(dt, this.elapsedSec, this.cachedCombatants, this.onObjectiveCapturedCb);
+      let playerObj = null;
+      if (this.gameMode !== 'duel_1v1') {
+        const totalCombatants = 1 + this.ai.bots.length;
+        if (this.cachedCombatants.length !== totalCombatants) {
+          this.cachedCombatants = [
+            { team: this.player.stats.team, position: this.player.position, alive: false, isPlayer: true },
+            ...this.ai.bots.map((b) => ({ team: b.stats.team, position: b.position, alive: b.alive, isPlayer: false })),
+          ];
+        }
+        this.cachedCombatants[0].team = this.player.stats.team;
+        this.cachedCombatants[0].alive = this.player.alive && this.phase === 'PLAYING';
+        for (let i = 0; i < this.ai.bots.length; i++) {
+          this.cachedCombatants[i + 1].alive = this.ai.bots[i].alive;
+        }
 
-      if (this.conquest.winner && (this.phase === 'PLAYING' || this.phase === 'DEPLOY')) {
-        this.deathRecapTimer = 0;
-        this.deathKillerPos = null;
-        this.hud.hideDeathRecap();
-        this.player.forceLeaveVehicle();
-        this.syncThermalPostFX(false);
-        this.syncUnderwaterPostFX(false);
-        this.hud.showGameOver(this.conquest.winner, this.conquest, this.player);
-        this.setPhase('GAMEOVER');
+        playerObj = this.conquest.update(dt, this.elapsedSec, this.cachedCombatants, this.onObjectiveCapturedCb);
+
+        if (this.conquest.winner && (this.phase === 'PLAYING' || this.phase === 'DEPLOY')) {
+          this.deathRecapTimer = 0;
+          this.deathKillerPos = null;
+          this.hud.hideDeathRecap();
+          this.player.forceLeaveVehicle();
+          this.syncThermalPostFX(false);
+          this.syncUnderwaterPostFX(false);
+          this.hud.showGameOver(this.conquest.winner, this.conquest, this.player);
+          this.setPhase('GAMEOVER');
+        }
       }
 
       if (this.phase === 'MENU') {
@@ -1203,7 +1861,18 @@ export class BattlefieldGame {
         this.camera.position.set(-16, 415, -108);
         this.camera.setTarget(this.deployTarget);
         this.camera.fov = (52 * Math.PI) / 180;
-        this.hud.updateDeployScreen(this.conquest, this.terrain, this.ai, this.vehicles, dt);
+        const dk = this.getDuelTeamKills();
+        this.hud.updateDeployScreen(
+          this.conquest,
+          this.terrain,
+          this.ai,
+          this.vehicles,
+          dt,
+          this.player.stats.team,
+          this.gameMode,
+          dk.us,
+          dk.ru
+        );
       } else if (this.phase === 'PLAYING') {
         // Tactical Death Recap Killcam countdown & killer camera drift
         if (!this.player.alive && this.deathRecapTimer > 0) {
@@ -1247,6 +1916,16 @@ export class BattlefieldGame {
           this.syncUnderwaterPostFX(underwaterOn);
           const incomingMissileDist =
             cv && this.player.alive ? this.ballistics.getIncomingMissileDistance(cv.id, cv.position) : -1;
+          if (this.gameMode === 'duel_1v1') {
+            this.hud.updateDuelHud(
+              this.gameMode,
+              this.player.stats.kills,
+              this.remotePlayer.stats.kills,
+              this.duelKillLimit,
+              this.player.stats.team,
+              this.p2p.getStatus()
+            );
+          }
           this.hud.updateCombatHUD(
             dt,
             this.smoothedFps,
@@ -1259,7 +1938,10 @@ export class BattlefieldGame {
             this.vehicles,
             this.camera,
             incomingMissileDist,
-            this.audio
+            this.audio,
+            this.remotePlayer,
+            this.gameMode,
+            this.duelElapsedSec
           );
         }
       }
@@ -1296,7 +1978,7 @@ export class BattlefieldGame {
           420,
           2.6,
           'player',
-          'US',
+          this.player.stats.team,
           'F-15 AIRSTRIKE',
           allSoldiers,
           vehTargets,
@@ -1313,6 +1995,9 @@ export class BattlefieldGame {
     (window as unknown as Record<string, unknown>).__BF_DEBUG = {
       getState: () => ({
         phase: this.phase,
+        activeMapId: this.activeMapId,
+        gameMode: this.gameMode,
+        playerTeam: this.player.stats.team,
         fps: Math.round(this.smoothedFps),
         loadedModels: this.assets.loadedCount,
         totalModels: this.assets.totalCount,
@@ -1527,7 +2212,9 @@ export class BattlefieldGame {
       },
       switchSlot: (idx: number) => this.player.switchSlot(idx),
       teleport: (x: number, z: number, yaw = 0, pitch = 0) => {
-        this.player.position.set(x, this.terrain.getHeightAt(x, z), z);
+        const y = Math.max(this.terrain.waterLevel - 1.05, this.terrain.getWalkableY(x, 30, z));
+        this.player.position.set(x, y, z);
+        this.player.velocity.set(0, 0, 0);
         this.player.yaw = yaw;
         this.player.pitch = pitch;
       },
@@ -1763,6 +2450,58 @@ export class BattlefieldGame {
         );
       },
       resetMatch: () => this.resetMatch(),
+      switchMap: (mapId: MapId) => this.switchMap(mapId),
+      getActiveMapId: () => this.activeMapId,
+      getEnemyAccuracyAudit: () => ({
+        enemyShotsTotal: this.ai.enemyShotsTotal,
+        enemyShotsIntentionalMiss: this.ai.enemyShotsIntentionalMiss,
+        missRatio:
+          this.ai.enemyShotsTotal > 0
+            ? Number((this.ai.enemyShotsIntentionalMiss / this.ai.enemyShotsTotal).toFixed(3))
+            : 0,
+      }),
+      getResourceCounts: () => ({
+        meshes: this.scene.meshes.length,
+        materials: this.scene.materials.length,
+        textures: this.scene.textures.length,
+        transformNodes: this.scene.transformNodes.length,
+        colliders: this.destruction.colliders.length,
+        cylinders: this.destruction.cylinders.length,
+      }),
+      getP2PStatus: () => this.p2p.getStatus(),
+      getRemotePlayerState: () => ({
+        active: this.remotePlayer.active,
+        alive: this.remotePlayer.alive,
+        team: this.remotePlayer.stats.team,
+        hp: Math.round(this.remotePlayer.hp),
+        pos: [
+          Number(this.remotePlayer.position.x.toFixed(2)),
+          Number(this.remotePlayer.position.y.toFixed(2)),
+          Number(this.remotePlayer.position.z.toFixed(2)),
+        ],
+        kills: this.remotePlayer.stats.kills,
+        deaths: this.remotePlayer.stats.deaths,
+        vehicleId: this.remotePlayer.vehicle?.id ?? null,
+      }),
+      getDuelScores: () => ({
+        mode: this.gameMode,
+        killLimit: this.duelKillLimit,
+        myTeam: this.player.stats.team,
+        youKills: this.player.stats.kills,
+        rivalKills: this.remotePlayer.stats.kills,
+      }),
+      hostP2PRoom: (code?: string) => this.p2p.hostRoom(code),
+      joinP2PRoom: (code: string) => this.p2p.joinRoom(code),
+      startP2PDuel: () => {
+        if (!this.p2p.isConnected()) return false;
+        this.p2p.send({ type: 'start', mapId: this.activeMapId, killLimit: this.duelKillLimit }, true);
+        void this.launch1v1Duel(this.activeMapId, this.duelKillLimit);
+        return true;
+      },
+      setDuelKillLimit: (n: number) => {
+        this.duelKillLimit = Math.max(1, Math.min(25, Math.round(n)));
+        this.sendP2PLobbySync();
+      },
       getSettings: () => ({ ...this.settings }),
       openPause: (fromDeploy = false) => {
         this.pauseReturnPhase = fromDeploy ? 'DEPLOY' : 'PLAYING';
