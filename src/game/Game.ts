@@ -2225,9 +2225,7 @@ export class BattlefieldGame {
         this.player.hp = this.player.maxHp;
         this.player.alive = true;
         this.player.stats.alive = true;
-        this.player.damageFlash = 0;
-        this.player.lastDamageTimer = 0;
-        this.player.suppression = 0;
+        this.player.clearDamageIndicators();
         if (this.phase !== 'PLAYING') this.setPhase('PLAYING');
       },
       setAds: (on: boolean) => {

@@ -3398,7 +3398,7 @@ export class WorldBuilder {
     grassMat.albedoTexture = tex;
     grassMat.useAlphaFromAlbedoTexture = true;
     grassMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHATEST;
-    grassMat.alphaCutOff = 0.30;
+    grassMat.alphaCutOff = biome === 'arctic' ? 0.42 : 0.30;
     grassMat.backFaceCulling = false;
     grassMat.metallic = 0.0;
     grassMat.roughness = 0.98;
@@ -3406,16 +3406,18 @@ export class WorldBuilder {
     grassMat.environmentIntensity = 0.36;
     grassMat.albedoColor =
       ACTIVE_MAP.biome === 'arctic'
-        ? new Color3(0.82, 0.88, 0.92)
+        ? new Color3(0.86, 0.91, 0.95)
         : ACTIVE_MAP.biome === 'desert'
         ? new Color3(0.96, 0.78, 0.46)
         : new Color3(0.76, 0.78, 0.58);
     grassMat.maxSimultaneousLights = 2;
 
+    const cardH = biome === 'arctic' ? 0.34 : 0.54;
+    const cardY = biome === 'arctic' ? 0.13 : 0.21;
     const cards: Mesh[] = [];
     for (let k = 0; k < 3; k++) {
-      const p = MeshBuilder.CreatePlane(`grass_c_${k}`, { width: 2.35, height: 0.54 }, this.scene);
-      p.position.y = 0.21;
+      const p = MeshBuilder.CreatePlane(`grass_c_${k}`, { width: biome === 'arctic' ? 1.85 : 2.35, height: cardH }, this.scene);
+      p.position.y = cardY;
       p.rotation.y = (k * Math.PI) / 3;
       p.rotation.x = 0.18;
       p.material = grassMat;
@@ -3845,7 +3847,7 @@ export class WorldBuilder {
     }
 
     // 4. Biome-density Windswept Ground Grass clustered across all 7 islands (zero-GC getNormalAtToRef!)
-    const maxGrass = ACTIVE_MAP.biome === 'temperate' ? 6400 : ACTIVE_MAP.biome === 'arctic' ? 450 : 700;
+    const maxGrass = ACTIVE_MAP.biome === 'temperate' ? 6400 : ACTIVE_MAP.biome === 'arctic' ? 200 : 700;
     const usPadX = HQ_SPAWNS.US.x - 18;
     const usPadZ = HQ_SPAWNS.US.z + 16;
     const ruPadX = HQ_SPAWNS.RU.x + 18;

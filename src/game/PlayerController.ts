@@ -300,6 +300,16 @@ export class PlayerController {
     this.damageIndicators[bestIdx].timer = this.damageIndicators[bestIdx].maxTimer;
   }
 
+  public clearDamageIndicators(): void {
+    this.damageFlash = 0;
+    this.suppression = 0;
+    this.lastDamageTimer = 0;
+    this.screenShake = 0;
+    for (let i = 0; i < this.damageIndicators.length; i++) {
+      this.damageIndicators[i].timer = 0;
+    }
+  }
+
   constructor(
     private scene: Scene,
     public camera: FreeCamera,
@@ -971,10 +981,7 @@ export class PlayerController {
     this.vehicleToggleCooldown = 0;
     this.currentSpread = 0.02;
     this.grounded = true;
-    this.suppression = 0;
-    this.damageFlash = 0;
-    this.lastDamageTimer = 0;
-    this.screenShake = 0;
+    this.clearDamageIndicators();
     this.outOfCombatTimer = 5;
     this.clearMissileLock();
 
@@ -1506,9 +1513,7 @@ export class PlayerController {
       this.isAds = false;
       this.isAdsToggled = false;
       this.clearMissileLock();
-      this.lastDamageTimer = 0;
-      this.damageFlash = 0;
-      this.suppression = 0;
+      this.clearDamageIndicators();
       this.viewModel.setVisible(true);
       this.audio.updateVehicleEngine('none', 0);
       return;
@@ -1669,10 +1674,7 @@ export class PlayerController {
     this.vehicleToggleCooldown = 0;
     this.borderSlowFactor = 1.0;
     this.ceilingSlowFactor = 1.0;
-    this.damageFlash = 0;
-    this.suppression = 0;
-    this.lastDamageTimer = 0;
-    this.screenShake = 0;
+    this.clearDamageIndicators();
   }
 
   public addScreenShake(amt: number): void {

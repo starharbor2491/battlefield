@@ -1467,6 +1467,14 @@ export class HUDController {
       this.lastFlashOp = '0';
       this.flashOverlay.style.opacity = '0';
     }
+    this.lastDmgVigOp = '0';
+    this.damageVig.style.opacity = '0';
+    this.lastSupVigOp = '0';
+    this.suppressVig.style.opacity = '0';
+    for (let wi = 0; wi < 4; wi++) {
+      this.lastWedgeOp[wi] = '0';
+      this.el.dmgWedges[wi]?.setAttribute('opacity', '0');
+    }
     this.lastHealthHp = 100;
     this.lastHealthW = '100%';
     this.el.healthFill.style.transition = 'none';
@@ -2329,7 +2337,13 @@ export class HUDController {
         v.subDepth <= 6.2 ? `PERISCOPE -${v.subDepth.toFixed(1)}M` : `SUBMERGED -${v.subDepth.toFixed(1)}M`
       );
     } else if (!v && player.isSwimming) {
-      this.setText(e.hudSector, `SWIMMING — ${ACTIVE_MAP.seaLabel}`);
+      const seaShort =
+        ACTIVE_MAP.biome === 'arctic'
+          ? 'ARCTIC STRAIT'
+          : ACTIVE_MAP.biome === 'desert'
+          ? 'CRIMSON GULF'
+          : 'OPEN STRAIT';
+      this.setText(e.hudSector, `SWIM • ${seaShort}`);
     } else if (v && player.isFreeLooking) {
       this.setText(e.hudSector, '360° FREE-LOOK ORBIT');
     } else if (!v && player.isParachuting) {
