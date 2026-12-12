@@ -1425,6 +1425,7 @@ export class BattlefieldGame {
         this.player.spawn(avail.position.clone(), avail.yaw, classId, activeLoadout);
         this.player.enterVehicle(avail);
         this.setPhase('PLAYING');
+        this.syncPostDeployImmediate();
         this.player.requestPointerLock();
         this.hud.showCenterBanner(
           deployVehType === 'jet'
@@ -1467,6 +1468,7 @@ export class BattlefieldGame {
       }
     }
     this.setPhase('PLAYING');
+    this.syncPostDeployImmediate();
     this.player.requestPointerLock();
     if (this.gameMode === 'duel_1v1') {
       this.hud.showCenterBanner(
@@ -1477,6 +1479,30 @@ export class BattlefieldGame {
     } else {
       this.hud.showCenterBanner(`DEPLOYED // ${ACTIVE_MAP.name}`, `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–G`);
     }
+  }
+
+  private syncPostDeployImmediate(): void {
+    this.player.syncCameraTransformImmediate();
+    this.vehicles.refreshVisibility(this.camera.position, false);
+    this.world.updateDistanceCulling(this.camera.position);
+    this.hud.forceMinimapRefresh();
+    this.hud.updateCombatHUD(
+      0.016,
+      this.smoothedFps,
+      this.conquest,
+      null,
+      this.player,
+      this.terrain,
+      this.destruction,
+      this.ai,
+      this.vehicles,
+      this.camera,
+      -1,
+      this.audio,
+      this.remotePlayer,
+      this.gameMode,
+      this.duelElapsedSec
+    );
   }
 
   private matchTimers = new Set<number>();

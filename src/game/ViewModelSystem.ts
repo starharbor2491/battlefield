@@ -852,6 +852,7 @@ export class ViewModelSystem {
 
     const oliveParts: Mesh[] = [];
     const darkParts: Mesh[] = [];
+    const cluParts: Mesh[] = [];
     const accentParts: Mesh[] = [];
     const lensParts: Mesh[] = [];
 
@@ -898,7 +899,25 @@ export class ViewModelSystem {
 
     if (def.id === 'bazooka') {
       addCyl(oliveParts, 'baz_tube', { diameter: 0.064, height: 0.72 }, 0, 0.02, 0.30);
-      addCyl(oliveParts, 'baz_bell', { diameterTop: 0.064, diameterBottom: 0.084, height: 0.06 }, 0, 0.02, -0.07);
+      const bazBell = MeshBuilder.CreateLathe(
+        'baz_bell',
+        {
+          shape: [
+            new Vector3(0.0, 0.008, 0),
+            new Vector3(0.027, 0.008, 0),
+            new Vector3(0.037, -0.030, 0),
+            new Vector3(0.044, -0.030, 0),
+            new Vector3(0.032, 0.030, 0),
+            new Vector3(0.0, 0.030, 0),
+          ],
+          tessellation: 18,
+          sideOrientation: Mesh.DOUBLESIDE,
+        },
+        this.scene
+      );
+      bazBell.position.set(0, 0.02, -0.07);
+      bazBell.rotation.set(Math.PI * 0.5, 0, 0);
+      darkParts.push(bazBell);
       addCyl(darkParts, 'baz_muzzle_lip', { diameter: 0.074, height: 0.036 }, 0, 0.02, 0.65);
       addCyl(darkParts, 'baz_band_f', { diameter: 0.072, height: 0.032 }, 0, 0.02, 0.40);
       addCyl(darkParts, 'baz_band_m', { diameter: 0.072, height: 0.036 }, 0, 0.02, 0.16);
@@ -949,14 +968,23 @@ export class ViewModelSystem {
       leftGrip = new Vector3(-0.010, -0.056, 0.30);
       rightGrip = new Vector3(0.006, -0.076, 0.10);
     } else {
-      // Authentic FGM-148 Javelin: weathered olive launch tube, sculpted foam shock caps, yellow band & beveled olive/gunmetal CLU!
+      // Authentic FGM-148 Javelin: weathered olive launch tube, sculpted foam shock caps, yellow band & clean matte-polymer CLU with open 3D day-sight frame!
       addCyl(oliveParts, 'jav_tube', { diameter: 0.114, height: 0.74 }, 0.028, 0.022, 0.15);
       addCyl(darkParts, 'jav_cap_f', { diameterTop: 0.148, diameterBottom: 0.142, height: 0.095 }, 0.028, 0.022, 0.54);
       addCyl(darkParts, 'jav_cap_r', { diameterTop: 0.142, diameterBottom: 0.148, height: 0.09 }, 0.028, 0.022, -0.22);
       addCyl(accentParts, 'jav_band', { diameter: 0.120, height: 0.052 }, 0.028, 0.022, 0.36);
-      // Sculpted two-tone CLU (olive molded composite body + dark rubberized shock bumpers, contoured eyepiece & FLIR lenses!)
-      addBox(oliveParts, 'jav_clu_body', 0.104, 0.112, 0.21, -0.072, -0.005, 0.15);
-      addBox(oliveParts, 'jav_clu_hood', 0.088, 0.044, 0.12, -0.072, 0.058, 0.16, -0.14);
+      // Sculpted two-tone CLU (clean matte polymer housing — never stretched tube stencils! — + dark rubberized shock bumpers & open optical day-sight frame)
+      addBox(cluParts, 'jav_clu_body', 0.104, 0.112, 0.21, -0.072, -0.005, 0.15);
+      addBox(cluParts, 'jav_clu_hood', 0.088, 0.044, 0.12, -0.072, 0.058, 0.16, -0.14);
+      // Open flip-up CLU optical aiming window mounted atop hood centered at (-0.072, 0.116, 0.17)
+      addBox(darkParts, 'jav_sight_stem_l', 0.008, 0.018, 0.014, -0.098, 0.084, 0.17);
+      addBox(darkParts, 'jav_sight_stem_r', 0.008, 0.018, 0.014, -0.046, 0.084, 0.17);
+      addBox(darkParts, 'jav_sight_top', 0.068, 0.005, 0.016, -0.072, 0.140, 0.17);
+      addBox(darkParts, 'jav_sight_bot', 0.068, 0.005, 0.016, -0.072, 0.092, 0.17);
+      addBox(darkParts, 'jav_sight_l', 0.005, 0.052, 0.016, -0.104, 0.116, 0.17);
+      addBox(darkParts, 'jav_sight_r', 0.005, 0.052, 0.016, -0.040, 0.116, 0.17);
+      addBox(lensParts, 'jav_sight_tick_l', 0.008, 0.0025, 0.004, -0.097, 0.116, 0.17);
+      addBox(lensParts, 'jav_sight_tick_r', 0.008, 0.0025, 0.004, -0.047, 0.116, 0.17);
       // Protective ribbed rubber corner bumpers & side thermal battery pack
       addBox(darkParts, 'jav_clu_bump_l', 0.022, 0.126, 0.054, -0.126, -0.004, 0.22);
       addBox(darkParts, 'jav_clu_bump_r', 0.022, 0.126, 0.054, -0.018, -0.004, 0.22);
@@ -971,7 +999,7 @@ export class ViewModelSystem {
       addBox(darkParts, 'jav_grip_r', 0.030, 0.095, 0.038, 0.022, -0.074, 0.10, -0.12, 0, -0.12);
       muzzleOffset = new Vector3(0.028, 0.022, 0.62);
       hipPos = new Vector3(0.22, -0.190, 0.48);
-      adsPos = new Vector3(0.072, -0.015, 0.46);
+      adsPos = new Vector3(0.072, -0.116, 0.44);
       leftGrip = new Vector3(-0.115, -0.078, 0.14);
       rightGrip = new Vector3(0.022, -0.078, 0.10);
     }
@@ -989,6 +1017,16 @@ export class ViewModelSystem {
     };
 
     commitGroup(oliveParts, oliveMat, 'olive');
+    if (cluParts.length > 0) {
+      const cluMat = new PBRMaterial(`fp_${def.id}_clu_mat`, this.scene);
+      cluMat.albedoColor = new Color3(0.30, 0.34, 0.25);
+      cluMat.bumpTexture = this.assets.textures.armorNor;
+      cluMat.bumpTexture.level = 0.55;
+      cluMat.metallic = 0.12;
+      cluMat.roughness = 0.74;
+      cluMat.environmentIntensity = 0.62;
+      commitGroup(cluParts, cluMat, 'clu');
+    }
     commitGroup(darkParts, darkMat, 'dark');
     commitGroup(accentParts, accentMat, 'accent');
     commitGroup(lensParts, lensMat, 'lens');
@@ -1136,7 +1174,7 @@ export class ViewModelSystem {
           const fCx = fCount > 0 ? fSumX / fCount : rCx;
           const fCy = fCount > 0 ? fSumY / fCount : rCy;
           const cx = (rCx + fCx) * 0.5;
-          const cy = (rCy + fCy) * 0.5 + 0.0024;
+          const cy = (rCy + fCy) * 0.5;
           let sumDist = 0;
           let dCount = 0;
           let minRearDist = Infinity;
@@ -1224,20 +1262,20 @@ export class ViewModelSystem {
       const glassMat = new StandardMaterial(`fp_sniper_glass_mat_${def.id}`, this.scene);
       glassMat.diffuseColor = new Color3(0.35, 0.68, 0.88);
       glassMat.emissiveColor = new Color3(0.05, 0.14, 0.20);
-      glassMat.specularColor = new Color3(0.45, 0.72, 0.88);
-      glassMat.alpha = 0.09;
+      glassMat.specularColor = new Color3(0.04, 0.07, 0.09);
+      glassMat.alpha = 0.06;
       glassMat.backFaceCulling = false;
 
       const lensDisc = MeshBuilder.CreateDisc(
         `fp_sniper_glass_${def.id}`,
-        { radius: scopeOpticsInfo.boreR * 0.98, tessellation: 24 },
+        { radius: 0.0091, tessellation: 32 },
         this.scene
       );
       lensDisc.parent = inst.root;
       lensDisc.position.set(
         scopeOpticsInfo.cx,
         scopeOpticsInfo.cy,
-        scopeOpticsInfo.minZ + (scopeOpticsInfo.maxZ - scopeOpticsInfo.minZ) * 0.26
+        scopeOpticsInfo.minZ + 0.175
       );
       lensDisc.material = glassMat;
       lensDisc.renderingGroupId = 2;
@@ -1248,14 +1286,14 @@ export class ViewModelSystem {
 
       const retDisc = MeshBuilder.CreatePlane(
         `fp_sniper_reticle_${def.id}`,
-        { size: scopeOpticsInfo.boreR * 1.92 },
+        { size: 0.0093 * 1.98 },
         this.scene
       );
       retDisc.parent = inst.root;
       retDisc.position.set(
         scopeOpticsInfo.cx,
         scopeOpticsInfo.cy,
-        scopeOpticsInfo.minZ + (scopeOpticsInfo.maxZ - scopeOpticsInfo.minZ) * 0.42
+        scopeOpticsInfo.minZ + 0.188
       );
       retDisc.material = this.sniperReticleMat;
       retDisc.renderingGroupId = 2;
@@ -1264,30 +1302,47 @@ export class ViewModelSystem {
       retDisc.alwaysSelectAsActiveMesh = true;
       collectedMeshes.push(retDisc);
 
-      const baffleMat = new PBRMaterial(`fp_sniper_baffle_mat_${def.id}`, this.scene);
-      baffleMat.albedoColor = new Color3(0.02, 0.022, 0.026);
-      baffleMat.metallic = 0.12;
-      baffleMat.roughness = 0.85;
+      const baffleMat = new StandardMaterial(`fp_sniper_baffle_mat_${def.id}`, this.scene);
+      baffleMat.diffuseColor = new Color3(0.014, 0.015, 0.018);
+      baffleMat.specularColor = Color3.Black();
+      baffleMat.emissiveColor = new Color3(0.007, 0.008, 0.010);
       baffleMat.backFaceCulling = false;
-      const bIn = scopeOpticsInfo.rearMinR * 1.00;
-      const bOut = scopeOpticsInfo.rearMaxR * 0.96;
+
+      const L = Math.max(0.18, scopeOpticsInfo.maxZ - scopeOpticsInfo.minZ);
+      const rRearOut = Math.min(0.0142, scopeOpticsInfo.rearMaxR * 0.98);
+      const rRearIn = 0.0088;
+      const rMidOut = 0.0104;
+      const rMidIn = 0.0092;
+      const rFrontOut = 0.0174;
+      const rFrontIn = 0.0164;
+      const zMidEnd = Math.min(L * 0.68, 0.195);
+      const zBellStart = Math.min(L * 0.84, 0.255);
+
       const baffle = MeshBuilder.CreateLathe(
         `fp_sniper_baffle_${def.id}`,
         {
           shape: [
-            new Vector3(bIn, 0, 0),
-            new Vector3(bOut, 0, 0),
-            new Vector3(bOut, 0.009, 0),
-            new Vector3(bIn, 0.009, 0),
-            new Vector3(bIn, 0, 0),
+            new Vector3(rRearIn, 0, 0),
+            new Vector3(rRearOut, 0, 0),
+            new Vector3(rRearOut, 0.028, 0),
+            new Vector3(rMidOut, 0.068, 0),
+            new Vector3(rMidOut, zMidEnd, 0),
+            new Vector3(rFrontOut, zBellStart, 0),
+            new Vector3(rFrontOut, L - 0.002, 0),
+            new Vector3(rFrontIn, L - 0.002, 0),
+            new Vector3(rFrontIn, zBellStart, 0),
+            new Vector3(rMidIn, zMidEnd, 0),
+            new Vector3(rMidIn, 0.068, 0),
+            new Vector3(rRearIn, 0.024, 0),
+            new Vector3(rRearIn, 0, 0),
           ],
-          tessellation: 32,
+          tessellation: 64,
           sideOrientation: Mesh.DOUBLESIDE,
         },
         this.scene
       );
       baffle.parent = inst.root;
-      baffle.position.set(scopeOpticsInfo.cx, scopeOpticsInfo.cy, scopeOpticsInfo.minZ - 0.0004);
+      baffle.position.set(scopeOpticsInfo.cx, scopeOpticsInfo.cy, scopeOpticsInfo.minZ);
       baffle.rotation.x = Math.PI / 2;
       baffle.material = baffleMat;
       baffle.renderingGroupId = 2;
@@ -1437,7 +1492,7 @@ export class ViewModelSystem {
     // Exact ADS alignment: hollowed M98B 3D scope tube, EOTech 1-MOA red dot on HK416 & MP5SD, and iron sights on others!
     const adsPos =
       scopeOpticsInfo
-        ? new Vector3(-scopeOpticsInfo.cx, -scopeOpticsInfo.cy, -scopeOpticsInfo.minZ + 0.058)
+        ? new Vector3(-scopeOpticsInfo.cx, -scopeOpticsInfo.cy, -scopeOpticsInfo.minZ + 0.040)
         : opticReticleLocalY !== null
         ? new Vector3(0.0, -opticReticleLocalY, 0.34)
         : def.category === 'pistol'

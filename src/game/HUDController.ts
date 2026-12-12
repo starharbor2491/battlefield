@@ -3446,6 +3446,10 @@ export class HUDController {
     return c;
   }
 
+  public forceMinimapRefresh(): void {
+    this.minimapTimer = 0;
+  }
+
   private renderMinimap(
     player: PlayerController,
     headingYaw: number,

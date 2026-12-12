@@ -2866,6 +2866,10 @@ export class PlayerController {
     }
   }
 
+  public syncCameraTransformImmediate(): void {
+    this.updateCameraTransform(0.016);
+  }
+
   private updateCameraTransform(dt: number): void {
     const trauma = this.screenShake * this.screenShake;
     this.shakeClock += dt * 38;
@@ -3133,7 +3137,7 @@ export class PlayerController {
     this.camera.rotation.set(clampedPitch, this.yaw + shakeX * 0.25, this.freefallRoll);
 
     const activeWep = this.getActiveWeapon();
-    this.camera.minZ = this.isAds && activeWep.id === 'm98b' ? 0.032 : 0.15;
+    this.camera.minZ = this.isAds && activeWep.id === 'm98b' ? 0.018 : 0.15;
     const targetFovDeg = this.isAds
       ? activeWep.isScoped
         ? Math.max(4.5, Math.min(58, this.settings.fov / this.scopeZoom))
