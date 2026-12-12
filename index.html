@@ -992,7 +992,7 @@
           <div><kbd>1–4</kbd><kbd>G</kbd><kbd>F</kbd> Weapons / Launcher / Gadget / Frag / C4</div>
           <div><kbd>Q</kbd><kbd>E</kbd><kbd>TAB</kbd><kbd>P</kbd> Spot / Vehicle / Score / Pause</div>
           <div class="ctrl-wide"><b>VEHICLES &amp; NAVAL:</b> <kbd>SPACE</kbd> Drift • <kbd>C</kbd> 1P/Periscope • <kbd>ALT</kbd> 360° • <kbd>T</kbd> FLIR • Sub <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Dive • <kbd>X</kbd> Smoke</div>
-          <div class="ctrl-wide"><b>AIRCRAFT:</b> <kbd>RMB</kbd> Rocket / Hold Lock→Fire (Land/Sea/Air) • Heli <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Coll, <kbd>H</kbd> Hover • Jet <kbd>W</kbd>/<kbd>S</kbd> Thr, <kbd>SHIFT</kbd> Hi-A • <kbd>E</kbd> Eject</div>
+          <div class="ctrl-wide"><b>AIRCRAFT:</b> <kbd>RMB</kbd> Rocket / Hold Lock→Fire (Land/Sea/Air) • Heli <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Coll, <kbd>H</kbd> Hover • Jet <kbd>W</kbd>/<kbd>S</kbd> Thr, <kbd>SHIFT</kbd> Hi-Alpha • <kbd>E</kbd> Eject</div>
         </div>
       </div>
     </div>
@@ -1236,16 +1236,24 @@
           <span class="sb-ru"><strong id="sb-ru-tickets">450</strong> RU OPPOSITION</span>
         </div>
       </div>
-      <div class="sb-columns">
+      <div class="sb-columns" id="sb-columns">
         <div class="sb-team-col">
           <div class="sb-team-head us">US COALITION (16)</div>
-          <div class="sb-table-head"><span>SOLDIER</span><span>CLASS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
+          <div class="sb-table-head"><span>SOLDIER</span><span>CLS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
           <div class="sb-rows" id="sb-rows-us"></div>
         </div>
-        <div class="sb-team-col">
+        <div class="sb-team-col sb-team-ru">
           <div class="sb-team-head ru">RU OPPOSITION (32)</div>
-          <div class="sb-table-head"><span>SOLDIER</span><span>CLASS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
-          <div class="sb-rows" id="sb-rows-ru"></div>
+          <div class="sb-ru-split" id="sb-ru-split">
+            <div class="sb-subcol">
+              <div class="sb-table-head"><span>SOLDIER</span><span>CLS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
+              <div class="sb-rows" id="sb-rows-ru"></div>
+            </div>
+            <div class="sb-subcol hidden" id="sb-subcol-ru-2">
+              <div class="sb-table-head"><span>SOLDIER</span><span>CLS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
+              <div class="sb-rows" id="sb-rows-ru-2"></div>
+            </div>
+          </div>
         </div>
       </div>
       <div class="sb-footer">

@@ -26,6 +26,7 @@ interface LoadedWeaponRig {
   leftGrip: Vector3;
   rightGrip: Vector3;
   meshes: AbstractMesh[];
+  adsOnlyShroud?: AbstractMesh | null;
 }
 
 /**
@@ -1100,6 +1101,7 @@ export class ViewModelSystem {
     const byMat = new Map<any, Mesh[]>();
     let wepPartIdx = 0;
     let scopeOpticsInfo: { cx: number; cy: number; minZ: number; maxZ: number; boreR: number; rearMinR: number; rearMaxR: number } | null = null;
+    let adsOnlyShroud: AbstractMesh | null = null;
     for (const m of inst.meshes) {
       if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
       if (m.skeleton) {
@@ -1349,6 +1351,31 @@ export class ViewModelSystem {
       baffle.isPickable = false;
       baffle.alwaysSelectAsActiveMesh = true;
       collectedMeshes.push(baffle);
+
+      adsOnlyShroud = MeshBuilder.CreateLathe(
+        `fp_sniper_ads_shroud_${def.id}`,
+        {
+          shape: [
+            new Vector3(rRearIn, 0, 0),
+            new Vector3(0.065, 0, 0),
+            new Vector3(0.065, 0.002, 0),
+            new Vector3(rRearIn, 0.002, 0),
+            new Vector3(rRearIn, 0, 0),
+          ],
+          tessellation: 64,
+          sideOrientation: Mesh.DOUBLESIDE,
+        },
+        this.scene
+      );
+      adsOnlyShroud.parent = inst.root;
+      adsOnlyShroud.position.set(scopeOpticsInfo.cx, scopeOpticsInfo.cy, scopeOpticsInfo.minZ + 0.0005);
+      adsOnlyShroud.rotation.x = Math.PI / 2;
+      adsOnlyShroud.material = baffleMat;
+      adsOnlyShroud.renderingGroupId = 2;
+      adsOnlyShroud.isPickable = false;
+      adsOnlyShroud.alwaysSelectAsActiveMesh = true;
+      adsOnlyShroud.setEnabled(false);
+      collectedMeshes.push(adsOnlyShroud);
     }
 
     // Mount real EOTech holographic sight GLB flush on measured top Picatinny rail for HK416 & MP5SD!
@@ -1531,6 +1558,7 @@ export class ViewModelSystem {
       leftGrip,
       rightGrip,
       meshes: collectedMeshes,
+      adsOnlyShroud,
     };
     this.weapons.set(def.id, rig);
     return rig;
@@ -1541,6 +1569,7 @@ export class ViewModelSystem {
     this.currentWeaponId = def.id;
     for (const [id, w] of this.weapons) {
       w.root.setEnabled(this.visible && id === def.id);
+      if (w.adsOnlyShroud) w.adsOnlyShroud.setEnabled(false);
     }
     if (rig) {
       this.positionArmsForWeapon(rig);
@@ -1556,6 +1585,7 @@ export class ViewModelSystem {
     this.armsRoot.setEnabled(v);
     for (const [id, w] of this.weapons) {
       w.root.setEnabled(v && id === this.currentWeaponId);
+      if (!v && w.adsOnlyShroud) w.adsOnlyShroud.setEnabled(false);
     }
     if (!v) {
       this.muzzleFlashMesh.setEnabled(false);
@@ -1595,6 +1625,12 @@ export class ViewModelSystem {
 
     const targetAds = isAds && !isReloading ? 1 : 0;
     this.adsBlend += (targetAds - this.adsBlend) * Math.min(1, dt * 15);
+    if (rig.adsOnlyShroud) {
+      const wantShroud = this.visible && this.adsBlend > 0.80 && !isReloading;
+      if (rig.adsOnlyShroud.isEnabled() !== wantShroud) {
+        rig.adsOnlyShroud.setEnabled(wantShroud);
+      }
+    }
     const targetSprint = isSprinting && !isAds && !isReloading ? 1 : 0;
     this.sprintBlend += (targetSprint - this.sprintBlend) * Math.min(1, dt * 10);
 

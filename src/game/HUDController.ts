@@ -1373,10 +1373,8 @@ export class HUDController {
           { stats: player.stats, vehType: player.currentVehicle?.type ?? null },
           ...ai.bots.map((b) => ({ stats: b.stats, vehType: b.vehicle?.type ?? null })),
         ];
-    const renderCol = (team: Team, containerId: string) => {
-      const list = entries.filter((item) => item.stats.team === team).sort((a, b) => b.stats.score - a.stats.score);
-      const el = document.getElementById(containerId)!;
-      el.innerHTML = list
+    const renderRows = (list: { stats: CombatantStats; vehType: VehicleType | null }[]) =>
+      list
         .map(({ stats: s, vehType }) => {
           const deadCls = !s.alive ? 'is-dead' : '';
           const statusTag = !s.alive ? '<span class="sb-kia">KIA</span>' : vehGlyph(vehType);
@@ -1391,9 +1389,29 @@ export class HUDController {
           </div>`;
         })
         .join('');
-    };
-    renderCol('US', 'sb-rows-us');
-    renderCol('RU', 'sb-rows-ru');
+
+    const usList = entries.filter((item) => item.stats.team === 'US').sort((a, b) => b.stats.score - a.stats.score);
+    const ruList = entries.filter((item) => item.stats.team === 'RU').sort((a, b) => b.stats.score - a.stats.score);
+
+    const usEl = document.getElementById('sb-rows-us');
+    if (usEl) usEl.innerHTML = renderRows(usList);
+
+    const colsEl = document.getElementById('sb-columns');
+    const ru1El = document.getElementById('sb-rows-ru');
+    const ru2ColEl = document.getElementById('sb-subcol-ru-2');
+    const ru2El = document.getElementById('sb-rows-ru-2');
+
+    if (ruList.length > 16 && ru1El && ru2ColEl && ru2El) {
+      ru1El.innerHTML = renderRows(ruList.slice(0, 16));
+      ru2El.innerHTML = renderRows(ruList.slice(16));
+      ru2ColEl.classList.remove('hidden');
+      colsEl?.classList.add('wide-ru');
+    } else if (ru1El) {
+      ru1El.innerHTML = renderRows(ruList);
+      if (ru2El) ru2El.innerHTML = '';
+      ru2ColEl?.classList.add('hidden');
+      colsEl?.classList.remove('wide-ru');
+    }
   }
 
   public showHitmarker(headshot: boolean, kill: boolean): void {
@@ -3677,10 +3695,12 @@ export class HUDController {
     const jeep1pOn = Boolean(jeepHudOn && v?.isFirstPersonCam);
     const navalHudOn = Boolean(v && isNavalVehicle(v.type));
     const naval1pOn = Boolean(navalHudOn && v?.isFirstPersonCam);
+    const isSniper3dScoped = !v && player.isAds && Boolean(player.getActiveWeapon().isScoped);
     const aimBannerVisible = !player.pointerLocked && this.bannerTimer <= 0;
     const centerBannerActive = this.bannerTimer > 0 && !isScoped && !tankOpticOn && !heliHudOn && !jeep1pOn && !naval1pOn;
 
     const isInsideSafeViewport = (px: number, py: number, padX = 28): boolean => {
+      if (isSniper3dScoped && Math.hypot(px - cx, py - cy) > cssH * 0.28) return false;
       if (px < padX || px > cssW - padX) return false;
       const bottomPad = heliHudOn ? 108 : tankOpticOn ? 124 : tank3pOn || jeepHudOn || navalHudOn ? 70 : 46;
       if (py > cssH - bottomPad) return false;
