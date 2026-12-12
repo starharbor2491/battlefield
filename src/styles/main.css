@@ -211,32 +211,30 @@ html, body {
 .wm-vehicle.us { border-color: var(--us-blue); color: #bae6fd; }
 .wm-vehicle.ru { border-color: var(--ru-red); color: #fecaca; }
 
-/* ==================== SNIPER SCOPE ==================== */
-#sniper-scope {
+/* ==================== M98B 3D OPTIC TELEMETRY READOUT ==================== */
+#sniper-optic-readout {
   position: fixed;
   inset: 0;
   z-index: 22;
   pointer-events: none;
 }
 
-.scope-svg {
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
 .scope-telemetry {
   position: absolute;
-  right: 12%;
+  right: 7.5%;
   top: 50%;
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
+  padding: 10px 14px;
+  background: rgba(5, 10, 16, 0.78);
+  border: 1px solid rgba(255, 110, 75, 0.34);
+  border-left: 2px solid #ff5a36;
   font-family: var(--font-mono);
-  font-size: 12px;
-  color: rgba(255, 110, 75, 0.92);
-  text-shadow: 0 0 6px rgba(255, 65, 35, 0.4);
+  font-size: 11.5px;
+  color: rgba(255, 130, 95, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
 }
 
 .scope-stat span {
@@ -249,233 +247,6 @@ html, body {
   font-size: 10px;
   letter-spacing: 0.08em;
   color: rgba(186, 230, 253, 0.85);
-}
-
-/* ==================== M249 LMG SEE-THROUGH M145 / ELCAN SCOPE ==================== */
-#lmg-scope {
-  position: fixed;
-  inset: 0;
-  z-index: 22;
-  pointer-events: none;
-}
-
-.lmg-scope-telemetry {
-  position: absolute;
-  right: 11%;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 9px 12px;
-  background: rgba(6, 12, 20, 0.72);
-  border: 1px solid rgba(251, 191, 36, 0.34);
-  border-left: 2px solid #ff5a36;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: rgba(253, 212, 138, 0.92);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
-}
-
-/* ==================== FGM-148 JAVELIN CLU THERMAL TOP-ATTACK SIGHT ==================== */
-#javelin-scope {
-  position: fixed;
-  inset: 0;
-  z-index: 22;
-  pointer-events: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: radial-gradient(ellipse 68% 66% at 50% 50%, rgba(10, 26, 14, 0.04) 0%, rgba(4, 14, 8, 0.38) 62%, rgba(2, 6, 4, 0.94) 100%);
-  font-family: var(--font-mono);
-}
-
-.jav-bezel {
-  width: min(740px, 62vw);
-  height: min(400px, 56vh);
-  display: flex;
-  flex-direction: column;
-  border: 3px solid rgba(74, 96, 76, 0.72);
-  box-shadow: 0 0 0 1400px rgba(3, 6, 5, 0.84), inset 0 0 36px rgba(0, 0, 0, 0.65);
-  background: rgba(6, 16, 10, 0.14);
-}
-
-.jav-top-lamps {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 8px;
-  padding: 5px 12px;
-  background: rgba(8, 16, 11, 0.92);
-  border-bottom: 1px solid rgba(74, 222, 128, 0.34);
-}
-
-.jav-lamp {
-  font-size: 10px;
-  font-weight: 700;
-  letter-spacing: 0.14em;
-  padding: 2px 9px;
-  border: 1px solid rgba(148, 163, 184, 0.25);
-  color: rgba(148, 163, 184, 0.55);
-  background: rgba(10, 18, 14, 0.7);
-}
-.jav-lamp.active {
-  border-color: rgba(74, 222, 128, 0.68);
-  color: #86efac;
-  background: rgba(20, 83, 45, 0.42);
-  text-shadow: 0 0 6px rgba(74, 222, 128, 0.6);
-}
-.jav-lamp.locking {
-  border-color: rgba(251, 191, 36, 0.82);
-  color: #fde047;
-  background: rgba(120, 53, 15, 0.55);
-  animation: heatPulse 0.35s infinite alternate;
-}
-.jav-lamp.locked {
-  border-color: #ff5a36;
-  color: #fecaca;
-  background: rgba(127, 29, 29, 0.72);
-  text-shadow: 0 0 8px rgba(255, 90, 54, 0.8);
-}
-
-.jav-viewport {
-  position: relative;
-  flex: 1;
-  overflow: hidden;
-  background: repeating-linear-gradient(0deg, rgba(74, 222, 128, 0.03) 0 1px, transparent 1px 3px);
-}
-
-.jav-corner {
-  position: absolute;
-  width: 22px;
-  height: 22px;
-  border-color: rgba(74, 222, 128, 0.75);
-  border-style: solid;
-  border-width: 0;
-}
-.jav-corner.tl { top: 10px; left: 10px; border-top-width: 2px; border-left-width: 2px; }
-.jav-corner.tr { top: 10px; right: 10px; border-top-width: 2px; border-right-width: 2px; }
-.jav-corner.bl { bottom: 10px; left: 10px; border-bottom-width: 2px; border-left-width: 2px; }
-.jav-corner.br { bottom: 10px; right: 10px; border-bottom-width: 2px; border-right-width: 2px; }
-
-.jav-track-gate {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: 196px;
-  height: 152px;
-}
-
-.jtg-h {
-  position: absolute;
-  top: 50%;
-  height: 2px;
-  width: 58px;
-  background: rgba(134, 239, 172, 0.85);
-}
-.jtg-h.left { left: 0; }
-.jtg-h.right { right: 0; }
-
-.jtg-v {
-  position: absolute;
-  left: 50%;
-  width: 2px;
-  height: 44px;
-  background: rgba(134, 239, 172, 0.85);
-}
-.jtg-v.top { top: 0; }
-.jtg-v.bottom { bottom: 0; }
-
-.jtg-box {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 46px;
-  height: 36px;
-  transform: translate(-50%, -50%);
-  border: 2px solid rgba(134, 239, 172, 0.82);
-  transition: width 0.14s, height 0.14s, border-color 0.14s;
-}
-.jav-track-gate.locking .jtg-box {
-  width: 34px;
-  height: 28px;
-  border-color: #fbbf24;
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
-}
-.jav-track-gate.locked .jtg-box {
-  width: 24px;
-  height: 20px;
-  border-color: #ff4d3d;
-  box-shadow: 0 0 16px rgba(255, 77, 61, 0.88);
-}
-
-.jav-side-readout {
-  position: absolute;
-  right: 16px;
-  top: 50%;
-  transform: translateY(-50%);
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-  padding: 7px 10px;
-  background: rgba(5, 14, 9, 0.78);
-  border: 1px solid rgba(74, 222, 128, 0.42);
-  font-size: 10.5px;
-  color: rgba(134, 239, 172, 0.85);
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.96);
-}
-.jav-stat span {
-  color: #ffffff;
-  font-weight: 700;
-  margin-left: 4px;
-}
-.jav-stat.jav-hint {
-  font-size: 9.5px;
-  color: #fde68a;
-  margin-top: 2px;
-}
-
-.jav-bottom-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 6px 12px;
-  background: rgba(8, 16, 11, 0.92);
-  border-top: 1px solid rgba(74, 222, 128, 0.34);
-  font-size: 10px;
-  letter-spacing: 0.08em;
-  color: #bbf7d0;
-}
-
-#jav-lock-status {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-#jav-lock-status.locking { color: #fde047; font-weight: 700; }
-#jav-lock-status.locked { color: #ff6b52; font-weight: 700; text-shadow: 0 0 8px rgba(255, 90, 54, 0.75); }
-
-.jav-lock-track {
-  width: 136px;
-  height: 6px;
-  background: rgba(74, 222, 128, 0.14);
-  border: 1px solid rgba(74, 222, 128, 0.45);
-  overflow: hidden;
-}
-#jav-lock-fill {
-  height: 100%;
-  width: 0%;
-  background: #4ade80;
-}
-#jav-lock-fill.locking { background: #fbbf24; }
-#jav-lock-fill.locked { background: #ff4d3d; }
-
-.jav-ctrl-hint {
-  color: rgba(203, 218, 236, 0.78);
-  font-size: 9.5px;
-  white-space: nowrap;
 }
 
 /* ==================== SHARED VEHICLE MICRO-COMPONENTS ==================== */
@@ -1183,17 +954,24 @@ html, body {
 
 .sdl-scale {
   position: relative;
-  width: 68px;
+  width: 96px;
   height: 146px;
-  border-left: 2px solid rgba(56, 189, 248, 0.48);
-  margin-left: 4px;
+}
+.sdl-scale::before {
+  content: '';
+  position: absolute;
+  left: 44px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: rgba(56, 189, 248, 0.48);
 }
 
 .sdl-vls-zone {
   position: absolute;
-  left: -2px;
+  left: 43px;
   top: 0;
-  width: 5px;
+  width: 4px;
   height: 30%;
   background: rgba(74, 222, 128, 0.82);
   box-shadow: 0 0 8px rgba(74, 222, 128, 0.45);
@@ -1201,7 +979,7 @@ html, body {
 
 .sdl-tick {
   position: absolute;
-  left: 8px;
+  left: 53px;
   transform: translateY(-50%);
   font-size: 8.5px;
   color: rgba(186, 230, 253, 0.78);
@@ -1227,12 +1005,13 @@ html, body {
 
 #sub-depth-cursor {
   position: absolute;
-  left: -6px;
+  right: 52px;
   top: 0%;
   transform: translateY(-50%);
   display: flex;
+  flex-direction: row-reverse;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   z-index: 2;
 }
 #sub-depth-cursor::before {
@@ -1248,6 +1027,7 @@ html, body {
   background: rgba(8, 22, 36, 0.94);
   border: 1px solid var(--amber-bright);
   padding: 0 4px;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -2261,14 +2041,14 @@ html, body {
   background: rgba(105, 16, 14, 0.90);
 }
 
-/* Compact Launcher IR Seeker HUD Strip (single-line non-wrapping status!) */
+/* Compact Launcher IR Seeker HUD Strip (single-line non-wrapping status in bottom-center open HUD bay!) */
 #missile-lock-hud {
   position: absolute;
-  bottom: 32%;
+  bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
-  width: 440px;
-  max-width: 92vw;
+  width: min(410px, 44vw);
+  max-width: 90vw;
   background: rgba(7, 14, 22, 0.88);
   border: 1px solid rgba(56, 189, 248, 0.48);
   border-top: 2px solid var(--amber-bright);
@@ -2277,6 +2057,11 @@ html, body {
   flex-direction: column;
   gap: 4px;
   font-family: var(--font-mono);
+}
+#missile-lock-hud.air-seeker {
+  bottom: auto;
+  top: 150px;
+  width: min(420px, 48vw);
 }
 #missile-lock-hud.locking { border-top-color: #fbbf24; border-color: rgba(251, 191, 36, 0.62); }
 #missile-lock-hud.locked {
@@ -3950,10 +3735,15 @@ kbd {
 .spawn-name {
   font-family: var(--font-mono);
   font-size: 8.5px;
-  background: rgba(7, 12, 18, 0.90);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(5, 10, 16, 0.96);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
   padding: 1px 5px;
   white-space: nowrap;
+}
+
+.spawn-node[data-spawn-id="OBJ_C"] .spawn-name {
+  margin-top: 5px;
 }
 
 #deploy-loadout-bar {
@@ -4673,8 +4463,6 @@ input[type="range"]:focus-visible,
 #deploy-tickets-us,
 #deploy-tickets-ru,
 #scope-range,
-#lmg-scope-range,
-#jav-scope-range,
 #death-distance,
 #death-killer-hp-val,
 #sb-us-tickets,
@@ -4727,6 +4515,74 @@ input[type="range"]:focus-visible,
   background: linear-gradient(135deg, rgba(14, 48, 76, 0.92), rgba(10, 22, 36, 0.94));
   box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), inset 0 0 18px rgba(56, 189, 248, 0.12);
   color: #ffffff;
+}
+
+.menu-map-card.switching {
+  border-color: var(--amber-bright);
+  box-shadow: 0 0 0 1px rgba(251, 191, 36, 0.45), inset 0 0 22px rgba(251, 191, 36, 0.16);
+}
+
+.menu-actions.busy button {
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+#menu-map-loading {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(5, 9, 15, 0.72);
+  pointer-events: all;
+}
+
+.mml-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 22px;
+  background: rgba(8, 15, 24, 0.95);
+  border: 1px solid rgba(56, 189, 248, 0.48);
+  border-top: 2px solid var(--amber-bright);
+  box-shadow: 0 12px 38px rgba(0, 0, 0, 0.72);
+}
+
+.mml-spinner {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 2.5px solid rgba(56, 189, 248, 0.22);
+  border-top-color: var(--amber-bright);
+  border-right-color: var(--us-blue);
+  animation: mmlSpin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+
+.mml-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mml-title {
+  font-family: var(--font-display);
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #f8fafc;
+}
+
+.mml-sub {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.08em;
+  color: #93c5fd;
+}
+
+@keyframes mmlSpin {
+  to { transform: rotate(360deg); }
 }
 
 .mmc-pip {

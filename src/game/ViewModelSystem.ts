@@ -969,30 +969,55 @@ export class ViewModelSystem {
       leftGrip = new Vector3(-0.010, -0.056, 0.30);
       rightGrip = new Vector3(0.006, -0.076, 0.10);
     } else {
-      // Authentic FGM-148 Javelin: weathered olive launch tube, sculpted foam shock caps, yellow band & clean matte-polymer CLU with open 3D day-sight frame!
+      // Authentic FGM-148 Javelin: weathered olive launch tube, sculpted foam shock caps, yellow band & sculpted matte-polymer CLU with hollowed eyepiece + integral hooded day-sight!
       addCyl(oliveParts, 'jav_tube', { diameter: 0.114, height: 0.74 }, 0.028, 0.022, 0.15);
       addCyl(darkParts, 'jav_cap_f', { diameterTop: 0.148, diameterBottom: 0.142, height: 0.095 }, 0.028, 0.022, 0.54);
       addCyl(darkParts, 'jav_cap_r', { diameterTop: 0.142, diameterBottom: 0.148, height: 0.09 }, 0.028, 0.022, -0.22);
       addCyl(accentParts, 'jav_band', { diameter: 0.120, height: 0.052 }, 0.028, 0.022, 0.36);
-      // Sculpted two-tone CLU (clean matte polymer housing — never stretched tube stencils! — + dark rubberized shock bumpers & open optical day-sight frame)
-      addBox(cluParts, 'jav_clu_body', 0.104, 0.112, 0.21, -0.072, -0.005, 0.15);
-      addBox(cluParts, 'jav_clu_hood', 0.088, 0.044, 0.12, -0.072, 0.058, 0.16, -0.14);
-      // Open flip-up CLU optical aiming window mounted atop hood centered at (-0.072, 0.116, 0.17)
-      addBox(darkParts, 'jav_sight_stem_l', 0.008, 0.018, 0.014, -0.098, 0.084, 0.17);
-      addBox(darkParts, 'jav_sight_stem_r', 0.008, 0.018, 0.014, -0.046, 0.084, 0.17);
-      addBox(darkParts, 'jav_sight_top', 0.068, 0.005, 0.016, -0.072, 0.140, 0.17);
-      addBox(darkParts, 'jav_sight_bot', 0.068, 0.005, 0.016, -0.072, 0.092, 0.17);
-      addBox(darkParts, 'jav_sight_l', 0.005, 0.052, 0.016, -0.104, 0.116, 0.17);
-      addBox(darkParts, 'jav_sight_r', 0.005, 0.052, 0.016, -0.040, 0.116, 0.17);
-      addBox(lensParts, 'jav_sight_tick_l', 0.008, 0.0025, 0.004, -0.097, 0.116, 0.17);
-      addBox(lensParts, 'jav_sight_tick_r', 0.008, 0.0025, 0.004, -0.047, 0.116, 0.17);
-      // Protective ribbed rubber corner bumpers & side thermal battery pack
-      addBox(darkParts, 'jav_clu_bump_l', 0.022, 0.126, 0.054, -0.126, -0.004, 0.22);
-      addBox(darkParts, 'jav_clu_bump_r', 0.022, 0.126, 0.054, -0.018, -0.004, 0.22);
-      addBox(darkParts, 'jav_clu_bump_top', 0.122, 0.020, 0.048, -0.072, 0.068, 0.22);
-      addCyl(darkParts, 'jav_clu_eyecup', { diameterTop: 0.056, diameterBottom: 0.070, height: 0.062 }, -0.072, 0.018, 0.02);
-      addCyl(darkParts, 'jav_clu_batt', { diameter: 0.044, height: 0.13 }, -0.130, -0.028, 0.13);
-      addBox(accentParts, 'jav_clu_switch_strip', 0.064, 0.010, 0.014, -0.072, 0.042, 0.045);
+      // Sculpted two-tone CLU chassis & contoured rear cheek housings
+      addBox(cluParts, 'jav_clu_body', 0.106, 0.106, 0.20, -0.072, -0.004, 0.15);
+      addBox(cluParts, 'jav_clu_hood', 0.092, 0.044, 0.14, -0.072, 0.056, 0.15, -0.10);
+      addBox(cluParts, 'jav_clu_cheek_l', 0.022, 0.088, 0.16, -0.124, -0.008, 0.14, 0, 0, 0.14);
+      addBox(cluParts, 'jav_clu_cheek_r', 0.022, 0.088, 0.16, -0.020, -0.008, 0.14, 0, 0, -0.14);
+      addBox(cluParts, 'jav_clu_bevel', 0.084, 0.086, 0.028, -0.072, 0.004, 0.042);
+      // Integral Picatinny saddle + rugged side-armored hooded open day-sight centered at (-0.072, 0.104, 0.17)
+      addBox(cluParts, 'jav_sight_saddle', 0.068, 0.024, 0.058, -0.072, 0.074, 0.17);
+      addBox(darkParts, 'jav_sight_base', 0.066, 0.008, 0.046, -0.072, 0.084, 0.17);
+      addBox(darkParts, 'jav_sight_wing_l', 0.009, 0.042, 0.046, -0.101, 0.104, 0.17, 0, 0, -0.14);
+      addBox(darkParts, 'jav_sight_wing_r', 0.009, 0.042, 0.046, -0.043, 0.104, 0.17, 0, 0, 0.14);
+      addBox(darkParts, 'jav_sight_arch', 0.056, 0.007, 0.044, -0.072, 0.123, 0.17);
+      addBox(lensParts, 'jav_sight_tick_l', 0.009, 0.0024, 0.004, -0.092, 0.104, 0.17);
+      addBox(lensParts, 'jav_sight_tick_r', 0.009, 0.0024, 0.004, -0.052, 0.104, 0.17);
+      addBox(lensParts, 'jav_sight_post_b', 0.0024, 0.007, 0.004, -0.072, 0.091, 0.17);
+      // Protective ribbed rubber front corner bumpers & side thermal battery pack
+      addBox(darkParts, 'jav_clu_bump_l', 0.020, 0.118, 0.050, -0.127, -0.002, 0.22);
+      addBox(darkParts, 'jav_clu_bump_r', 0.020, 0.118, 0.050, -0.017, -0.002, 0.22);
+      addBox(darkParts, 'jav_clu_bump_top', 0.120, 0.018, 0.046, -0.072, 0.066, 0.22);
+      // Hollowed flexible rubber optical eye-relief cup + recessed coated lens glass facing -Z
+      const javEyecup = MeshBuilder.CreateLathe(
+        'jav_clu_eyecup_cup',
+        {
+          shape: [
+            new Vector3(0.016, 0.016, 0),
+            new Vector3(0.020, -0.016, 0),
+            new Vector3(0.029, -0.022, 0),
+            new Vector3(0.032, -0.012, 0),
+            new Vector3(0.027, 0.022, 0),
+            new Vector3(0.016, 0.022, 0),
+          ],
+          tessellation: 20,
+          sideOrientation: Mesh.DOUBLESIDE,
+        },
+        this.scene
+      );
+      javEyecup.position.set(-0.072, 0.014, 0.018);
+      javEyecup.rotation.set(Math.PI * 0.5, 0, 0);
+      darkParts.push(javEyecup);
+      addCyl(lensParts, 'jav_clu_eyepiece_glass', { diameter: 0.033, height: 0.006, tessellation: 18 }, -0.072, 0.014, 0.032);
+      addCyl(darkParts, 'jav_clu_batt', { diameter: 0.042, height: 0.13 }, -0.130, -0.028, 0.13);
+      addBox(accentParts, 'jav_clu_switch_strip', 0.044, 0.009, 0.014, -0.078, 0.048, 0.036);
+      addBox(lensParts, 'jav_clu_status_led', 0.010, 0.005, 0.008, -0.046, 0.048, 0.038);
+      addBox(darkParts, 'jav_clu_rotary_knob', 0.014, 0.016, 0.016, -0.038, -0.032, 0.036);
       addCyl(darkParts, 'jav_clu_lens_bezel', { diameter: 0.062, height: 0.026 }, -0.082, 0.004, 0.262);
       addCyl(lensParts, 'jav_clu_lens_main', { diameter: 0.048, height: 0.024 }, -0.082, 0.004, 0.27);
       addCyl(lensParts, 'jav_clu_lens_day', { diameter: 0.026, height: 0.024 }, -0.042, 0.036, 0.27);
@@ -1000,7 +1025,7 @@ export class ViewModelSystem {
       addBox(darkParts, 'jav_grip_r', 0.030, 0.095, 0.038, 0.022, -0.074, 0.10, -0.12, 0, -0.12);
       muzzleOffset = new Vector3(0.028, 0.022, 0.62);
       hipPos = new Vector3(0.22, -0.190, 0.48);
-      adsPos = new Vector3(0.072, -0.116, 0.44);
+      adsPos = new Vector3(0.072, -0.104, 0.45);
       leftGrip = new Vector3(-0.115, -0.078, 0.14);
       rightGrip = new Vector3(0.022, -0.078, 0.10);
     }

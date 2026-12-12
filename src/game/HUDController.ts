@@ -89,9 +89,7 @@ export class HUDController {
   private gameoverScreen = document.getElementById('gameover-screen')!;
 
   private worldMarkersEl = document.getElementById('world-markers')!;
-  private sniperScopeEl = document.getElementById('sniper-scope')!;
-  private lmgScopeEl = document.getElementById('lmg-scope')!;
-  private javelinScopeEl = document.getElementById('javelin-scope')!;
+  private sniperOpticReadoutEl = document.getElementById('sniper-optic-readout')!;
   private tankOpticEl = document.getElementById('tank-optic')!;
   private tank3pHudEl = document.getElementById('tank-3p-hud')!;
   private jeepHudEl = document.getElementById('jeep-hud')!;
@@ -155,17 +153,6 @@ export class HUDController {
     scopeZoom: document.getElementById('scope-zoom')!,
     scopeRange: document.getElementById('scope-range')!,
     scopeBreath: document.getElementById('scope-breath-status')!,
-    lmgScopeZoom: document.getElementById('lmg-scope-zoom')!,
-    lmgScopeRange: document.getElementById('lmg-scope-range')!,
-    // Javelin CLU Thermal Sight & IR Lock-On HUD + Airborne Parachute Telemetry
-    javModeLamp: document.getElementById('jav-mode-lamp')!,
-    javSeekerLamp: document.getElementById('jav-seeker-lamp')!,
-    javTrackGate: document.getElementById('jav-track-gate')!,
-    javScopeZoom: document.getElementById('jav-scope-zoom')!,
-    javScopeRange: document.getElementById('jav-scope-range')!,
-    javScopeTarget: document.getElementById('jav-scope-target')!,
-    javLockStatus: document.getElementById('jav-lock-status')!,
-    javLockFill: document.getElementById('jav-lock-fill') as HTMLElement,
     lockDiamond: document.getElementById('lock-diamond')!,
     lockDiamondLabel: document.getElementById('lock-diamond-label')!,
     missileLockHud: document.getElementById('missile-lock-hud')!,
@@ -384,7 +371,6 @@ export class HUDController {
   private lastTankLmbCal = '';
   private lastAirMaxRockets = -1;
   private lastChuteHintMode = '';
-  private lastJavLockW = '';
   private lastMlhLockW = '';
   private lastReloadW = '';
   private lastStanceKey = '';
@@ -1279,9 +1265,7 @@ export class HUDController {
     this.worldMarkersEl.classList.toggle('hidden', phase !== 'PLAYING');
     if (this.el.minimapShell) this.el.minimapShell.classList.remove('hidden');
     if (phase !== 'PLAYING') {
-      this.sniperScopeEl.classList.add('hidden');
-      this.lmgScopeEl.classList.add('hidden');
-      this.javelinScopeEl.classList.add('hidden');
+      this.sniperOpticReadoutEl.classList.add('hidden');
       this.el.lockDiamond.classList.add('hidden');
       this.el.missileLockHud.classList.add('hidden');
       this.el.airborneChuteBadge.classList.add('hidden');
@@ -2216,9 +2200,7 @@ export class HUDController {
     if (this.deathRecapActive || !player.alive) {
       this.setToggle(this.worldMarkersEl, 'hidden', true);
       if (e.minimapShell) this.setToggle(e.minimapShell, 'hidden', true);
-      this.setToggle(this.sniperScopeEl, 'hidden', true);
-      this.setToggle(this.lmgScopeEl, 'hidden', true);
-      this.setToggle(this.javelinScopeEl, 'hidden', true);
+      this.setToggle(this.sniperOpticReadoutEl, 'hidden', true);
       this.setToggle(this.tankOpticEl, 'hidden', true);
       this.setToggle(this.tank3pHudEl, 'hidden', true);
       this.setToggle(e.tank3pCompass, 'hidden', true);
@@ -2254,14 +2236,10 @@ export class HUDController {
     this.setToggle(this.worldMarkersEl, 'hidden', false);
     if (e.minimapShell) this.setToggle(e.minimapShell, 'hidden', false);
 
-    // Active Vehicle & Mode Classification
+    // Active Vehicle & Optic Classification: M98B uses 3D hollowed scope + numeric readout; all other weapons use 3D sights!
     const v = player.currentVehicle;
     const activeWep = player.getActiveWeapon();
-    // Authentic weapon optics only: M98B uses 3D hollowed scope tube + reticle, M249/others use 3D iron/EOTech sights (zero fake 2D scope overlays!)
-    const sniperScoped = false;
-    const lmgScoped = false;
-    const javelinScoped = false;
-    const anyScoped = false;
+    const sniper3dScoped = Boolean(!v && player.isAds && !player.isReloading && (activeWep.scopeType === 'sniper' || activeWep.isScoped));
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');
@@ -2291,7 +2269,7 @@ export class HUDController {
     // Pointer-Lock Tactical Pill (context-aware for infantry, ground, air & naval!)
     const showAimLock = !player.pointerLocked && this.bannerTimer <= 0;
     this.setToggle(e.aimLockBanner, 'hidden', !showAimLock);
-    this.setToggle(e.aimLockBanner, 'in-optic', tankOpticOn || javelinScoped);
+    this.setToggle(e.aimLockBanner, 'in-optic', tankOpticOn);
     if (showAimLock) {
       const aimHint =
         v?.type === 'tank'
@@ -2384,12 +2362,10 @@ export class HUDController {
     // Class Badge
     this.setText(e.hudClass, CLASSES[player.stats.classId].name);
 
-    // Vehicle & Scope Overlay Visibility Toggles (100% dirty-checked!)
+    // Vehicle & Optic Telemetry Visibility Toggles (100% dirty-checked!)
     const subPeriscope1p = Boolean(v && v.type === 'submarine' && v.isFirstPersonCam && v.subDepth <= 6.2);
     const subSonar1p = Boolean(v && v.type === 'submarine' && v.isFirstPersonCam && v.subDepth > 6.2);
-    this.setToggle(this.sniperScopeEl, 'hidden', !sniperScoped);
-    this.setToggle(this.lmgScopeEl, 'hidden', !lmgScoped);
-    this.setToggle(this.javelinScopeEl, 'hidden', !javelinScoped);
+    this.setToggle(this.sniperOpticReadoutEl, 'hidden', !sniper3dScoped);
     this.setToggle(this.tankOpticEl, 'hidden', !tankOpticOn);
     this.setToggle(this.tankOpticEl, 'flir-active', Boolean(tankOpticOn && v?.isThermalOptic));
     this.setToggle(this.tank3pHudEl, 'hidden', !tank3pOn);
@@ -2406,8 +2382,8 @@ export class HUDController {
     this.setToggle(this.heliHudEl, 'hidden', !heliHudOn);
     this.setToggle(this.heliHudEl, 'heli-1p', Boolean(heliHudOn && v?.isFirstPersonCam));
 
-    // Never allow center alert banner to obstruct Scopes, 1P Optics, or Air Avionics!
-    if (anyScoped || tankOpticOn || heliHudOn || jeep1pOn || naval1pOn) {
+    // Never allow center alert banner to obstruct M98B Scope, 1P Optics, or Air Avionics!
+    if (sniper3dScoped || tankOpticOn || heliHudOn || jeep1pOn || naval1pOn) {
       this.setToggle(e.centerBanner, 'hidden', true);
     }
 
@@ -2417,11 +2393,11 @@ export class HUDController {
     this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn);
     this.setToggle(e.navalVesselTag, 'hidden', !navalHudOn || (!naval1pOn && bannerShowing));
 
-    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through Sniper/LMG/Javelin Scope!
-    if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || anyScoped);
+    // Hide infantry quick-controls strip whenever in ANY vehicle OR looking through M98B 3D Scope!
+    if (e.quickControls) this.setToggle(e.quickControls, 'hidden', Boolean(v) || sniper3dScoped);
 
-    // Generic Infantry Crosshair visibility & spread: hidden in ALL vehicles, ADS, and scoped views (visible while swimming!)
-    const hideCrosshair = Boolean(v) || anyScoped || player.isAds;
+    // Generic Infantry Crosshair visibility & spread: hidden in ALL vehicles & ADS views (visible while swimming!)
+    const hideCrosshair = Boolean(v) || sniper3dScoped || player.isAds;
     const chOp = hideCrosshair ? '0' : '1';
     if (chOp !== this.lastCrosshairOp) {
       this.lastCrosshairOp = chOp;
@@ -2437,64 +2413,25 @@ export class HUDController {
 
     this.rangefinderTimer -= dt;
     const doRangePick = this.rangefinderTimer <= 0;
-    if (doRangePick && (anyScoped || tankOpticOn || (naval1pOn && !subSonar1p))) {
+    if (doRangePick && (sniper3dScoped || tankOpticOn || (naval1pOn && !subSonar1p))) {
       this.rangefinderTimer = 0.12;
     }
 
-    if (anyScoped) {
+    if (sniper3dScoped) {
       if (doRangePick) {
         const bestDist = this.measureRange(camera, player, terrain, destruction, ai, vehicles, 700, remotePlayer);
         this.cachedScopeRange = bestDist < 699 ? `${Math.round(bestDist)}m` : '---m';
       }
-      const zoomTxt = `${player.scopeZoom.toFixed(1)}x`;
-      if (sniperScoped) {
-        this.setText(e.scopeZoom, zoomTxt);
-        this.setText(e.scopeRange, this.cachedScopeRange);
-        this.setText(e.scopeBreath, player.isHoldingBreath ? 'BREATH STEADY ●' : 'HOLD [SHIFT] STEADY');
-      } else if (lmgScoped) {
-        this.setText(e.lmgScopeZoom, zoomTxt);
-        this.setText(e.lmgScopeRange, this.cachedScopeRange);
-      } else if (javelinScoped) {
-        const lState = player.lockState;
-        const pct = Math.round(player.lockProgress * 100);
-        this.setText(e.javScopeZoom, zoomTxt);
-        this.setText(
-          e.javScopeRange,
-          player.lockTargetDist > 0 ? `${player.lockTargetDist}m` : this.cachedScopeRange
-        );
-        this.setText(e.javScopeTarget, player.lockTargetName || 'NONE');
-        this.setToggle(e.javTrackGate, 'locking', lState === 'locking');
-        this.setToggle(e.javTrackGate, 'locked', lState === 'locked');
-        this.setText(
-          e.javSeekerLamp,
-          lState === 'locked' ? 'SEEKER LOCK' : lState === 'locking' ? `ACQ ${pct}%` : 'SEEKER COOL'
-        );
-        this.setClass(
-          e.javSeekerLamp,
-          lState === 'locked' ? 'jav-lamp locked' : lState === 'locking' ? 'jav-lamp locking' : 'jav-lamp active'
-        );
-        this.setText(
-          e.javLockStatus,
-          lState === 'locked'
-            ? `TOP-ATK LOCKED: ${player.lockTargetName} (${player.lockTargetDist}M)`
-            : lState === 'locking'
-            ? `ACQUIRING ${player.lockTargetName} (${pct}%)`
-            : 'SCANNING ARMOR & NAVAL • DIRECT FIRE READY'
-        );
-        this.setClass(e.javLockStatus, lState === 'locked' ? 'locked' : lState === 'locking' ? 'locking' : '');
-        const javW = `${pct}%`;
-        if (javW !== this.lastJavLockW) {
-          this.lastJavLockW = javW;
-          e.javLockFill.style.width = javW;
-        }
-        this.setClass(e.javLockFill, lState === 'locked' ? 'locked' : lState === 'locking' ? 'locking' : '');
-      }
+      this.setText(e.scopeZoom, `${player.scopeZoom.toFixed(1)}x`);
+      this.setText(e.scopeRange, this.cachedScopeRange);
+      this.setText(e.scopeBreath, player.isHoldingBreath ? 'BREATH STEADY ●' : 'HOLD [SHIFT] STEADY');
     }
 
-    // Compact Seeker Lock Bar (FIM-92 Stinger / FGM-148 Javelin / Aircraft Hold-RMB Multi-Domain Lock)
+    // Compact Seeker Lock Bar (FIM-92 Stinger / FGM-148 Javelin bottom bay / Aircraft Hold-RMB upper bay)
     const aircraftLocking = Boolean(v && (v.type === 'jet' || v.type === 'helicopter') && player.airLockHeld);
-    const showMissileBar = (!v && !javelinScoped && Boolean(activeWep.lockTargets)) || aircraftLocking;
+    const showMissileBar = (!v && Boolean(activeWep.lockTargets)) || aircraftLocking;
     this.setToggle(e.missileLockHud, 'hidden', !showMissileBar);
+    this.setToggle(e.missileLockHud, 'air-seeker', aircraftLocking);
     if (showMissileBar) {
       const lState = player.lockState;
       const pct = Math.round(player.lockProgress * 100);
@@ -2511,7 +2448,7 @@ export class HUDController {
         );
       } else {
         const isStinger = activeWep.launcherKind === 'stinger';
-        this.setText(e.mlhWeapon, isStinger ? 'FIM-92 STINGER // IR AA' : 'FGM-148 JAVELIN // RMB CLU');
+        this.setText(e.mlhWeapon, isStinger ? 'FIM-92 STINGER // IR' : 'FGM-148 JAVELIN // CLU');
         this.setText(
           e.mlhStatus,
           lState === 'locked'
@@ -2519,7 +2456,7 @@ export class HUDController {
             : lState === 'locking'
             ? `LOCKING ${pct}% • ${player.lockTargetName}`
             : isStinger
-            ? 'SEEKING AIRCRAFT (HELIS / JETS)'
+            ? 'SEEKING AIR (HELIS / JETS)'
             : 'SEEKING ARMOR / NAVAL'
         );
       }
@@ -2550,18 +2487,8 @@ export class HUDController {
         this.tmpWmProj.y <= this.viewportH - 24;
       this.setToggle(e.lockDiamond, 'hidden', !inBounds);
       if (inBounds) {
-        let lx = Math.round(this.tmpWmProj.x);
-        let ly = Math.round(this.tmpWmProj.y);
-        if (javelinScoped) {
-          // .jav-bezel is min(740px, 62vw); .jav-side-readout sits inside right edge (~140px) & label extends ~105px right of center
-          const bezelHalfW = Math.min(370, this.viewportW * 0.31);
-          const minX = Math.round(this.viewportW * 0.5 - bezelHalfW + 108);
-          const maxX = Math.round(this.viewportW * 0.5 + bezelHalfW - 266);
-          lx = Math.max(minX, Math.min(maxX, lx));
-          const minY = Math.round(this.viewportH * 0.5 - 175);
-          const maxY = Math.round(this.viewportH * 0.5 + 160);
-          ly = Math.max(minY, Math.min(maxY, ly));
-        }
+        const lx = Math.round(this.tmpWmProj.x);
+        const ly = Math.round(this.tmpWmProj.y);
         const ldTf = `translate3d(${lx}px, ${ly}px, 0px) translate(-50%, -35%)`;
         if (this.lastLockDiamondTf !== ldTf) {
           this.lastLockDiamondTf = ldTf;
@@ -2583,7 +2510,7 @@ export class HUDController {
     // Momentum-Preserving Freefall & Optional Parachute Telemetry Badge
     const showAirborneBadge =
       !v &&
-      !anyScoped &&
+      !sniper3dScoped &&
       !player.grounded &&
       !player.isSwimming &&
       (player.isParachuting || player.freefallAltitude > 3.5);
@@ -3304,7 +3231,7 @@ export class HUDController {
     }
 
     // Vehicle Interaction Prompt (HIJACK / CAPTURE / ENTER / BOARD) & Swimmer Pier Mantle Prompt!
-    if (!v && !anyScoped && !(showAirborneBadge && player.vehicleToggleCooldown > 0.05)) {
+    if (!v && !sniper3dScoped && !(showAirborneBadge && player.vehicleToggleCooldown > 0.05)) {
       const nearV = vehicles.getNearestEnterable(player.position);
       if (nearV) {
         this.setToggle(e.interactPrompt, 'hidden', false);

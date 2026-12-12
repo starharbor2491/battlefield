@@ -29,6 +29,7 @@ import {
   HQ_SPAWNS,
   MAP_HALF,
   MAP_SIZE,
+  MAPS,
   MapId,
   OBJECTIVES,
   PlayerLoadout,
@@ -922,12 +923,28 @@ export class BattlefieldGame {
       return;
     }
     this.mapSwitchInFlight = true;
+    const loadingEl = document.getElementById('menu-map-loading');
+    const loadingTitle = document.getElementById('mml-title');
+    const loadingSub = document.getElementById('mml-sub');
+    const actionsEl = document.querySelector('.menu-actions');
+    const liveMapName = document.getElementById('menu-live-map-name');
+    const targetDef = MAPS[mapId] ?? MAPS.iron_archipelago;
     try {
-      // Immediately highlight clicked map card & yield 40ms so UI paint + click pipeline settle cleanly before rebuild
+      // Immediately highlight clicked map card, reveal switching loader & yield 2 frames so browser paints before heavy rebuild
       document.querySelectorAll('.menu-map-card').forEach((card) => {
-        card.classList.toggle('active', (card as HTMLElement).dataset.mapId === mapId);
+        const el = card as HTMLElement;
+        const match = el.dataset.mapId === mapId;
+        el.classList.toggle('active', match);
+        el.classList.toggle('switching', match);
       });
-      await new Promise<void>((r) => window.setTimeout(r, 40));
+      actionsEl?.classList.add('busy');
+      if (loadingTitle) loadingTitle.textContent = `LOADING ${targetDef.name}...`;
+      if (loadingSub) loadingSub.textContent = 'REBUILDING 1760M TERRAIN & HEIGHTFIELDS...';
+      if (liveMapName) liveMapName.textContent = `LOADING ${targetDef.name}...`;
+      loadingEl?.classList.remove('hidden');
+      await new Promise<void>((r) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(r, 140)))
+      );
       setActiveMap(mapId);
 
       for (const tid of this.matchTimers) window.clearTimeout(tid);
@@ -951,7 +968,10 @@ export class BattlefieldGame {
       this.world.dispose();
       this.terrain.rebuildForActiveMap();
 
+      if (loadingSub) loadingSub.textContent = 'CONSTRUCTING ISLANDS, BRIDGES & STRUCTURES...';
+      await new Promise<void>((r) => window.setTimeout(r, 0));
       await this.world.build(undefined, true);
+      if (loadingSub) loadingSub.textContent = 'DEPLOYING VEHICLES & 48P SQUADS...';
       this.conquest.rebuildForActiveMap(this.world.shadowCasters);
       this.vehicles.rebuildForActiveMap();
       this.ai.onMapChanged();
@@ -988,6 +1008,11 @@ export class BattlefieldGame {
       }
       this.scene.render();
     } finally {
+      loadingEl?.classList.add('hidden');
+      actionsEl?.classList.remove('busy');
+      document.querySelectorAll('.menu-map-card').forEach((card) => {
+        card.classList.remove('switching');
+      });
       this.mapSwitchInFlight = false;
       const queued = this.pendingMapId;
       this.pendingMapId = null;
@@ -2326,19 +2351,19 @@ export class BattlefieldGame {
           veh.velocity.set(Math.sin(0.42) * 14, 0, Math.cos(0.42) * 14);
           this.player.syncVehicleCamera(0.42, 0.08);
         } else if (type === 'warship') {
-          veh.position.set(-78, this.terrain.waterLevel, -126);
-          veh.yaw = 0.16;
+          veh.position.set(-88, this.terrain.waterLevel, -176);
+          veh.yaw = 0.22;
           veh.turretYaw = 0.25;
-          veh.velocity.set(Math.sin(0.16) * 8, 0, Math.cos(0.16) * 8);
+          veh.velocity.set(Math.sin(0.22) * 8, 0, Math.cos(0.22) * 8);
           this.player.syncVehicleCamera(0.25, 0.08);
         } else if (type === 'submarine') {
-          veh.position.set(-116, this.terrain.waterLevel, -110);
+          veh.position.set(-142, this.terrain.waterLevel, -162);
           veh.subDepth = 0;
           veh.targetSubDepth = 0;
-          veh.yaw = 0.58;
-          veh.turretYaw = 0.58;
-          veh.velocity.set(Math.sin(0.58) * 7, 0, Math.cos(0.58) * 7);
-          this.player.syncVehicleCamera(0.58, 0.08);
+          veh.yaw = 0.48;
+          veh.turretYaw = 0.48;
+          veh.velocity.set(Math.sin(0.48) * 7, 0, Math.cos(0.48) * 7);
+          this.player.syncVehicleCamera(0.48, 0.08);
         }
         return true;
       },

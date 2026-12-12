@@ -5042,26 +5042,12 @@ export class WorldBuilder {
     if (!inst) return;
     this.assets.normalizeTransform(inst.root, { targetLength: 16, rotY: Math.PI, groundAtZero: false });
     this.assets.forceUpdateHierarchy(inst.root);
-    let actualMinY = Infinity;
-    for (const m of inst.meshes) {
-      if (m instanceof Mesh && m.getTotalVertices() > 0) {
-        m.refreshBoundingInfo(true, false);
-        const yMin = m.getBoundingInfo().boundingBox.minimumWorld.y;
-        if (yMin < actualMinY) actualMinY = yMin;
-      }
-    }
-    const kept: Mesh[] = [];
+
     const oldMats = new Set<any>();
+    const preKept: Mesh[] = [];
     for (const m of inst.meshes) {
       const mn = (m.material?.name ?? m.name).toLowerCase();
-      let isGear = false;
-      if (mn.includes('cock_2.0') && m instanceof Mesh && m.getTotalVertices() > 0 && Number.isFinite(actualMinY)) {
-        const bb = m.getBoundingInfo().boundingBox;
-        const cy = (bb.minimumWorld.y + bb.maximumWorld.y) * 0.5 - actualMinY;
-        if (cy < 1.38) isGear = true;
-      }
       if (
-        isGear ||
         mn.includes('cock_2.1') ||
         mn.includes('cock_2.2') ||
         mn.includes('cock_2.3') ||
@@ -5076,34 +5062,68 @@ export class WorldBuilder {
       }
       if (m instanceof Mesh && m.getTotalVertices() > 0) {
         if (m.material) oldMats.add(m.material);
-        kept.push(m);
+        preKept.push(m);
       }
     }
-    if (kept.length > 0) {
+
+    if (preKept.length > 0) {
       const flyMat = new PBRMaterial('bf_mil_flyby_f15_pbr', this.scene);
       flyMat.albedoColor = new Color3(0.46, 0.50, 0.54);
       flyMat.metallic = 0.42;
       flyMat.roughness = 0.48;
       flyMat.backFaceCulling = false;
       flyMat.maxSimultaneousLights = 2;
-      for (const km of kept) {
+      let cleanMinY = Infinity;
+      for (const km of preKept) {
         km.setParent(null);
-        // CRITICAL: Detach from AssetContainer's shared Geometry before baking transform,
-        // otherwise VehicleSystem's live F-16C & Su-35S inherit a double -90° X rotation and stand vertically like rockets!
+        // CRITICAL: Detach from AssetContainer's shared Geometry before baking transform or slicing indices,
+        // otherwise VehicleSystem's live F-16C & Su-35S inherit a double -90° X rotation or lose landing gear!
         km.makeGeometryUnique();
         km.bakeCurrentTransformIntoVertices();
+        km.refreshBoundingInfo(true, false);
+        const yMin = km.getBoundingInfo().boundingBox.minimumWorld.y;
+        if (yMin < cleanMinY) cleanMinY = yMin;
+      }
+      const gearCutY = Number.isFinite(cleanMinY) ? cleanMinY + 1.55 : -Infinity;
+      const kept: Mesh[] = [];
+      for (const km of preKept) {
+        const mn = (km.material?.name ?? km.name).toLowerCase();
+        if (mn.includes('cock_2.0')) {
+          const pos = km.getVerticesData('position');
+          const idx = km.getIndices();
+          if (pos && idx && idx.length > 0) {
+            const triKeep: number[] = [];
+            for (let t = 0; t < idx.length; t += 3) {
+              const i0 = idx[t];
+              const i1 = idx[t + 1];
+              const i2 = idx[t + 2];
+              if (pos[i0 * 3 + 1] >= gearCutY && pos[i1 * 3 + 1] >= gearCutY && pos[i2 * 3 + 1] >= gearCutY) {
+                triKeep.push(i0, i1, i2);
+              }
+            }
+            if (triKeep.length === 0) {
+              km.dispose(false, false);
+              continue;
+            }
+            km.setIndices(triKeep);
+            km.refreshBoundingInfo(true, false);
+          }
+        }
         km.material = flyMat;
         km.isPickable = false;
+        kept.push(km);
       }
       inst.root.scaling.set(1, 1, 1);
       inst.root.position.set(0, 0, 0);
       inst.root.rotation.set(0, 0, 0);
-      const mergedJet = kept.length === 1 ? kept[0] : Mesh.MergeMeshes(kept, true, true, undefined, false, false);
-      if (mergedJet) {
-        mergedJet.name = 'flyby_f15_merged';
-        mergedJet.material = flyMat;
-        mergedJet.parent = inst.root;
-        mergedJet.isPickable = false;
+      if (kept.length > 0) {
+        const mergedJet = kept.length === 1 ? kept[0] : Mesh.MergeMeshes(kept, true, true, undefined, false, false);
+        if (mergedJet) {
+          mergedJet.name = 'flyby_f15_merged';
+          mergedJet.material = flyMat;
+          mergedJet.parent = inst.root;
+          mergedJet.isPickable = false;
+        }
       }
       for (const om of oldMats) {
         if (om && om !== flyMat) om.dispose(false, false);

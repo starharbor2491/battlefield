@@ -345,13 +345,13 @@ export const MAPS: Record<MapId, MapDef> = {
         pier: { x: -512, z: -664, rotY: 0.08 },
         patrolBoat: { x: -468, z: -684, yaw: 0.68 },
         warship: { x: -420, z: -724, yaw: 0.62 },
-        submarine: { x: -456, z: -618, yaw: 0.48 },
+        submarine: { x: -486, z: -604, yaw: 0.34 },
       },
       RU: {
         pier: { x: 512, z: 654, rotY: 0.08 },
         patrolBoat: { x: 468, z: 674, yaw: -2.44 },
         warship: { x: 420, z: 714, yaw: -2.52 },
-        submarine: { x: 456, z: 608, yaw: -2.64 },
+        submarine: { x: 486, z: 594, yaw: -2.80 },
       },
     },
     harborBasins: [

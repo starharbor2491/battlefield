@@ -301,6 +301,7 @@ export class VFXSystem {
       const dome = MeshBuilder.CreateSphere(`vfx_shock_dome_${i}`, { diameter: 2.0, segments: 16 }, this.scene);
       dome.material = domeMat;
       dome.isPickable = false;
+      dome.renderingGroupId = 1;
       dome.setEnabled(false);
 
       const ringMat = new StandardMaterial(`vfx_shock_ring_mat_${i}`, this.scene);
@@ -315,6 +316,7 @@ export class VFXSystem {
       const ring = MeshBuilder.CreateGround(`vfx_shock_ring_${i}`, { width: 2.0, height: 2.0, subdivisions: 1 }, this.scene);
       ring.material = ringMat;
       ring.isPickable = false;
+      ring.renderingGroupId = 1;
       ring.setEnabled(false);
 
       this.shockPool.push({
@@ -388,6 +390,35 @@ export class VFXSystem {
     this.skidMaster.setEnabled(false);
 
     this.driftDustPS = this.createPooledDriftDustPS();
+
+    // Render particles & shockwaves AFTER Group 0 transparent ocean water while preserving Group 0 opaque depth testing
+    // (Group 2 FPS viewmodels still keep default auto-clear depth so weapons never clip!)
+    this.scene.setRenderingAutoClearDepthStencil(1, false, false, false);
+    for (const ps of [
+      this.impactDirtPS,
+      this.impactConcretePS,
+      this.impactMetalPS,
+      this.impactBloodPS,
+      this.expDustPS,
+      this.expSmokePS,
+      this.expFirePS,
+      this.megaShockDustPS,
+      this.megaSmokePS,
+      this.megaFirePS,
+      this.megaCorePS,
+      this.expEmbersPS,
+      this.levoSmokePS,
+      this.levoFirePS,
+      this.levoFlameCorePS,
+      this.levoSparksPS,
+      this.smokeScreenPS,
+      this.flaresPS,
+      this.rocketTrailPS,
+      this.waterSplashPS,
+      this.driftDustPS,
+    ]) {
+      ps.renderingGroupId = 1;
+    }
   }
 
   /** Procedural irregular turbulent dusty ground blast skirt (kills smooth white doily circle!) */
@@ -1297,12 +1328,17 @@ export class VFXSystem {
       sw.domeMat.alpha = isMega ? 0.14 : 0.11;
       sw.dome.setEnabled(true);
 
-      sw.ring.position.set(pos.x, pos.y + 0.14, pos.z);
-      sw.ring.rotation.y = Math.random() * Math.PI * 2;
-      sw.ring.scaling.set(0.5, 1.0, 0.5);
-      sw.ringMat.emissiveColor.set(isWaterSurface ? 0.78 : 0.76, isWaterSurface ? 0.88 : 0.66, isWaterSurface ? 0.94 : 0.52);
-      sw.ringMat.alpha = isMega ? 0.42 : 0.34;
-      sw.ring.setEnabled(true);
+      if (isWaterSurface) {
+        sw.ring.position.set(pos.x, pos.y + 0.18, pos.z);
+        sw.ring.rotation.y = Math.random() * Math.PI * 2;
+        sw.ring.scaling.set(0.5, 1.0, 0.5);
+        sw.ringMat.emissiveColor.set(0.78, 0.88, 0.94);
+        sw.ringMat.alpha = isMega ? 0.30 : 0.24;
+        sw.ring.setEnabled(true);
+      } else {
+        sw.ringMat.alpha = 0;
+        sw.ring.setEnabled(false);
+      }
       sw.active = true;
     }
 
@@ -1649,6 +1685,7 @@ export class VFXSystem {
     ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     ps.preWarmCycles = 76;
     ps.preWarmStepOffset = 4;
+    ps.renderingGroupId = 1;
     ps.start();
 
     const fire = new ParticleSystem('bg_fire_base', 18, this.scene);
@@ -1678,6 +1715,7 @@ export class VFXSystem {
     fire.blendMode = ParticleSystem.BLENDMODE_STANDARD;
     fire.preWarmCycles = 12;
     fire.preWarmStepOffset = 2;
+    fire.renderingGroupId = 1;
     fire.start();
 
     return {
@@ -1897,9 +1935,11 @@ export class VFXSystem {
       const domeAlpha = Math.pow(1 - p, 2.4) * (sw.isWater ? 0.11 : 0.14);
       sw.dome.scaling.set(r * 0.78, r * 0.62, r * 0.78);
       sw.domeMat.alpha = domeAlpha;
-      const ringAlpha = Math.pow(1 - p, 1.75) * (sw.isWater ? 0.36 : 0.42);
-      sw.ring.scaling.set(r, 1.0, r);
-      sw.ringMat.alpha = ringAlpha;
+      if (sw.isWater) {
+        const ringAlpha = Math.pow(1 - p, 1.75) * 0.30;
+        sw.ring.scaling.set(r, 1.0, r);
+        sw.ringMat.alpha = ringAlpha;
+      }
     }
 
     // 3. Timed Multi-Stage Detonation Sequencer (fireball roll -> toroidal mushroom cap -> secondary ammo cook-offs!)
