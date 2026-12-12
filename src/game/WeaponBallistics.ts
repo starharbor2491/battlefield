@@ -19,7 +19,7 @@ import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 
 export type ProjectileKind = 'bullet' | 'rocket' | 'missile' | 'tank_shell' | 'grenade' | 'bomb' | 'torpedo';
-export type GuidanceMode = 'none' | 'homing_air' | 'top_attack';
+export type GuidanceMode = 'none' | 'homing_air' | 'homing_all' | 'top_attack';
 
 export type SoldierHitZone = 'head' | 'chest' | 'abdomen' | 'arm_l' | 'arm_r' | 'leg_l' | 'leg_r';
 
@@ -821,7 +821,9 @@ export class WeaponBallistics {
         : spec.kind === 'torpedo'
         ? 11.0
         : spec.kind === 'missile'
-        ? 9.5
+        ? spec.guidance && spec.guidance !== 'none'
+          ? 25.0
+          : 12.0
         : 6.5);
     slot.damage = spec.damage;
     slot.headshotMult = spec.headshotMult;
@@ -1035,10 +1037,11 @@ export class WeaponBallistics {
         // Physical shockwave overpressure jostle on ALL nearby vehicles (even friendly jeeps/choppers rock from near blasts!)
         if (v.applyBlastImpulse && d > 0.5) {
           const invD = 1 / d;
-          const push = Math.min(10.5, (maxDamage / 68) * falloff);
+          const massMult = v.type === 'jeep' ? 1.45 : v.type === 'helicopter' ? 1.15 : 0.72;
+          const push = Math.min(14.5, (maxDamage / 46) * falloff * massMult);
           v.applyBlastImpulse(
             (v.position.x - center.x) * invD * push,
-            Math.min(3.2, push * 0.22),
+            Math.min(4.2, push * 0.28),
             (v.position.z - center.z) * invD * push
           );
         }
@@ -1128,60 +1131,89 @@ export class WeaponBallistics {
           }
         }
 
-        if (p.guidance === 'homing_air' && targetVeh) {
-          // FIM-92 Stinger proportional lead-pursuit air-defense intercept
+        if ((p.guidance === 'homing_air' || p.guidance === 'homing_all') && targetVeh) {
+          // Persistent High-G Proportional Navigation Lead-Pursuit (chases fast jets, helis, boats & armor relentlessly!)
           const dist = Vector3.Distance(p.pos, targetVeh.position);
-          const curSpd = Math.min(168, Math.max(p.vel.length(), 65) + 125 * dt);
-          const leadT = Math.min(0.85, dist / Math.max(60, curSpd));
+          const maxSpd = p.guidance === 'homing_all' ? 205 : 195;
+          const curSpd = Math.min(maxSpd, Math.max(p.vel.length(), 78) + 165 * dt);
+          const leadT = Math.min(1.15, dist / Math.max(70, curSpd));
           const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
           const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
           const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
           this.tmpDesiredDir.set(
             targetVeh.position.x + vx * leadT - p.pos.x,
-            targetVeh.position.y + targetVeh.height * 0.55 + vy * leadT - p.pos.y,
+            targetVeh.position.y + targetVeh.height * 0.52 + vy * leadT - p.pos.y,
             targetVeh.position.z + vz * leadT - p.pos.z
           );
           if (this.tmpDesiredDir.lengthSquared() > 1e-4) {
             this.tmpDesiredDir.normalize();
             const curDirLen = p.vel.length() || 1;
-            const steerRate = 1 - Math.exp(-7.8 * dt);
             this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
+
+            // Terrain-clearance loft: skim cleanly over ridges & islands when target is >25m downrange!
+            if (dist > 25) {
+              const aheadX = p.pos.x + this.tmpDir.x * 18;
+              const aheadZ = p.pos.z + this.tmpDir.z * 18;
+              const minSafeY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(aheadX, aheadZ)) + 4.5;
+              if (p.pos.y < minSafeY) {
+                this.tmpDesiredDir.y = Math.max(this.tmpDesiredDir.y, 0.34);
+                this.tmpDesiredDir.normalize();
+              }
+            }
+
+            // 360-degree non-degenerate re-acquisition turn (never stalls if overshooting past 180 deg)
+            const alignDot = Vector3.Dot(this.tmpDir, this.tmpDesiredDir);
+            if (alignDot < -0.95) {
+              this.tmpDesiredDir.y += 0.55;
+              this.tmpDesiredDir.normalize();
+            }
+
+            const steerRate = 1 - Math.exp(-16.0 * dt);
             this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
             this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
             this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
-            this.tmpDir.normalize();
+            if (this.tmpDir.lengthSquared() < 1e-5) {
+              this.tmpDir.copyFrom(this.tmpDesiredDir);
+            } else {
+              this.tmpDir.normalize();
+            }
             p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
           }
         } else if (p.guidance === 'top_attack' && targetVeh) {
-          // FGM-148 Javelin authentic 3-stage trajectory: Soft-Launch -> High-Arc Climb (+40m) -> Steep Top-Attack Dive!
-          const tx = targetVeh.position.x;
-          const ty = targetVeh.position.y + targetVeh.height * 0.6;
-          const tz = targetVeh.position.z;
-          const horizDist = Math.hypot(tx - p.pos.x, tz - p.pos.z);
+          // FGM-148 Javelin authentic 3-stage trajectory: Soft-Launch -> High-Arc Climb (+40m) -> Lead-Tracking Dive!
+          const tx0 = targetVeh.position.x;
+          const ty0 = targetVeh.position.y + targetVeh.height * 0.58;
+          const tz0 = targetVeh.position.z;
+          const horizDist = Math.hypot(tx0 - p.pos.x, tz0 - p.pos.z);
 
           if (p.topAttackPhase === 'soft') {
             p.vel.y -= 4.5 * dt;
-            if (p.age >= 0.24) {
+            if (p.age >= 0.22) {
               p.topAttackPhase = horizDist > 26 ? 'climb' : 'dive';
             }
           } else {
-            const apexY = Math.max(ty + 38, p.pos.y + 4);
-            if (p.topAttackPhase === 'climb' && (horizDist <= 34 || p.pos.y >= ty + 36 || p.age > 1.35)) {
+            const apexY = Math.max(ty0 + 38, p.pos.y + 4);
+            if (p.topAttackPhase === 'climb' && (horizDist <= 34 || p.pos.y >= ty0 + 36 || p.age > 1.35)) {
               p.topAttackPhase = 'dive';
             }
-            const curSpd = Math.min(p.topAttackPhase === 'dive' ? 124 : 98, Math.max(p.vel.length(), 38) + 115 * dt);
+            const curSpd = Math.min(p.topAttackPhase === 'dive' ? 145 : 108, Math.max(p.vel.length(), 42) + 135 * dt);
             if (p.topAttackPhase === 'climb') {
-              // Aim smoothly toward high-arc apex point above the target
               const climbFraction = Math.min(0.65, 22 / Math.max(25, horizDist));
-              const aimX = p.pos.x + (tx - p.pos.x) * Math.max(0.35, climbFraction);
-              const aimZ = p.pos.z + (tz - p.pos.z) * Math.max(0.35, climbFraction);
+              const aimX = p.pos.x + (tx0 - p.pos.x) * Math.max(0.35, climbFraction);
+              const aimZ = p.pos.z + (tz0 - p.pos.z) * Math.max(0.35, climbFraction);
               this.tmpDesiredDir.set(aimX - p.pos.x, apexY - p.pos.y, aimZ - p.pos.z).normalize();
             } else {
-              // Steep terminal top-attack plunge onto roof armor!
-              this.tmpDesiredDir.set(tx - p.pos.x, ty - p.pos.y, tz - p.pos.z).normalize();
+              const dist = Vector3.Distance(p.pos, targetVeh.position);
+              const leadT = Math.min(0.75, dist / Math.max(70, curSpd));
+              const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
+              const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
+              const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
+              this.tmpDesiredDir
+                .set(tx0 + vx * leadT - p.pos.x, ty0 + vy * leadT - p.pos.y, tz0 + vz * leadT - p.pos.z)
+                .normalize();
             }
             const curDirLen = p.vel.length() || 1;
-            const steerRate = 1 - Math.exp(-(p.topAttackPhase === 'dive' ? 9.5 : 6.2) * dt);
+            const steerRate = 1 - Math.exp(-(p.topAttackPhase === 'dive' ? 15.5 : 8.5) * dt);
             this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
             this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
             this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
@@ -1391,10 +1423,14 @@ export class WeaponBallistics {
           bestVehNX = this.tmpVehHit.normalX;
           bestVehNY = this.tmpVehHit.normalY;
           bestVehNZ = this.tmpVehHit.normalZ;
-        } else if (p.guidance === 'homing_air' && v.id === p.lockTargetVehicleId && !p.spoofed) {
-          // Real Stinger proximity warhead fuse (4.4m detonation envelope against fast jets & helis!)
+        } else if (
+          (p.guidance === 'homing_air' || p.guidance === 'homing_all') &&
+          v.id === p.lockTargetVehicleId &&
+          !p.spoofed
+        ) {
+          // Multi-domain & Stinger proximity warhead fuse against fast moving targets
           this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.5, v.position.z);
-          if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= Math.max(4.4, v.radius * 0.85)) {
+          if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= Math.max(5.0, v.radius * 0.92)) {
             bestT = 0.5;
             bestCat = 'vehicle';
             bestVehIdx = vi;
@@ -1458,8 +1494,11 @@ export class WeaponBallistics {
           }
 
           const cosInc = Math.abs(Vector3.Dot(this.tmpHitDir, this.tmpImpactNormal));
+          const isTankShellRicochet =
+            p.kind === 'tank_shell' && !p.ricocheted && Boolean(bestVehPart?.heavyArmor) && cosInc < 0.34;
           const isGrazingRicochet =
-            p.kind === 'bullet' && !p.ricocheted && Boolean(bestVehPart?.heavyArmor) && cosInc < 0.36;
+            isTankShellRicochet ||
+            (p.kind === 'bullet' && !p.ricocheted && Boolean(bestVehPart?.heavyArmor) && cosInc < 0.36);
 
           const partMult = bestVehPart ? bestVehPart.dmgMult : 1.0;
           const isTopPlunge = p.guidance === 'top_attack' && this.tmpHitDir.y < -0.45;
@@ -1473,12 +1512,18 @@ export class WeaponBallistics {
             : isTopPlunge
             ? 'TOP-ATTACK ROOF HIT'
             : bestVehPart?.label;
-          const effMult = isGrazingRicochet ? 0.22 : isTopPlunge ? Math.max(1.55, partMult) : partMult;
+          const effMult = isTankShellRicochet
+            ? 0.45
+            : isGrazingRicochet
+            ? 0.22
+            : isTopPlunge
+            ? Math.max(1.55, partMult)
+            : partMult;
           const dmg = p.damage * p.vehicleDamageMult * effMult;
           v.onHit(dmg, p.ownerId, p.weaponName, p.pos, isCrit, zoneLabel);
 
           if (isGrazingRicochet) {
-            // Deflect bullet smoothly along surface reflection vector with incandescent spark shower & metallic PING!
+            // Deflect bullet/shell smoothly along surface reflection vector with incandescent spark shower & metallic PING!
             const dn = Vector3.Dot(this.tmpHitDir, this.tmpImpactNormal);
             this.tmpReflectDir.set(
               this.tmpHitDir.x - 2 * dn * this.tmpImpactNormal.x + (Math.random() - 0.5) * 0.08,
@@ -1495,8 +1540,8 @@ export class WeaponBallistics {
               this.vfx.spawnRicochetSparks(this.tmpImpactPt, this.tmpReflectDir);
               this.audio.playRicochet(Vector3.Distance(this.tmpImpactPt, playerPos));
               spawnRico = true;
-              ricoSpeed = Math.max(45, p.vel.length() * 0.48);
-              ricoDmg = p.damage * 0.28;
+              ricoSpeed = Math.max(45, p.vel.length() * (isTankShellRicochet ? 0.56 : 0.48));
+              ricoDmg = p.damage * (isTankShellRicochet ? 0.45 : 0.28);
               ricoTeam = p.team;
               ricoOwnerId = p.ownerId;
               ricoWeapon = p.weaponName;
@@ -1533,7 +1578,8 @@ export class WeaponBallistics {
       }
 
       if (hit || p.age >= p.maxAge) {
-        if (hit && p.splashRadius > 0) {
+        const suppressSplashOnRicochet = spawnRico && p.kind === 'tank_shell';
+        if (hit && p.splashRadius > 0 && !suppressSplashOnRicochet) {
           this.applyExplosion(
             p.pos,
             p.splashRadius,
@@ -1554,22 +1600,25 @@ export class WeaponBallistics {
         }
         this.despawnAt(i);
         if (spawnRico) {
+          const isShellRico = p.kind === 'tank_shell';
           this.spawn({
             origin: this.tmpRicoOrigin,
             direction: this.tmpReflectDir,
             speed: ricoSpeed,
             gravityScale: 1.35,
             damage: ricoDmg,
+            splashRadius: isShellRico ? 2.2 : 0,
+            splashDamage: isShellRico ? p.splashDamage * 0.42 : 0,
             headshotMult: 1.5,
             team: ricoTeam,
             ownerId: ricoOwnerId,
             weaponName: ricoWeapon,
-            kind: 'bullet',
-            vehicleDamageMult: 0.12,
+            kind: isShellRico ? 'tank_shell' : 'bullet',
+            vehicleDamageMult: isShellRico ? 0.45 : 0.12,
             isPlayerOwned: ricoPlayerOwned,
-            tracerLengthScale: 0.75,
+            tracerLengthScale: isShellRico ? 1.55 : 0.75,
             ricocheted: true,
-            maxAgeOverride: 0.42,
+            maxAgeOverride: isShellRico ? 1.15 : 0.42,
           });
         }
         continue;

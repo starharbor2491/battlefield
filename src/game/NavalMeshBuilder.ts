@@ -12,7 +12,7 @@ import {
   Vector3,
   VertexData,
 } from './babylon';
-import { AssetManager } from './AssetManager';
+import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { Team } from './Config';
 
 export interface NavalBuildResult {
@@ -650,6 +650,246 @@ export class NavalMeshBuilder {
     return m;
   }
 
+  /** Measures max Y & centroid XZ of vertices matching a predicate inside an instantiated asset's root-local space. */
+  private sampleAssetVertices(
+    root: TransformNode,
+    filter: (x: number, y: number, z: number) => boolean
+  ): { count: number; maxY: number; minY: number; avgX: number; avgZ: number } {
+    this.assets.forceUpdateHierarchy(root);
+    const invRoot = root.getWorldMatrix().clone().invert();
+    let count = 0;
+    let maxY = -Infinity;
+    let minY = Infinity;
+    let sumX = 0;
+    let sumZ = 0;
+    const tmp = new Vector3();
+    for (const m of root.getChildMeshes(false)) {
+      if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
+      const pos = m.getVerticesData('position');
+      if (!pos) continue;
+      m.computeWorldMatrix(true);
+      const toRoot = m.getWorldMatrix().multiply(invRoot);
+      for (let i = 0; i < pos.length; i += 3) {
+        Vector3.TransformCoordinatesFromFloatsToRef(pos[i], pos[i + 1], pos[i + 2], toRoot, tmp);
+        if (filter(tmp.x, tmp.y, tmp.z)) {
+          count++;
+          if (tmp.y > maxY) maxY = tmp.y;
+          if (tmp.y < minY) minY = tmp.y;
+          sumX += tmp.x;
+          sumZ += tmp.z;
+        }
+      }
+    }
+    return {
+      count,
+      maxY: count > 0 ? maxY : 0,
+      minY: count > 0 ? minY : 0,
+      avgX: count > 0 ? sumX / count : 0,
+      avgZ: count > 0 ? sumZ / count : 0,
+    };
+  }
+
+  private buildVesselFromGLB(
+    modelKey: 'boat_patrol' | 'warship' | 'submarine',
+    id: string,
+    type: 'patrol_boat' | 'warship' | 'submarine',
+    homeTeam: Team,
+    root: TransformNode,
+    navalWakeMat: Material
+  ): NavalBuildResult | null {
+    const inst = this.assets.instantiate(modelKey, `${id}_glb`, true);
+    if (!inst) return null;
+
+    const targetLength = type === 'warship' ? 32.0 : type === 'submarine' ? 24.0 : 12.6;
+    const norm = this.assets.normalizeTransform(inst.root, {
+      targetLength,
+      rotY: VERIFIED_MODEL_ROTY[modelKey] ?? 0,
+      groundAtZero: true,
+    });
+    inst.root.parent = root;
+
+    // Position waterline draft using measured broad-hull deck height so keels sit authentically in the sea
+    const halfBeam = norm.size.x * 0.5;
+    const halfLen = norm.size.z * 0.5;
+    const beamVerts = this.sampleAssetVertices(inst.root, (x) => Math.abs(x) > halfBeam * 0.62);
+    const measuredFreeboardY = beamVerts.count > 0 ? beamVerts.maxY : norm.size.y * 0.34;
+    const draftOffset =
+      type === 'submarine'
+        ? -(beamVerts.count > 0 ? (beamVerts.minY + beamVerts.maxY) * 0.52 + 0.45 : norm.size.y * 0.38)
+        : type === 'warship'
+        ? -Math.max(1.15, measuredFreeboardY - 2.35)
+        : -Math.max(0.55, measuredFreeboardY - 1.15);
+    inst.root.position.set(0, draftOffset, 0);
+    this.assets.forceUpdateHierarchy(root);
+
+    const savedMaterials = new Map<AbstractMesh, Material | null>();
+    const thermalMaterials = new Set<PBRMaterial>();
+    const allMeshes: AbstractMesh[] = [];
+
+    // Subtle faction military hull grading (US Haze Gray vs darker RU Baltic Slate)
+    const teamTint =
+      type === 'submarine'
+        ? homeTeam === 'US'
+          ? new Color3(0.76, 0.80, 0.85)
+          : new Color3(0.62, 0.66, 0.72)
+        : homeTeam === 'US'
+        ? new Color3(0.92, 0.95, 0.98)
+        : new Color3(0.72, 0.76, 0.82);
+
+    let hullIdx = 0;
+    for (const m of inst.meshes) {
+      if (m.getTotalVertices() === 0) continue;
+      m.name = `${id}_glb_hull_${hullIdx++}`;
+      m.receiveShadows = true;
+      m.isPickable = true;
+      if (m.material instanceof PBRMaterial) {
+        const pm = m.material;
+        const base = pm.albedoColor ?? Color3.White();
+        pm.albedoColor = new Color3(base.r * teamTint.r, base.g * teamTint.g, base.b * teamTint.b);
+        pm.metallic = Math.min(pm.metallic ?? 0.28, 0.44);
+        pm.roughness = Math.max(pm.roughness ?? 0.54, 0.44);
+        pm.environmentIntensity = 0.88;
+        pm.backFaceCulling = false;
+        if (type === 'submarine') {
+          pm.clearCoat.isEnabled = true;
+          pm.clearCoat.intensity = 0.62;
+          pm.clearCoat.roughness = 0.22;
+        }
+        thermalMaterials.add(pm);
+      }
+      savedMaterials.set(m, m.material);
+      allMeshes.push(m);
+    }
+
+    // Accent material for rotating turret / radar / periscope attachments
+    const accentMat = new PBRMaterial(`naval_glb_acc_${id}`, this.scene);
+    accentMat.albedoTexture = this.assets.textures.steelDiff;
+    accentMat.bumpTexture = this.assets.textures.steelNor;
+    accentMat.bumpTexture.level = 0.45;
+    accentMat.metallic = 0.36;
+    accentMat.roughness = 0.50;
+    accentMat.albedoColor =
+      homeTeam === 'US' ? new Color3(0.42, 0.47, 0.52) : new Color3(0.28, 0.33, 0.39);
+    accentMat.environmentIntensity = 0.82;
+    accentMat.backFaceCulling = false;
+    thermalMaterials.add(accentMat);
+
+    // Measure foredeck / masthead / sail top directly in root space for flush interactive attachments
+    const rootDeckFore = this.sampleAssetVertices(
+      inst.root,
+      (x, _y, z) => Math.abs(x) < halfBeam * 0.35 && z > halfLen * 0.44 && z < halfLen * 0.72
+    );
+    const mastTop = this.sampleAssetVertices(
+      inst.root,
+      (x, y) => Math.abs(x) < halfBeam * 0.45 && y > norm.size.y * 0.84
+    );
+    const sailTop = this.sampleAssetVertices(
+      inst.root,
+      (x, y) => Math.abs(x) < halfBeam * 0.40 && y > norm.size.y * 0.78
+    );
+
+    let turretNode: TransformNode | null = null;
+    let radarNode: TransformNode | null = null;
+    let periscopeNode: TransformNode | null = null;
+
+    if (type === 'patrol_boat') {
+      const turY = rootDeckFore.count > 0 ? rootDeckFore.maxY + draftOffset + 0.04 : 1.18;
+      turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
+      turretNode.position.set(0, turY, halfLen * 0.54);
+      turretNode.parent = root;
+      const tPed = MeshBuilder.CreateCylinder(`${id}_tped`, { diameterTop: 0.78, diameterBottom: 0.94, height: 0.24, tessellation: 10 }, this.scene);
+      tPed.position.set(0, 0.12, 0);
+      const tHood = this.buildSlopedPrism(`${id}_thood`, 1.02, 1.28, 0.72, 0.88, 0.48, -0.05);
+      tHood.position.set(0, 0.44, -0.04);
+      const tGun = MeshBuilder.CreateCylinder(`${id}_tgun`, { diameterTop: 0.08, diameterBottom: 0.14, height: 2.15, tessellation: 8 }, this.scene);
+      tGun.rotation.x = Math.PI * 0.5;
+      tGun.position.set(0, 0.48, 1.20);
+      const tMerged = Mesh.MergeMeshes([tPed, tHood, tGun], true, true, undefined, false, false)!;
+      tMerged.name = `${id}_turret_merged`;
+      tMerged.material = accentMat;
+      tMerged.parent = turretNode;
+      tMerged.receiveShadows = true;
+      savedMaterials.set(tMerged, accentMat);
+      allMeshes.push(tMerged);
+
+      const radY = mastTop.count > 0 ? mastTop.maxY + draftOffset + 0.02 : norm.size.y + draftOffset;
+      radarNode = new TransformNode(`${id}_radar_mast`, this.scene);
+      radarNode.position.set(mastTop.avgX, radY, mastTop.avgZ);
+      radarNode.parent = root;
+      const rPost = MeshBuilder.CreateCylinder(`${id}_rpost`, { diameter: 0.12, height: 0.34, tessellation: 8 }, this.scene);
+      rPost.position.set(0, 0.16, 0);
+      const rBar = MeshBuilder.CreateBox(`${id}_rbar`, { width: 1.48, height: 0.14, depth: 0.18 }, this.scene);
+      rBar.position.set(0, 0.36, 0);
+      const rMerged = Mesh.MergeMeshes([rPost, rBar], true, true, undefined, false, false)!;
+      rMerged.name = `${id}_radar_merged`;
+      rMerged.material = accentMat;
+      rMerged.parent = radarNode;
+      savedMaterials.set(rMerged, accentMat);
+      allMeshes.push(rMerged);
+    } else if (type === 'warship') {
+      const radY = mastTop.count > 0 ? mastTop.maxY + draftOffset + 0.02 : norm.size.y + draftOffset;
+      radarNode = new TransformNode(`${id}_radar_mast`, this.scene);
+      radarNode.position.set(mastTop.avgX, radY, mastTop.avgZ);
+      radarNode.parent = root;
+      const rPost = MeshBuilder.CreateCylinder(`${id}_rpost`, { diameter: 0.22, height: 0.48, tessellation: 8 }, this.scene);
+      rPost.position.set(0, 0.22, 0);
+      const rBar = MeshBuilder.CreateBox(`${id}_rbar`, { width: 2.95, height: 0.24, depth: 0.28 }, this.scene);
+      rBar.position.set(0, 0.52, 0);
+      const rMerged = Mesh.MergeMeshes([rPost, rBar], true, true, undefined, false, false)!;
+      rMerged.name = `${id}_radar_merged`;
+      rMerged.material = accentMat;
+      rMerged.parent = radarNode;
+      savedMaterials.set(rMerged, accentMat);
+      allMeshes.push(rMerged);
+    } else {
+      const periY = sailTop.count > 0 ? sailTop.maxY + draftOffset - 0.25 : 4.2;
+      periscopeNode = new TransformNode(`${id}_periscope`, this.scene);
+      periscopeNode.position.set(sailTop.avgX, periY, sailTop.avgZ);
+      periscopeNode.parent = root;
+      const pTube = MeshBuilder.CreateCylinder(`${id}_ptube`, { diameter: 0.20, height: 2.4, tessellation: 10 }, this.scene);
+      pTube.position.set(0, 1.15, 0);
+      const pHead = this.buildSlopedPrism(`${id}_phead`, 0.36, 0.58, 0.28, 0.48, 0.30, 0.04);
+      pHead.position.set(0, 2.34, 0.10);
+      const pSnorkel = MeshBuilder.CreateCylinder(`${id}_psnork`, { diameter: 0.13, height: 1.85, tessellation: 8 }, this.scene);
+      pSnorkel.position.set(0, 0.90, -0.78);
+      const pMerged = Mesh.MergeMeshes([pTube, pHead, pSnorkel], true, true, undefined, false, false)!;
+      pMerged.name = `${id}_periscope_merged`;
+      pMerged.material = accentMat;
+      pMerged.parent = periscopeNode;
+      savedMaterials.set(pMerged, accentMat);
+      allMeshes.push(pMerged);
+    }
+
+    const wakeMesh = MeshBuilder.CreateGround(
+      `${id}_wake`,
+      type === 'warship'
+        ? { width: 13.0, height: 28.0 }
+        : type === 'submarine'
+        ? { width: 6.8, height: 18.0 }
+        : { width: 5.8, height: 15.0 },
+      this.scene
+    );
+    wakeMesh.position.set(
+      0,
+      0.10,
+      type === 'warship' ? -halfLen - 9.5 : type === 'submarine' ? -halfLen - 6.8 : -halfLen - 5.2
+    );
+    wakeMesh.material = navalWakeMat;
+    wakeMesh.parent = root;
+    wakeMesh.isPickable = false;
+    allMeshes.push(wakeMesh);
+
+    return {
+      turretNode,
+      radarNode,
+      periscopeNode,
+      wakeMesh,
+      allMeshes,
+      savedMaterials,
+      thermalMaterials,
+    };
+  }
+
   public buildNavalVessel(
     id: string,
     type: 'patrol_boat' | 'warship' | 'submarine',
@@ -657,6 +897,13 @@ export class NavalMeshBuilder {
     root: TransformNode,
     navalWakeMat: Material
   ): NavalBuildResult {
+    const modelKey =
+      type === 'patrol_boat' ? 'boat_patrol' : type === 'warship' ? 'warship' : 'submarine';
+    if (this.assets.has(modelKey)) {
+      const glbResult = this.buildVesselFromGLB(modelKey, id, type, homeTeam, root, navalWakeMat);
+      if (glbResult) return glbResult;
+    }
+
     const savedMaterials = new Map<AbstractMesh, Material | null>();
     const thermalMaterials = new Set<PBRMaterial>();
     const allMeshes: AbstractMesh[] = [];

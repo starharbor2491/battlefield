@@ -27,6 +27,8 @@ import {
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
+  MAP_HALF,
+  MAP_SIZE,
   MapId,
   OBJECTIVES,
   PlayerLoadout,
@@ -64,6 +66,7 @@ export class BattlefieldGame {
   public duelKillLimit = 5;
   private mapSwitchInFlight = false;
   private pendingMapId: MapId | null = null;
+  private pendingEnterDeploy = false;
   private p2pSendAccum = 0;
 
   public settings: GameSettings = {
@@ -143,11 +146,11 @@ export class BattlefieldGame {
     this.scene.collisionsEnabled = false;
     this.scene.fogMode = Scene.FOGMODE_EXP2;
     this.scene.fogColor = new Color3(0.68, 0.74, 0.79);
-    this.scene.fogDensity = 0.00078;
+    this.scene.fogDensity = 0.00044;
 
     this.camera = new FreeCamera('main_cam', new Vector3(-160, 78, -200), this.scene);
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 5600;
+    this.camera.maxZ = 9000;
     this.camera.fov = (this.settings.fov * Math.PI) / 180;
     this.camera.setTarget(new Vector3(4, 6, -6));
 
@@ -156,6 +159,10 @@ export class BattlefieldGame {
     this.hud = new HUDController(this.scene, this.settings, {
       onEnterDeploy: () => {
         this.audio.unlock();
+        if (this.mapSwitchInFlight) {
+          this.pendingEnterDeploy = true;
+          return;
+        }
         if (this.gameMode === 'duel_1v1' || this.p2p.role !== 'none') {
           this.leaveP2PMode();
         }
@@ -394,7 +401,7 @@ export class BattlefieldGame {
       this.world.shadowCasters
     );
 
-    this.hud.setLoadingProgress(95, 'DEPLOYING 32-COMBATANT TACTICAL SQUADS...');
+    this.hud.setLoadingProgress(95, 'DEPLOYING 48-COMBATANT TACTICAL SQUADS...');
     await yieldFrame();
 
     this.ai = new AISystem(
@@ -634,6 +641,7 @@ export class BattlefieldGame {
       n.startsWith('bf_blast_scorch') ||
       n.startsWith('bf_arctic_') ||
       n.startsWith('bf_desert_') ||
+      n.startsWith('bf_drydock_') ||
       n.startsWith('caspian_pine') ||
       n.startsWith('caspian_birch') ||
       n.startsWith('caspian_wild_grass') ||
@@ -985,6 +993,12 @@ export class BattlefieldGame {
       this.pendingMapId = null;
       if (queued && queued !== this.activeMapId) {
         await this.switchMap(queued);
+      } else if (this.pendingEnterDeploy) {
+        this.pendingEnterDeploy = false;
+        if (this.gameMode === 'duel_1v1' || this.p2p.role !== 'none') {
+          this.leaveP2PMode();
+        }
+        this.setPhase('DEPLOY');
       }
     }
   }
@@ -1441,6 +1455,17 @@ export class BattlefieldGame {
     }
 
     this.player.spawn(new Vector3(sx, 0, sz), yaw, classId, activeLoadout);
+    if (this.gameMode === 'duel_1v1' && !deployVehType && spawnId.startsWith('HQ_')) {
+      const cObj = OBJECTIVES[2] ?? OBJECTIVES[0];
+      const dOffset = myTeam === 'US' ? -88 : 88;
+      const duelX = cObj.x + dOffset * 0.65;
+      const duelZ = cObj.z + dOffset * 0.76;
+      const duelY = this.terrain.getGroundHeightOnly(duelX, duelZ);
+      if (duelY > 1.8) {
+        const duelYaw = Math.atan2(cObj.x - duelX, cObj.z - duelZ);
+        this.player.spawn(new Vector3(duelX, duelY, duelZ), duelYaw, classId, activeLoadout);
+      }
+    }
     this.setPhase('PLAYING');
     this.player.requestPointerLock();
     if (this.gameMode === 'duel_1v1') {
@@ -1450,7 +1475,7 @@ export class BattlefieldGame {
       );
       this.sendP2PStateSnapshot();
     } else {
-      this.hud.showCenterBanner(`DEPLOYED // ${ACTIVE_MAP.name}`, `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–E`);
+      this.hud.showCenterBanner(`DEPLOYED // ${ACTIVE_MAP.name}`, `CLASS: ${classId.toUpperCase()} — CAPTURE OBJECTIVES A–G`);
     }
   }
 
@@ -1705,7 +1730,7 @@ export class BattlefieldGame {
     const baseFog = ACTIVE_MAP.atmosphere.fogDensity;
     let liveFogDensity = baseFog;
     if (!this.lastThermalState && !this.lastUnderwaterState) {
-      const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 880));
+      const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 1200));
       liveFogDensity = baseFog * (1 - altT * 0.48);
       if (Math.abs(this.scene.fogDensity - liveFogDensity) > 1e-6) {
         this.scene.fogDensity = liveFogDensity;
@@ -1845,10 +1870,10 @@ export class BattlefieldGame {
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
         this.menuOrbitAngle += dt * 0.075;
-        const r = 245;
+        const r = 360;
         this.camera.position.set(
           Math.cos(this.menuOrbitAngle) * r + 4,
-          74 + Math.sin(this.menuOrbitAngle * 1.4) * 7.5,
+          105 + Math.sin(this.menuOrbitAngle * 1.4) * 9.5,
           Math.sin(this.menuOrbitAngle) * r - 6
         );
         this.camera.setTarget(this.menuTarget);
@@ -1858,7 +1883,7 @@ export class BattlefieldGame {
         this.syncUnderwaterPostFX(false);
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
-        this.camera.position.set(-16, 415, -108);
+        this.camera.position.set(-24, 780, -180);
         this.camera.setTarget(this.deployTarget);
         this.camera.fov = (52 * Math.PI) / 180;
         const dk = this.getDuelTeamKills();
@@ -1896,21 +1921,12 @@ export class BattlefieldGame {
 
         if (this.phase === 'PLAYING') {
           const cv = this.player.currentVehicle;
-          const javelinCluOn = Boolean(
-            !cv &&
-              this.player.alive &&
-              this.player.isAds &&
-              this.player.slots.length > 0 &&
-              this.player.getActiveWeapon().scopeType === 'javelin'
+          const thermalOn = Boolean(
+            cv &&
+              cv.isFirstPersonCam &&
+              cv.isThermalOptic &&
+              (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
           );
-          const thermalOn =
-            javelinCluOn ||
-            Boolean(
-              cv &&
-                cv.isFirstPersonCam &&
-                cv.isThermalOptic &&
-                (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
-            );
           const underwaterOn = !thermalOn && this.camera.position.y < this.terrain.waterLevel - 0.08;
           this.syncThermalPostFX(thermalOn);
           this.syncUnderwaterPostFX(underwaterOn);
@@ -1996,6 +2012,7 @@ export class BattlefieldGame {
       getState: () => ({
         phase: this.phase,
         activeMapId: this.activeMapId,
+        isSwitchingMap: this.mapSwitchInFlight,
         gameMode: this.gameMode,
         playerTeam: this.player.stats.team,
         fps: Math.round(this.smoothedFps),
@@ -2564,6 +2581,109 @@ export class BattlefieldGame {
           this.stepSimulation(0.016);
           this.scene.render();
         }
+      },
+      getMapSummary: () => ({
+        id: ACTIVE_MAP.id,
+        name: ACTIVE_MAP.name,
+        size: MAP_SIZE,
+        half: MAP_HALF,
+        objectives: this.conquest.objectives.map((o) => ({
+          id: o.def.id,
+          x: o.def.x,
+          z: o.def.z,
+          owner: o.owner,
+        })),
+        islands: ACTIVE_MAP.islands.length,
+        bridges: ARCHIPELAGO_BRIDGES.length,
+        vehicles: this.vehicles.vehicles.length,
+      }),
+      getBotSummary: () => {
+        let us = 0;
+        let ru = 0;
+        let aliveUs = 0;
+        let aliveRu = 0;
+        const aliveRuInf = this.ai.bots.filter((b) => b.alive && !b.vehicle && b.stats.team === 'RU');
+        for (const b of this.ai.bots) {
+          if (b.stats.team === 'US') {
+            us++;
+            if (b.alive) aliveUs++;
+          } else {
+            ru++;
+            if (b.alive) aliveRu++;
+          }
+        }
+        let nearestSum = 0;
+        for (let i = 0; i < aliveRuInf.length; i++) {
+          let best = Infinity;
+          for (let j = 0; j < aliveRuInf.length; j++) {
+            if (i === j) continue;
+            const d = Math.hypot(
+              aliveRuInf[i].position.x - aliveRuInf[j].position.x,
+              aliveRuInf[i].position.z - aliveRuInf[j].position.z
+            );
+            if (d < best) best = d;
+          }
+          if (Number.isFinite(best)) nearestSum += best;
+        }
+        return {
+          total: this.ai.bots.length,
+          us,
+          ru,
+          aliveUs,
+          aliveRu,
+          ruAvgNearestAllyDist: aliveRuInf.length > 1 ? Number((nearestSum / aliveRuInf.length).toFixed(2)) : 0,
+        };
+      },
+      getPlayerDriftState: () => {
+        const v = this.player.currentVehicle;
+        return {
+          inVehicle: Boolean(v),
+          type: v?.type ?? null,
+          speedKmh: v?.speedKmh ?? 0,
+          slipAngleDeg: v?.slipAngleDeg ?? 0,
+          handbrakeActive: v?.handbrakeActive ?? false,
+          steerAngle: v?.steerAngle ?? 0,
+          suspOffset: v?.suspOffset ?? 0,
+          skidCount: this.vfx.getActiveSkidCount(),
+          freefallRoll: this.player.freefallRoll,
+          airLockHeld: this.player.airLockHeld,
+          lockState: this.player.lockState,
+          lockTarget: this.player.lockTargetVehicleId,
+        };
+      },
+      getActiveMissiles: () =>
+        this.ballistics.getActiveProjectilesSnapshot().filter((p) => p.kind === 'missile' || p.kind === 'rocket'),
+      stageEnemyBotAt: (x: number, z: number) => {
+        const bot = this.ai.bots.find((b) => b.alive && !b.vehicle && b.stats.team === 'RU');
+        if (!bot) return null;
+        const y = Math.max(this.terrain.waterLevel + 0.5, this.terrain.getWalkableY(x, 30, z));
+        bot.position.set(x, y, z);
+        bot.root.position.copyFrom(bot.position);
+        bot.root.setEnabled(true);
+        bot.scanTimer = 0;
+        bot.fireCooldown = 0;
+        bot.hasCachedEnemy = false;
+        return bot.id;
+      },
+      repositionVehicle: (id: string, x: number, y: number, z: number, yaw: number) => {
+        const v = this.vehicles.vehicles.find((xVeh) => xVeh.id === id && xVeh.alive);
+        if (!v) return false;
+        v.position.set(x, y, z);
+        v.yaw = yaw;
+        v.turretYaw = yaw;
+        v.pitch = 0;
+        v.roll = 0;
+        if (v.type === 'helicopter' || v.type === 'jet') {
+          v.hasLiftedOff = y > this.terrain.getHeightAt(x, z) + 2;
+        }
+        if (v.type === 'jet' && v.hasLiftedOff) {
+          v.velocity.set(Math.sin(yaw) * 58, 0, Math.cos(yaw) * 58);
+          v.flightThrottle = 0.85;
+        } else {
+          v.velocity.set(0, 0, 0);
+        }
+        v.root.position.copyFrom(v.position);
+        return true;
       },
       renderOnly: () => {
         this.scene.render();

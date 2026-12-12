@@ -71,6 +71,7 @@ export class ViewModelSystem {
   private rWristMesh!: Mesh;
   private rForearmMesh!: Mesh;
   private holoReticleMat: StandardMaterial;
+  private sniperReticleMat: StandardMaterial;
 
   constructor(private scene: Scene, private camera: Camera, private assets: AssetManager) {
     this.rigAnchor = new TransformNode('fp_viewmodel_anchor', this.scene);
@@ -80,6 +81,7 @@ export class ViewModelSystem {
     this.weaponPivot.parent = this.rigAnchor;
 
     this.holoReticleMat = this.createHoloReticleMaterial();
+    this.sniperReticleMat = this.createSniperReticleMaterial();
 
     this.armsRoot = this.buildTacticalArms();
     this.armsRoot.parent = this.weaponPivot;
@@ -87,6 +89,82 @@ export class ViewModelSystem {
     this.muzzleFlashMesh = this.buildMuzzleFlashMesh();
     this.muzzleFlashMesh.parent = this.weaponPivot;
     this.muzzleFlashMesh.setEnabled(false);
+  }
+
+  /** Creates a crisp illuminated 3D mil-dot crosshair reticle for the hollowed M98B 3D sniper scope tube */
+  private createSniperReticleMaterial(): StandardMaterial {
+    const tex = new DynamicTexture('fp_sniper_mil_reticle_tex', 512, this.scene, false);
+    tex.hasAlpha = true;
+    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    ctx.clearRect(0, 0, 512, 512);
+    const cx = 256;
+    const cy = 256;
+
+    // Outer heavy duplex black stadia posts fading smoothly into crystal-clear glass core
+    ctx.strokeStyle = 'rgba(10, 14, 20, 0.94)';
+    ctx.lineWidth = 6;
+    for (const [x1, y1, x2, y2] of [
+      [12, cy, cx - 108, cy],
+      [cx + 108, cy, 500, cy],
+      [cx, 12, cx, cy - 108],
+      [cx, cy + 108, cx, 500],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+
+    // Fine internal precision crosshairs
+    ctx.strokeStyle = 'rgba(12, 16, 24, 0.88)';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(cx - 108, cy);
+    ctx.lineTo(cx + 108, cy);
+    ctx.moveTo(cx, cy - 108);
+    ctx.lineTo(cx, cy + 108);
+    ctx.stroke();
+
+    // Evenly spaced mil-dot holdover & windage dots
+    ctx.fillStyle = 'rgba(12, 16, 24, 0.92)';
+    for (let k = 1; k <= 4; k++) {
+      const off = k * 24;
+      for (const [dx, dy] of [
+        [cx - off, cy],
+        [cx + off, cy],
+        [cx, cy - off],
+        [cx, cy + off],
+      ]) {
+        ctx.beginPath();
+        ctx.arc(dx, dy, 3.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      // Subtly wider BDC elevation hash ticks below center
+      ctx.fillRect(cx - (6 + k), cy + off - 1, 12 + k * 2, 2);
+    }
+
+    // Crisp red illuminated center aiming pip
+    ctx.fillStyle = '#ff3618';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 4.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#ffd5c2';
+    ctx.beginPath();
+    ctx.arc(cx, cy, 1.8, 0, Math.PI * 2);
+    ctx.fill();
+    tex.update();
+
+    const mat = new StandardMaterial('fp_sniper_reticle_mat', this.scene);
+    mat.diffuseTexture = tex;
+    mat.emissiveTexture = tex;
+    mat.diffuseColor = Color3.Black();
+    mat.emissiveColor = new Color3(0.95, 0.95, 0.95);
+    mat.useAlphaFromDiffuseTexture = true;
+    mat.disableLighting = true;
+    mat.backFaceCulling = false;
+    mat.disableDepthWrite = true;
+    mat.zOffset = -4;
+    return mat;
   }
 
   /** Creates a razor-sharp illuminated crimson EOTech 65-MOA segmented ring + 1-MOA laser dot reticle */
@@ -983,6 +1061,7 @@ export class ViewModelSystem {
     const invWepRoot = inst.root.getWorldMatrix().clone().invert();
     const byMat = new Map<any, Mesh[]>();
     let wepPartIdx = 0;
+    let scopeOpticsInfo: { cx: number; cy: number; minZ: number; maxZ: number; boreR: number } | null = null;
     for (const m of inst.meshes) {
       if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
       if (m.skeleton) {
@@ -1020,6 +1099,56 @@ export class ViewModelSystem {
       cleanVd.normals = nrm;
       cleanVd.uvs = uvs;
       cleanVd.transform(relMat);
+      if (def.id === 'm98b' && m.name.toLowerCase().includes('scope') && cleanVd.positions) {
+        const tp = cleanVd.positions;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+        for (let vi = 2; vi < tp.length; vi += 3) {
+          if (tp[vi] < minZ) minZ = tp[vi];
+          if (tp[vi] > maxZ) maxZ = tp[vi];
+        }
+        if (Number.isFinite(minZ) && maxZ > minZ + 0.04) {
+          let rSumX = 0;
+          let rSumY = 0;
+          let rCount = 0;
+          let fSumX = 0;
+          let fSumY = 0;
+          let fCount = 0;
+          for (let vi = 0; vi < tp.length; vi += 3) {
+            const x = tp[vi];
+            const y = tp[vi + 1];
+            const z = tp[vi + 2];
+            if (z <= minZ + 0.024) {
+              rSumX += x;
+              rSumY += y;
+              rCount++;
+            } else if (z >= maxZ - 0.024) {
+              fSumX += x;
+              fSumY += y;
+              fCount++;
+            }
+          }
+          const rCx = rCount > 0 ? rSumX / rCount : 0;
+          const rCy = rCount > 0 ? rSumY / rCount : 0;
+          const fCx = fCount > 0 ? fSumX / fCount : rCx;
+          const fCy = fCount > 0 ? fSumY / fCount : rCy;
+          const cx = (rCx + fCx) * 0.5;
+          const cy = (rCy + fCy) * 0.5 + 0.0018;
+          let sumDist = 0;
+          let dCount = 0;
+          for (let vi = 0; vi < tp.length; vi += 3) {
+            if (tp[vi + 2] <= minZ + 0.024) {
+              const d = Math.hypot(tp[vi] - cx, tp[vi + 1] - cy);
+              if (d > 0.004 && d < 0.045) {
+                sumDist += d;
+                dCount++;
+              }
+            }
+          }
+          const boreR = dCount > 0 ? Math.max(0.010, Math.min(0.022, (sumDist / dCount) * 0.82)) : 0.015;
+          scopeOpticsInfo = { cx, cy, minZ, maxZ, boreR };
+        }
+      }
       // glTF meshes are raw CCW under __root__.scaling.z = -1 (det < 0): scaling mirrors CCW -> CW (Babylon LH front),
       // while VertexData.transform() also calls _FlipFaces() turning CW back into inside-out CCW! Restore front-face winding!
       if (relMat.determinant() < 0 && cleanVd.indices) {
@@ -1079,6 +1208,51 @@ export class ViewModelSystem {
         mrg.alwaysSelectAsActiveMesh = true;
         collectedMeshes.push(mrg);
       }
+    }
+
+    if (scopeOpticsInfo) {
+      const glassMat = new StandardMaterial(`fp_sniper_glass_mat_${def.id}`, this.scene);
+      glassMat.diffuseColor = new Color3(0.35, 0.68, 0.88);
+      glassMat.emissiveColor = new Color3(0.05, 0.14, 0.20);
+      glassMat.specularColor = new Color3(0.45, 0.72, 0.88);
+      glassMat.alpha = 0.09;
+      glassMat.backFaceCulling = false;
+
+      const lensDisc = MeshBuilder.CreateDisc(
+        `fp_sniper_glass_${def.id}`,
+        { radius: scopeOpticsInfo.boreR * 0.98, tessellation: 24 },
+        this.scene
+      );
+      lensDisc.parent = inst.root;
+      lensDisc.position.set(
+        scopeOpticsInfo.cx,
+        scopeOpticsInfo.cy,
+        scopeOpticsInfo.minZ + (scopeOpticsInfo.maxZ - scopeOpticsInfo.minZ) * 0.26
+      );
+      lensDisc.material = glassMat;
+      lensDisc.renderingGroupId = 2;
+      lensDisc.alphaIndex = 2;
+      lensDisc.isPickable = false;
+      lensDisc.alwaysSelectAsActiveMesh = true;
+      collectedMeshes.push(lensDisc);
+
+      const retDisc = MeshBuilder.CreatePlane(
+        `fp_sniper_reticle_${def.id}`,
+        { size: scopeOpticsInfo.boreR * 1.92 },
+        this.scene
+      );
+      retDisc.parent = inst.root;
+      retDisc.position.set(
+        scopeOpticsInfo.cx,
+        scopeOpticsInfo.cy,
+        scopeOpticsInfo.minZ + (scopeOpticsInfo.maxZ - scopeOpticsInfo.minZ) * 0.42
+      );
+      retDisc.material = this.sniperReticleMat;
+      retDisc.renderingGroupId = 2;
+      retDisc.alphaIndex = 12;
+      retDisc.isPickable = false;
+      retDisc.alwaysSelectAsActiveMesh = true;
+      collectedMeshes.push(retDisc);
     }
 
     // Mount real EOTech holographic sight GLB flush on measured top Picatinny rail for HK416 & MP5SD!
@@ -1219,9 +1393,11 @@ export class ViewModelSystem {
         ? new Vector3(0.195, -0.165, 0.46)
         : new Vector3(0.190, -0.170, 0.44);
 
-    // Exact ADS alignment: EOTech 1-MOA red dot lands dead-center (0, 0) on HK416 & MP5SD; clean iron-sight alignment on others!
+    // Exact ADS alignment: hollowed M98B 3D scope tube, EOTech 1-MOA red dot on HK416 & MP5SD, and iron sights on others!
     const adsPos =
-      opticReticleLocalY !== null
+      scopeOpticsInfo
+        ? new Vector3(-scopeOpticsInfo.cx, -scopeOpticsInfo.cy, -scopeOpticsInfo.minZ + 0.054)
+        : opticReticleLocalY !== null
         ? new Vector3(0.0, -opticReticleLocalY, 0.34)
         : def.category === 'pistol'
         ? new Vector3(0.0, -0.090, 0.34)

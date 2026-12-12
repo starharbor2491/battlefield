@@ -16,7 +16,7 @@ import { MAP_HALF, MAP_SIZE } from './Config';
 import { TerrainSystem } from './TerrainSystem';
 import { DebrisMaterialKind, VFXSystem } from './VFXSystem';
 
-const SPATIAL_GRID_RES = 32;
+const SPATIAL_GRID_RES = 64;
 const SPATIAL_CELL_SIZE = MAP_SIZE / SPATIAL_GRID_RES;
 const SPATIAL_INV_CELL = 1 / SPATIAL_CELL_SIZE;
 

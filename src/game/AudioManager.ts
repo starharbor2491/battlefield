@@ -15,6 +15,8 @@ export class AudioManager {
   private vehicleGain: GainNode | null = null;
   private rotorLfo: OscillatorNode | null = null;
   private rotorGain: GainNode | null = null;
+  private driftFilter: BiquadFilterNode | null = null;
+  private driftGain: GainNode | null = null;
 
   private readonly SAMPLE_FILES: Record<string, string> = {
     rifle_attack: './audio/rifle_attack.ogg',
@@ -572,6 +574,9 @@ export class AudioManager {
       window.clearTimeout(tid);
     }
     this.pendingTimers.clear();
+    if (this.driftGain && this.ctx) {
+      this.driftGain.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.04);
+    }
   }
 
   public playJetFlyby(): void {
@@ -796,6 +801,7 @@ export class AudioManager {
     if (mode === 'none') {
       if (this.vehicleGain) this.vehicleGain.gain.setTargetAtTime(0.0001, now, 0.12);
       if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.12);
+      if (this.driftGain) this.driftGain.gain.setTargetAtTime(0.0001, now, 0.06);
       return;
     }
 
@@ -872,6 +878,47 @@ export class AudioManager {
       this.vehicleOsc.frequency.setTargetAtTime(baseFreq + speedNorm * range, now, 0.08);
       this.vehicleGain.gain.setTargetAtTime(mode === 'tank' ? 0.14 : 0.09, now, 0.1);
     }
+  }
+
+  /** Continuous biome/surface-tuned drift screech (asphalt) or ice/snow/gravel skid slide audio! */
+  public updateDriftAudio(
+    intensity: number,
+    surface: 'road' | 'ice' | 'snow' | 'sand' | 'grass' | 'rock' | 'water'
+  ): void {
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const clInt = this.volume <= 0.001 ? 0 : Math.max(0, Math.min(1, intensity));
+    if (clInt < 0.05) {
+      if (this.driftGain) this.driftGain.gain.setTargetAtTime(0.0001, now, 0.06);
+      return;
+    }
+    if ((!this.driftFilter || !this.driftGain) && this.noiseBuffer) {
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      src.loop = true;
+      this.driftFilter = this.ctx.createBiquadFilter();
+      this.driftFilter.type = 'bandpass';
+      this.driftFilter.frequency.value = 1100;
+      this.driftFilter.Q.value = 3.2;
+      this.driftGain = this.ctx.createGain();
+      this.driftGain.gain.value = 0.0001;
+      src.connect(this.driftFilter);
+      this.driftFilter.connect(this.driftGain);
+      this.driftGain.connect(this.masterGain);
+      src.start();
+    }
+    if (!this.driftFilter || !this.driftGain) return;
+    if (surface === 'road') {
+      this.driftFilter.frequency.setTargetAtTime(1020 + clInt * 520, now, 0.05);
+      this.driftFilter.Q.setTargetAtTime(4.5, now, 0.06);
+    } else if (surface === 'ice') {
+      this.driftFilter.frequency.setTargetAtTime(1320 + clInt * 320, now, 0.05);
+      this.driftFilter.Q.setTargetAtTime(2.8, now, 0.06);
+    } else {
+      this.driftFilter.frequency.setTargetAtTime(420 + clInt * 260, now, 0.05);
+      this.driftFilter.Q.setTargetAtTime(1.4, now, 0.06);
+    }
+    this.driftGain.gain.setTargetAtTime(Math.min(0.16, clInt * 0.16), now, 0.05);
   }
 
   /** Synthesized military cockpit/naval Radar Warning Receiver (RWR) inbound missile alert chirp */

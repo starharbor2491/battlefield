@@ -359,7 +359,9 @@ export class TerrainSystem {
   public waterMat!: ShaderMaterial;
   public sunDirection = new Vector3(0.56, 0.23, 0.79).normalize();
 
-  private readonly gridRes = 240;
+  public readonly splatRes = 512;
+  public oceanTime = 0;
+  private readonly gridRes = 320;
   private heightGrid: Float32Array;
   private splatCanvas!: HTMLCanvasElement;
   private splatTex: DynamicTexture | null = null;
@@ -374,6 +376,55 @@ export class TerrainSystem {
     this.rippleNorTex = this.createWaterRippleNormalMap();
     this.createSkyDome();
     this.rebuildForActiveMap();
+  }
+
+  /** Returns live terrain surface classification for drift physics, tire screech & dust VFX! */
+  public getSurfaceTypeAt(x: number, z: number): 'road' | 'ice' | 'snow' | 'sand' | 'grass' | 'rock' | 'water' {
+    const gy = this.getGroundHeightOnly(x, z);
+    if (gy < this.waterLevel - 0.15) return 'water';
+    if (this.getBridgeDeckHeight(x, z) > gy + 0.05) return 'road';
+    if (this.getRoadMask(x, z) > 0.35 && gy > 1.2) return 'road';
+    const biome = ACTIVE_MAP.biome;
+    if (biome === 'arctic') {
+      const slope = this.getNormalAt(x, z).y;
+      if (slope < 0.78) return 'rock';
+      // Low central shelf basins act as glassy frozen sea-ice drift flats!
+      return gy < 6.0 ? 'ice' : 'snow';
+    }
+    if (biome === 'desert') {
+      const slope = this.getNormalAt(x, z).y;
+      if (slope < 0.78 || gy > 14.5) return 'rock';
+      return 'sand';
+    }
+    if (gy < 2.2) return 'sand';
+    if (this.getNormalAt(x, z).y < 0.76) return 'rock';
+    return 'grass';
+  }
+
+  /**
+   * Exact CPU replica of the live ocean Gerstner wave shader at world (x, z, timeSec).
+   * Used for multi-point bow/stern/port/starboard naval buoyancy and wave-synced swimmer bob!
+   */
+  public getOceanWaveHeightAt(x: number, z: number, timeSec = this.oceanTime): number {
+    const groundY =
+      Math.abs(x) <= MAP_HALF && Math.abs(z) <= MAP_HALF ? this.getGroundHeightOnly(x, z) : -21.5;
+    const depth = Math.max(0, this.waterLevel - groundY);
+    if (depth <= 0.01) return this.waterLevel;
+    const edge = Math.max(Math.abs(x), Math.abs(z));
+    const b0 = MAP_HALF - 24;
+    const b1 = MAP_HALF + 6;
+    const bt = Math.max(0, Math.min(1, (edge - b0) / (b1 - b0)));
+    const borderDamp = 1.0 - bt * bt * (3 - 2 * bt);
+    const dt = Math.max(0, Math.min(1, depth / 2.4));
+    const swellMask = dt * dt * (3 - 2 * dt) * borderDamp;
+
+    const ph1 = x * 0.072 + z * 0.054 + timeSec * 1.38;
+    const ph2 = x * -0.108 + z * 0.092 + timeSec * 1.82;
+    const ph3 = x * 0.165 - z * 0.128 + timeSec * 2.25;
+    const ph4 = x * -0.046 - z * 0.068 + timeSec * 1.05;
+    const h =
+      (Math.sin(ph1) * 0.18 + Math.sin(ph2) * 0.11 + Math.sin(ph3) * 0.058 + Math.sin(ph4) * 0.13) * swellMask;
+    return this.waterLevel + h;
   }
 
   /** Rebuilds terrain heightfield, splat mask, horizon silhouette, ocean mesh & biome shaders cleanly with 0 leaks! */
@@ -415,6 +466,7 @@ export class TerrainSystem {
     for (const b of ARCHIPELAGO_BRIDGES) {
       const a = byId[b.from];
       const c = byId[b.to];
+      if (!a || !c) continue;
       // Island core -> bridgehead 1 -> bridgehead 2 -> island core
       segs.push([a.x, a.z, b.x1, b.z1, 5.4]);
       segs.push([b.x1, b.z1, b.x2, b.z2, 5.8]);
@@ -509,26 +561,27 @@ export class TerrainSystem {
   }
 
   /**
-   * Iron Archipelago 880m x 880m Heightfield:
-   * - Deep pelagic ocean basin (-21.5m seabed) navigable by Warships, Patrol Boats & Submarines!
-   * - Seven organic volcanic/coastal islands with sandy beaches, grassy plateaus & Comm Tower Ridge!
-   * - Six connected high-clearance armored bridges with flush +4.2m abutments and guaranteed deep
-   *   channels strictly carved underneath every bridge span (ZERO terrain pokethrough anywhere!).
+   * 1760m x 1760m Combined-Arms Theatre Heightfield:
+   * - Biome-distinct geological shaping: volcanic islands (temperate), glacial fjords & flat ice shelves (arctic),
+   *   and terraced red-rock sandstone mesas (desert)!
+   * - Guaranteed navigable -21.5m sea channels under all bridges and inside harbors!
    */
   private computeRawHeight(x: number, z: number): number {
-    // Deep pelagic seabed (-21.5m) with gentle submarine canyon undulations
+    const biome = ACTIVE_MAP.biome;
     let h =
       -21.5 +
       Math.sin(x * 0.013) * Math.cos(z * 0.011) * 1.9 +
       Math.sin(x * 0.031 - z * 0.027) * 0.85;
 
-    // Gentle rolling interior island relief
     const hillNoise =
-      Math.sin(x * 0.024) * Math.cos(z * 0.022) * 2.4 +
-      Math.sin(x * 0.055 + z * 0.047) * 0.95 +
-      Math.cos(x * 0.11 - z * 0.09) * 0.32;
+      biome === 'arctic'
+        ? Math.sin(x * 0.020) * Math.cos(z * 0.019) * 1.8 + Math.cos(x * 0.065 - z * 0.052) * 0.65
+        : biome === 'desert'
+        ? Math.sin(x * 0.018 + z * 0.016) * 2.1 + Math.sin(x * 0.048 - z * 0.042) * 0.85
+        : Math.sin(x * 0.024) * Math.cos(z * 0.022) * 2.4 +
+          Math.sin(x * 0.055 + z * 0.047) * 0.95 +
+          Math.cos(x * 0.11 - z * 0.09) * 0.32;
 
-    // Evaluate all 7 archipelago islands
     for (let i = 0; i < ISLAND_DEFS.length; i++) {
       const isl = ISLAND_DEFS[i];
       const dx = x - isl.x;
@@ -541,26 +594,35 @@ export class TerrainSystem {
       if (rBase > 1.38) continue;
 
       const ang = Math.atan2(lz, lx);
+      const wobbleAmp = biome === 'desert' ? 0.032 : biome === 'arctic' ? 0.040 : 0.048;
       const wobble =
-        0.048 * Math.sin(ang * 3 + isl.x * 0.031) +
-        0.030 * Math.cos(ang * 5 - isl.z * 0.027);
-      // Damp coastline wobble smoothly at r < 0.65 so center plateaus remain predictable
+        wobbleAmp * Math.sin(ang * 3 + isl.x * 0.031) +
+        wobbleAmp * 0.62 * Math.cos(ang * 5 - isl.z * 0.027);
       const r = Math.max(0, rBase + wobble * Math.min(1, rBase));
 
       if (r < 1.24) {
-        // Smooth rise from -21.5m seabed (r=1.24) -> 0m waterline (r=0.92) -> +plateauY (r<=0.68)
         let islandH: number;
         if (r <= 0.68) {
           const interiorBlend = 1 - r / 0.68;
-          islandH = isl.plateauY + hillNoise * (0.45 + 0.35 * (1 - interiorBlend));
+          // Arctic ice-shelf & desert mesa tops stay crisp and dramatic
+          const hillScale = biome === 'arctic' ? 0.28 : biome === 'desert' ? 0.30 : 0.45;
+          islandH = isl.plateauY + hillNoise * (hillScale + 0.30 * (1 - interiorBlend));
         } else if (r <= 0.93) {
-          // Gentle sandy beach & coastal terrace sloping from plateau down to waterline (0.0m)
           const t = (r - 0.68) / 0.25;
-          const st = t * t * (3 - 2 * t);
-          const shoulderY = isl.plateauY + hillNoise * 0.42;
+          // Stratified sandstone mesa terraces vs sheer glacial cliffs vs gentle volcanic shores
+          let st = t * t * (3 - 2 * t);
+          if (biome === 'desert') {
+            // Stepped canyon cliff strata
+            const step = Math.floor(st * 3.0) / 3.0;
+            const frac = (st * 3.0) % 1.0;
+            const smoothFrac = frac * frac * (3 - 2 * frac);
+            st = step + smoothFrac / 3.0;
+          } else if (biome === 'arctic') {
+            st = Math.pow(st, 0.78);
+          }
+          const shoulderY = isl.plateauY + hillNoise * 0.34;
           islandH = shoulderY * (1 - st) + -0.25 * st;
         } else {
-          // Underwater continental shelf dropping cleanly from -0.25m to -21.5m seabed
           const t = Math.min(1, (r - 0.93) / 0.31);
           const st = t * t * (3 - 2 * t);
           islandH = -0.25 * (1 - st) + -21.5 * st;
@@ -569,70 +631,54 @@ export class TerrainSystem {
       }
     }
 
-    // Objective E: Iconic Comm Tower Ridge / Glacier Spire / Flare Mesa peak overlooking the theatre!
-    const platE = ISLAND_DEFS[5]?.plateauY ?? 18.5;
-    const dE = Math.hypot(x - OBJECTIVES[4].x, z - OBJECTIVES[4].z);
-    if (dE < 54) {
-      const t = 1 - dE / 54;
-      const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.85) + platE * p;
+    // Smooth flat battlegrounds around ALL 7 Objectives (A-G) using each island's plateauY
+    const islById: Record<string, IslandDef> = {};
+    for (let i = 0; i < ISLAND_DEFS.length; i++) islById[ISLAND_DEFS[i].id] = ISLAND_DEFS[i];
+
+    const afObj = OBJECTIVES[3];
+    for (let oi = 0; oi < OBJECTIVES.length; oi++) {
+      const obj = OBJECTIVES[oi];
+      if (obj.id === 'D') continue; // Airfield uses oriented rectangle flattening below
+      const plat = islById[obj.id]?.plateauY ?? 7.0;
+      const rad = obj.id === 'C' ? 54 : 48;
+      const d = Math.hypot(x - obj.x, z - obj.z);
+      if (d < rad) {
+        const t = 1 - d / rad;
+        const p = t * t * (3 - 2 * t);
+        h = h * (1 - p * 0.92) + plat * (p * 0.92);
+      }
     }
 
-    // Objective A: Radar Atoll / Polar Radome / Canyon Port elevated coastal bluff
-    const platA = ISLAND_DEFS[1]?.plateauY ?? 9.2;
-    const dA = Math.hypot(x - OBJECTIVES[0].x, z - OBJECTIVES[0].z);
-    if (dA < 42) {
-      const t = 1 - dA / 42;
-      const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.88) + platA * p;
-    }
-
-    // Objective B: Harbor Plaza / Icebreaker Port / Sunken Oasis flat coastal town square
-    const platB = ISLAND_DEFS[2]?.plateauY ?? 6.5;
-    const dB = Math.hypot(x - OBJECTIVES[1].x, z - OBJECTIVES[1].z);
-    if (dB < 46) {
-      const t = 1 - dB / 46;
-      const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.94) + platB * p;
-    }
-
-    // Objective C: Citadel Crossing / Glacier Bastion / Iron Refinery central island plateau
-    const platC = ISLAND_DEFS[3]?.plateauY ?? 7.2;
-    const dC = Math.hypot(x - OBJECTIVES[2].x, z - OBJECTIVES[2].z);
-    if (dC < 44) {
-      const t = 1 - dC / 44;
-      const p = t * t * (3 - 2 * t);
-      h = h * (1 - p * 0.90) + platC * p;
-    }
-
-    // Objective D: Airfield 100% flat 112m runway + hangar apron plateau (+5.8m) in rotated frame!
-    const dRot = ACTIVE_MAP.dAirfieldRot;
-    const dxD = x - (OBJECTIVES[3].x - 2);
-    const dzD = z - (OBJECTIVES[3].z - 4);
-    const cosD = Math.cos(dRot);
-    const sinD = Math.sin(dRot);
-    const dlx = dxD * cosD - dzD * sinD;
-    const dlz = dxD * sinD + dzD * cosD;
-    const dOutX = Math.max(0, Math.abs(dlx) - 34);
-    const dOutZ = Math.max(0, Math.abs(dlz) - 62);
-    const dAirEdge = Math.hypot(dOutX, dOutZ);
-    if (dAirEdge < 24) {
-      const t = 1 - dAirEdge / 24;
-      const p = t * t * (3 - 2 * t);
-      h = h * (1 - p) + 5.8 * p;
+    // Objective D Airfield flat tarmac plateau (+5.8m) in rotated runway frame
+    if (afObj) {
+      const dRot = ACTIVE_MAP.dAirfieldRot;
+      const dxD = x - (afObj.x - 2);
+      const dzD = z - (afObj.z - 4);
+      const cosD = Math.cos(dRot);
+      const sinD = Math.sin(dRot);
+      const dlx = dxD * cosD - dzD * sinD;
+      const dlz = dxD * sinD + dzD * cosD;
+      const dOutX = Math.max(0, Math.abs(dlx) - 36);
+      const dOutZ = Math.max(0, Math.abs(dlz) - 68);
+      const dAirEdge = Math.hypot(dOutX, dOutZ);
+      if (dAirEdge < 26) {
+        const t = 1 - dAirEdge / 26;
+        const p = t * t * (3 - 2 * t);
+        h = h * (1 - p) + 5.8 * p;
+      }
     }
 
     // US & RU Naval Base wide flat staging islands (+6.8m) so all ground & air vehicles sit 100% level!
     for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) {
       const dHq = Math.hypot(x - hq.x, z - hq.z);
-      if (dHq < 54) {
-        const t = dHq < 30 ? 1.0 : 1 - (dHq - 30) / 24;
+      if (dHq < 58) {
+        const t = dHq < 32 ? 1.0 : 1 - (dHq - 32) / 26;
         const p = t * t * (3 - 2 * t);
         h = h * (1 - p) + 6.8 * p;
       }
     }
 
-    // RU Naval Base Coastal Forward Fighter Airstrip (+6.8m flat 96m tarmac terrace for SU-35S Flanker!)
+    // RU Forward Fighter Airstrip (+6.8m flat 96m tarmac terrace)
     const ruAf = ACTIVE_MAP.ruAirfield;
     const dxRuStrip = x - ruAf.x;
     const dzRuStrip = z - ruAf.z;
@@ -647,19 +693,17 @@ export class TerrainSystem {
       h = h * (1 - p) + 6.8 * p;
     }
 
-    // Carve deep-water harbor basins directly off US & RU Naval Piers so Patrol Boats, Warships & Subs spawn with >= 12m keel clearance!
+    // Carve deep-water harbor basins directly off US & RU Naval Piers
     for (const harbor of ACTIVE_MAP.harborBasins) {
       const dHar = Math.hypot(x - harbor.x, z - harbor.z);
       if (dHar < harbor.r) {
-        const t = Math.min(1, (harbor.r - dHar) / 24);
+        const t = Math.min(1, (harbor.r - dHar) / 26);
         const st = t * t * (3 - 2 * t);
         h = Math.min(h, h * (1 - st) + -16.5 * st);
       }
     }
 
-    // ALL 6 Connected Archipelago Bridges:
-    // 1. Grade flat +4.2m road embankments cleanly at BOTH abutments of every bridge.
-    // 2. Strictly carve & clamp seabed below every bridge span -> ZERO terrain pokethrough & deep ship passage!
+    // Connected Archipelago Bridges: flush +4.2m approach embankments + carved deep-water ship channel below spans!
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
       const dxB = x - b.cx;
@@ -670,7 +714,6 @@ export class TerrainSystem {
       const abz = Math.abs(blz);
       if (abz > 28 || abx > b.halfSpan + 28) continue;
 
-      // Flush graded road approach embankment at both ends of the bridge
       if (abx >= b.halfSpan - 3 && abx <= b.halfSpan + 26) {
         const acrossRaw = abz <= 10.5 ? 1.0 : Math.max(0, 1 - (abz - 10.5) / 17.5);
         let alongRaw = 1.0;
@@ -684,7 +727,6 @@ export class TerrainSystem {
         }
       }
 
-      // Deep navigable shipping strait strictly underneath every bridge span (ZERO pokethrough possible!)
       if (abx < b.halfSpan - 1.5 && abz < 24) {
         const acrossCarve = abz <= 13.0 ? 1.0 : Math.max(0, 1 - (abz - 13.0) / 11.0);
         const ac = acrossCarve * acrossCarve * (3 - 2 * acrossCarve);
@@ -695,7 +737,6 @@ export class TerrainSystem {
         const carved = h * (1 - ac * alc) + targetSeabed * (ac * alc);
         h = Math.min(h, carved);
 
-        // Hard mathematical soffit safety cap: ground underneath the asphalt deck NEVER rises within 2.6m of bridge deck!
         if (abz <= 11.0 && abx < b.halfSpan - 2.0) {
           const deckY = b.abutY + Math.cos((abx / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
           const capBlend = Math.min(1, (b.halfSpan - 2.0 - abx) / 5.0);
@@ -1034,12 +1075,16 @@ export class TerrainSystem {
         const mud = gy > -1.0 && gy < 2.8 ? Math.max(0, Math.min(1, 1 - Math.abs(gy - 0.8) / 2.2)) : 0;
         let conc = 0;
         if (gy > 2.5) {
-          const dD = Math.hypot(vx - OBJECTIVES[3].x, vz - OBJECTIVES[3].z);
-          if (dD < 52) conc = Math.max(conc, 1 - Math.max(0, (dD - 36) / 16));
-          const dB = Math.hypot(vx - OBJECTIVES[1].x, vz - OBJECTIVES[1].z);
-          if (dB < 30) conc = Math.max(conc, (1 - Math.max(0, (dB - 18) / 12)) * 0.68);
-          const dC = Math.hypot(vx - OBJECTIVES[2].x, vz - OBJECTIVES[2].z);
-          if (dC < 26) conc = Math.max(conc, (1 - Math.max(0, (dC - 16) / 10)) * 0.62);
+          for (let oi = 0; oi < OBJECTIVES.length; oi++) {
+            const o = OBJECTIVES[oi];
+            const distO = Math.hypot(vx - o.x, vz - o.z);
+            const rLim = o.id === 'D' ? 54 : 30;
+            const rCore = o.id === 'D' ? 38 : 18;
+            if (distO < rLim) {
+              const weight = o.id === 'D' ? 1.0 : 0.65;
+              conc = Math.max(conc, (1 - Math.max(0, (distO - rCore) / (rLim - rCore))) * weight);
+            }
+          }
           for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) {
             const dH = Math.hypot(vx - hq.x, vz - hq.z);
             if (dH < 36) conc = Math.max(conc, (1 - Math.max(0, (dH - 22) / 14)) * 0.82);
@@ -1225,20 +1270,20 @@ export class TerrainSystem {
   }
 
   /**
-   * Distant Outer-Archipelago Volcanic Silhouette Islets ringing the far open ocean (580m–1420m out):
+   * Distant Outer-Archipelago Volcanic Silhouette Islets ringing the far open ocean (1250m–2250m out):
    * Deeply grounded at -16.0m below sea level so zero islets ever appear to float above the ocean horizon!
    * Renders in 1 single merged draw call with frozen matrix!
    */
   private createHorizonSkirt(): void {
     const outerIslets: { x: number; z: number; rx: number; rz: number; h: number; rot: number }[] = [
-      { x: -820, z: -640, rx: 320, rz: 175, h: 48, rot: 0.42 },
-      { x: -890, z: 140, rx: 280, rz: 210, h: 40, rot: -0.35 },
-      { x: -660, z: 790, rx: 340, rz: 185, h: 54, rot: 0.18 },
-      { x: 160, z: 890, rx: 350, rz: 190, h: 50, rot: -0.22 },
-      { x: 810, z: 710, rx: 310, rz: 195, h: 56, rot: 0.55 },
-      { x: 920, z: -90, rx: 290, rz: 220, h: 44, rot: -0.48 },
-      { x: 720, z: -790, rx: 330, rz: 185, h: 52, rot: 0.28 },
-      { x: -120, z: -880, rx: 360, rz: 180, h: 42, rot: -0.15 },
+      { x: -1620, z: -1240, rx: 460, rz: 265, h: 68, rot: 0.42 },
+      { x: -1760, z: 260, rx: 430, rz: 295, h: 58, rot: -0.35 },
+      { x: -1320, z: 1540, rx: 490, rz: 275, h: 76, rot: 0.18 },
+      { x: 300, z: 1740, rx: 500, rz: 280, h: 72, rot: -0.22 },
+      { x: 1580, z: 1380, rx: 450, rz: 285, h: 80, rot: 0.55 },
+      { x: 1790, z: -190, rx: 435, rz: 300, h: 62, rot: -0.48 },
+      { x: 1410, z: -1540, rx: 470, rz: 270, h: 74, rot: 0.28 },
+      { x: -240, z: -1720, rx: 520, rz: 265, h: 60, rot: -0.15 },
     ];
 
     const parts: Mesh[] = [];
@@ -1465,7 +1510,7 @@ export class TerrainSystem {
       }
     `;
 
-    const sky = MeshBuilder.CreateSphere('bf_sky_dome', { diameter: 9600, segments: 24 }, this.scene);
+    const sky = MeshBuilder.CreateSphere('bf_sky_dome', { diameter: 16000, segments: 24 }, this.scene);
     const mat = new ShaderMaterial(
       'bf_sky_mat',
       this.scene,
@@ -1545,26 +1590,26 @@ export class TerrainSystem {
         vec3 p = position;
         vWaterDepth = uv.x;
         // Damped smoothly along sandy island beaches AND outer apron boundary (zero T-junction seam!)
-        float borderDamp = 1.0 - smoothstep(416.0, 446.0, max(abs(p.x), abs(p.z)));
+        float borderDamp = 1.0 - smoothstep(${(MAP_HALF - 24).toFixed(1)}, ${(MAP_HALF + 6).toFixed(1)}, max(abs(p.x), abs(p.z)));
         float swellMask = smoothstep(0.0, 2.4, vWaterDepth) * borderDamp;
 
-        // 4 Directional Gerstner-inspired open-ocean swells with analytical slope & crest height
+        // 4 Directional Gerstner-inspired open-ocean swells with analytical slope & crest height (1.45x ocean swell)
         float ph1 = p.x * 0.072 + p.z * 0.054 + time * 1.38;
         float ph2 = p.x * -0.108 + p.z * 0.092 + time * 1.82;
         float ph3 = p.x * 0.165 - p.z * 0.128 + time * 2.25;
         float ph4 = p.x * -0.046 - p.z * 0.068 + time * 1.05;
 
-        float h = (sin(ph1) * 0.125 + sin(ph2) * 0.075 + sin(ph3) * 0.040 + sin(ph4) * 0.090) * swellMask;
-        float dHx = (cos(ph1) * 0.0090 - cos(ph2) * 0.0081 + cos(ph3) * 0.0066 - cos(ph4) * 0.0041) * swellMask;
-        float dHz = (cos(ph1) * 0.0068 + cos(ph2) * 0.0069 - cos(ph3) * 0.0051 - cos(ph4) * 0.0061) * swellMask;
+        float h = (sin(ph1) * 0.18 + sin(ph2) * 0.11 + sin(ph3) * 0.058 + sin(ph4) * 0.13) * swellMask;
+        float dHx = (cos(ph1) * 0.0130 - cos(ph2) * 0.0119 + cos(ph3) * 0.0096 - cos(ph4) * 0.0060) * swellMask;
+        float dHz = (cos(ph1) * 0.0097 + cos(ph2) * 0.0101 - cos(ph3) * 0.0074 - cos(ph4) * 0.0088) * swellMask;
 
         // Subtle horizontal trochoidal chop displacement in open ocean
-        p.x += (cos(ph1) * 0.10 - cos(ph2) * 0.06) * swellMask;
-        p.z += (cos(ph1) * 0.07 + cos(ph2) * 0.05) * swellMask;
+        p.x += (cos(ph1) * 0.145 - cos(ph2) * 0.087) * swellMask;
+        p.z += (cos(ph1) * 0.102 + cos(ph2) * 0.072) * swellMask;
         p.y += h;
 
         vSwellSlope = vec2(dHx, dHz);
-        vSwellCrest = clamp(h * 1.9 + 0.40, 0.0, 1.0);
+        vSwellCrest = clamp(h * 1.35 + 0.40, 0.0, 1.0);
         vec4 wp = world * vec4(p, 1.0);
         vWorldPos = wp.xyz;
         gl_Position = worldViewProjection * vec4(p, 1.0);
@@ -1699,20 +1744,20 @@ export class TerrainSystem {
 
         // Match live scene exponential aerial perspective fog cleanly from sea level up to 1040m stratosphere!
         float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 1.0);
-        float distFog = smoothstep(2100.0, 3150.0, dist);
+        float distFog = smoothstep(3500.0, 5150.0, dist);
         fogFactor = max(fogFactor, distFog);
         color = mix(color, uWaterFogMatch, fogFactor);
-        float horizonFade = 1.0 - smoothstep(3050.0, 3750.0, length(vWorldPos.xz));
+        float horizonFade = 1.0 - smoothstep(4650.0, 5500.0, length(vWorldPos.xz));
 
         gl_FragColor = vec4(color, edgeAlpha * horizonFade);
       }
     `;
 
-    // Inner high-res archipelago ocean mesh (152 x 152 across ±452m) + outer infinite horizon apron to ±3800m!
+    // Inner high-res archipelago ocean mesh (208 x 208 across ±892m) + outer infinite horizon apron to ±5600m!
     const innerHalf = MAP_HALF + 12;
-    const outerHalf = 3800;
+    const outerHalf = 5600;
     const waterY = this.waterLevel;
-    const N = 152;
+    const N = 208;
 
     const positions: number[] = [];
     const uvs: number[] = [];
@@ -1833,7 +1878,8 @@ export class TerrainSystem {
     this.splatPlugin.resetCraters();
   }
 
-  public update(elapsedSec: number, cameraPos: Vector3, fogDensity = 0.00078): void {
+  public update(elapsedSec: number, cameraPos: Vector3, fogDensity = 0.00044): void {
+    this.oceanTime = elapsedSec;
     const submerged = cameraPos.y < this.waterLevel - 0.08;
     if (this.horizonSkirtMesh && this.horizonSkirtMesh.isEnabled() === submerged) {
       this.horizonSkirtMesh.setEnabled(!submerged);

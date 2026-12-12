@@ -181,11 +181,17 @@ export class PlayerController {
   private vehFollowPivot = new Vector3();
   private vehCamInit = false;
   private navalCamCeilSmooth = 40;
+  public freefallRoll = 0;
+  public airLockHeld = false;
+  private prevMouseRightInAir = false;
 
   // Zero-GC cached hit target, ray, collision & scratch vectors for 60–240 FPS hot loops
   private cachedHitTarget!: HitTargetSoldier;
   private tmpColRes: CircleResolveResult = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
   private readonly tmpWalkSurf = { y: 0, onBridge: false };
+  private readonly tmpEjectQuat = new Quaternion();
+  private readonly tmpEjectUp = new Vector3();
+  private readonly tmpEjectFwd = new Vector3();
   private tmpNorm = new Vector3();
   private tmpCamDir = new Vector3();
   private tmpCamUp = new Vector3();
@@ -420,9 +426,14 @@ export class PlayerController {
     this.vehCamInit = false;
     this.flightPitchDelta = 0;
     this.flightRollDelta = 0;
+    this.freefallRoll = 0;
+    this.airLockHeld = false;
+    this.prevMouseRightInAir = false;
+    this.clearMissileLock();
     (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
     this.camera.upVector.set(0, 1, 0);
     this.audio.updateVehicleEngine('none', 0);
+    this.audio.updateDriftAudio(0, 'road');
   }
 
   /** Clears all latched keyboard/mouse states so pauses, alt-tabs, or deaths NEVER leave stuck inputs! */
@@ -432,6 +443,8 @@ export class PlayerController {
     this.mouseRight = false;
     this.mouseLeftQueued = false;
     this.mouseRightQueued = false;
+    this.airLockHeld = false;
+    this.prevMouseRightInAir = false;
     this.semiAutoLock = false;
     this.isAdsToggled = false;
     this.isAds = false;
@@ -966,6 +979,9 @@ export class PlayerController {
     this.isParachuting = false;
     this.freefallAltitude = 0;
     this.freefallSpeedKmh = 0;
+    this.freefallRoll = 0;
+    this.airLockHeld = false;
+    this.prevMouseRightInAir = false;
     this.exitGraceVehicleId = null;
     this.exitVehicleGraceTimer = 0;
     this.isReloading = false;
@@ -1405,11 +1421,28 @@ export class PlayerController {
       if (highAirborne) {
         // Momentum-preserving mid-air ejection/bailout!
         if (v.type === 'jet') {
-          // Canopy ejection seat: cleanly pops upward above fuselage while retaining 100% jet horizontal momentum!
-          const ex = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.x - Math.sin(v.yaw) * 1.4));
-          const ez = Math.max(-MAP_HALF + 8, Math.min(MAP_HALF - 8, v.position.z - Math.cos(v.yaw) * 1.4));
-          this.position.set(ex, Math.min(JET_CEILING_LIMIT - 0.5, v.position.y + 3.0), ez);
-          this.velocity.set(vehVel.x, Math.max(vehVel.y, 0) + 11.5, vehVel.z);
+          // Canopy ejection: clear cockpit along jet's 3D up vector while preserving 100% momentum & orientation!
+          Quaternion.RotationYawPitchRollToRef(v.yaw, v.pitch, v.roll, this.tmpEjectQuat);
+          Vector3.UpReadOnly.rotateByQuaternionToRef(this.tmpEjectQuat, this.tmpEjectUp);
+          this.tmpEjectFwd.set(0, 0, 1).rotateByQuaternionToRef(this.tmpEjectQuat, this.tmpEjectFwd);
+          const ex = Math.max(
+            -MAP_HALF + 8,
+            Math.min(MAP_HALF - 8, v.position.x + this.tmpEjectUp.x * 3.2 - this.tmpEjectFwd.x * 0.8)
+          );
+          const ey = Math.min(
+            JET_CEILING_LIMIT - 0.5,
+            Math.max(this.terrain.waterLevel + 1.0, v.position.y + this.tmpEjectUp.y * 3.2 - this.tmpEjectFwd.y * 0.8)
+          );
+          const ez = Math.max(
+            -MAP_HALF + 8,
+            Math.min(MAP_HALF - 8, v.position.z + this.tmpEjectUp.z * 3.2 - this.tmpEjectFwd.z * 0.8)
+          );
+          this.position.set(ex, ey, ez);
+          this.velocity.set(
+            vehVel.x + this.tmpEjectUp.x * 11.5,
+            vehVel.y + this.tmpEjectUp.y * 11.5,
+            vehVel.z + this.tmpEjectUp.z * 11.5
+          );
           this.addScreenShake(0.24);
         } else {
           // Helicopter door bailout: clear rotor/fuselage side + preserve full airspeed + slight lateral push
@@ -1508,8 +1541,17 @@ export class PlayerController {
         this.exitVehicleGraceTimer = 0.45;
       }
 
-      this.yaw = isAir ? v.yaw : v.turretYaw;
-      this.pitch = 0;
+      if (highAirborne && v.type === 'jet') {
+        this.yaw = v.yaw;
+        this.pitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, v.pitch));
+        this.freefallRoll = v.roll;
+      } else {
+        this.yaw = isAir ? v.yaw : v.turretYaw;
+        this.pitch = 0;
+        this.freefallRoll = 0;
+      }
+      this.airLockHeld = false;
+      this.prevMouseRightInAir = false;
       this.isAds = false;
       this.isAdsToggled = false;
       this.clearMissileLock();
@@ -1613,6 +1655,9 @@ export class PlayerController {
     this.isParachuting = false;
     this.freefallAltitude = 0;
     this.freefallSpeedKmh = 0;
+    this.freefallRoll = 0;
+    this.airLockHeld = false;
+    this.prevMouseRightInAir = false;
     this.clearMissileLock();
     this.lastDamageTimer = 0;
     this.damageFlash = 0;
@@ -1669,6 +1714,9 @@ export class PlayerController {
     this.isParachuting = false;
     this.freefallAltitude = 0;
     this.freefallSpeedKmh = 0;
+    this.freefallRoll = 0;
+    this.airLockHeld = false;
+    this.prevMouseRightInAir = false;
     this.exitGraceVehicleId = null;
     this.exitVehicleGraceTimer = 0;
     this.vehicleToggleCooldown = 0;
@@ -2033,6 +2081,84 @@ export class PlayerController {
     }
   }
 
+  private updateAircraftMissileLock(dt: number, selfVeh: VehicleInstance): void {
+    this.camera.getViewMatrix(true);
+    this.camera.getForwardRayToRef(this.tmpRay, 1);
+    const camPos = this.tmpRay.origin;
+    const aimDir = this.tmpRay.direction;
+    const maxRange = 1450;
+    const lockDuration = 0.60;
+    const coneCos = Math.cos((22 * Math.PI) / 180);
+
+    let bestVeh: VehicleInstance | null = null;
+    let bestScore = -1;
+    let bestDist = maxRange;
+    const enemyTeam = this.stats.team === 'US' ? 'RU' : 'US';
+
+    for (let i = 0; i < this.vehicles.vehicles.length; i++) {
+      const ev = this.vehicles.vehicles[i];
+      if (!ev.alive || ev === selfVeh) continue;
+      const isHostile = ev.team === enemyTeam || (ev.team === null && ev.homeTeam === enemyTeam);
+      if (!isHostile) continue;
+      if (ev.cmActiveTimer > 0) continue;
+      if (ev.type === 'submarine' && ev.subDepth > 4.5) continue;
+
+      const tx = ev.position.x;
+      const ty = ev.position.y + ev.height * 0.55;
+      const tz = ev.position.z;
+      const dx = tx - camPos.x;
+      const dy = ty - camPos.y;
+      const dz = tz - camPos.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist < 15 || dist > maxRange) continue;
+      const invD = 1 / dist;
+      const dot = (dx * aimDir.x + dy * aimDir.y + dz * aimDir.z) * invD;
+      if (dot < coneCos) continue;
+
+      // Quick terrain ridge occlusion check (air-to-surface/air-to-air seeker LOS)
+      let blocked = false;
+      for (let s = 1; s <= 5; s++) {
+        const frac = s / 6;
+        const sx = camPos.x + dx * frac;
+        const sy = camPos.y + dy * frac;
+        const sz = camPos.z + dz * frac;
+        if (this.terrain.getGroundHeightOnly(sx, sz) > sy + 1.8) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+
+      const stickBonus = ev.id === this.lockTargetVehicleId ? 0.035 : 0;
+      const score = dot + stickBonus;
+      if (score > bestScore) {
+        bestScore = score;
+        bestVeh = ev;
+        bestDist = dist;
+      }
+    }
+
+    if (bestVeh) {
+      if (this.lockTargetVehicleId !== bestVeh.id) {
+        this.lockTargetVehicleId = bestVeh.id;
+        this.lockProgress = 0.10;
+      } else {
+        this.lockProgress = Math.min(1, this.lockProgress + dt / lockDuration);
+      }
+      this.lockTargetName = bestVeh.name;
+      this.lockTargetDist = Math.round(bestDist);
+      this.lockTargetPos.set(bestVeh.position.x, bestVeh.position.y + bestVeh.height * 0.55, bestVeh.position.z);
+      this.lockState = this.lockProgress >= 0.995 ? 'locked' : 'locking';
+      this.audio.playLockTone(this.lockState === 'locked');
+    } else {
+      this.lockTargetVehicleId = null;
+      this.lockTargetName = '';
+      this.lockTargetDist = 0;
+      this.lockProgress = Math.max(0, this.lockProgress - dt * 2.4);
+      this.lockState = 'seeking';
+    }
+  }
+
   public update(dt: number, _vehicles: HitTargetVehicle[]): void {
     if (!this.alive) return;
 
@@ -2224,13 +2350,16 @@ export class PlayerController {
         const steerIn =
           (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
           (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
-        this.vehicles.driveGroundVehicle(
-          v,
-          dt,
-          fwdIn,
-          steerIn,
-          this.keys.has('ShiftLeft') || this.keys.has('ShiftRight')
-        );
+        const boostIn = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
+        const handbrakeIn = this.keys.has('Space');
+        this.vehicles.driveGroundVehicle(v, dt, fwdIn, steerIn, boostIn, handbrakeIn);
+        const surfaceNow = this.terrain.getSurfaceTypeAt(v.position.x, v.position.z);
+        const slipDeg = Math.abs(v.slipAngleDeg);
+        const driftIntensity =
+          v.airborneTime <= 0 && !v.inDeepWater && Math.abs(v.speedKmh) > 16 && slipDeg > 11
+            ? Math.min(1, (slipDeg - 11) / 34)
+            : 0;
+        this.audio.updateDriftAudio(driftIntensity, surfaceNow);
         if (!this.isFreeLooking) {
           const slewYaw = v.type === 'tank' ? 4.2 : 8.5;
           const yawDiff = wrapAnglePi(this.vehCamYaw - v.turretYaw);
@@ -2240,7 +2369,11 @@ export class PlayerController {
           const wantElev = Math.max(-0.22, Math.min(0.45, -this.vehCamPitch));
           v.turretPitch += (wantElev - v.turretPitch) * Math.min(1, dt * 14);
         }
-        this.audio.updateVehicleEngine(v.type, Math.min(1, Math.abs(v.speedKmh) / 68));
+        this.audio.updateVehicleEngine(v.type, Math.min(1, Math.max(Math.abs(v.speedKmh) / 68, handbrakeIn ? 0.25 : 0)));
+      }
+
+      if (v.type === 'helicopter' || v.type === 'jet' || isNavalVehicle(v.type)) {
+        this.audio.updateDriftAudio(0, 'road');
       }
 
       this.borderSlowFactor = v.borderSlowFactor;
@@ -2250,8 +2383,42 @@ export class PlayerController {
       // Update camera BEFORE firing so 3D crosshair raycast uses this exact frame's camera matrix!
       this.updateCameraTransform(dt);
 
+      const isAircraft = v.type === 'jet' || v.type === 'helicopter';
+      if (isAircraft) {
+        const rmbNow = this.mouseRight && !this.isFreeLooking;
+        if (rmbNow && v.secondaryCooldown <= 0 && v.rocketsAmmo > 0) {
+          this.airLockHeld = true;
+          this.updateAircraftMissileLock(dt, v);
+        } else {
+          if (this.prevMouseRightInAir && !this.isFreeLooking && this.lockState === 'locked' && this.lockTargetVehicleId) {
+            const aimToLocked = this.lockTargetPos.subtract(v.position);
+            if (aimToLocked.lengthSquared() > 1e-4) aimToLocked.normalize();
+            const firedSec = this.vehicles.fireVehicleSecondary(
+              v,
+              'player',
+              this.stats.team,
+              true,
+              aimToLocked,
+              this.lockTargetPos,
+              this.lockTargetVehicleId
+            );
+            if (firedSec) {
+              this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimToLocked, v.name, v.type, true);
+            }
+          }
+          if (!rmbNow || v.secondaryCooldown > 0 || v.rocketsAmmo <= 0) {
+            this.airLockHeld = false;
+            this.clearMissileLock();
+          }
+        }
+        this.prevMouseRightInAir = rmbNow;
+      } else {
+        this.airLockHeld = false;
+        this.prevMouseRightInAir = false;
+      }
+
       const wantPrimary = (this.mouseLeft || this.mouseLeftQueued) && !this.isFreeLooking;
-      const wantSecondary = (this.mouseRight || this.mouseRightQueued) && !this.isFreeLooking;
+      const wantSecondary = !isAircraft && (this.mouseRight || this.mouseRightQueued) && !this.isFreeLooking;
       if (wantPrimary || wantSecondary) {
         const targetPt = this.computeCrosshairTargetPoint(isNavalVehicle(v.type) ? 380 : 280);
         const aimDir = this.tmpRay.direction;
@@ -2274,6 +2441,8 @@ export class PlayerController {
       this.mouseRightQueued = false;
       return;
     }
+
+    this.audio.updateDriftAudio(0, 'road');
 
     // INFANTRY MOVEMENT, MOMENTUM-PRESERVING FREEFALL, OPTIONAL PARACHUTE, SWIMMING & GUNPLAY
     const moveFwd = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
@@ -2430,7 +2599,7 @@ export class PlayerController {
       }
     }
 
-    // 3. Steep cliff slope clamp: slide along contour instead of scaling 75° vertical cliffs!
+    // 3. Steep cliff slope clamp + downhill slide on >61° precipices so player never climbs/hangs on cliffs!
     const candFloorY = this.terrain.getWalkableY(px, this.position.y, pz);
     const norm = this.terrain.getNormalAtToRef(px, pz, this.tmpNorm, this.position.y);
     if (this.grounded && !this.isSwimming && norm.y < 0.65 && candFloorY > this.position.y + 0.12) {
@@ -2453,6 +2622,14 @@ export class PlayerController {
 
     // 4. Context-aware floor height, ocean splashdown, parachute descent & realistic fall damage! (zero-GC)
     const walkSurf = this.terrain.getWalkableHeightToRef(this.position.x, this.position.y, this.position.z, this.tmpWalkSurf);
+    if (this.grounded && !this.isSwimming && !walkSurf.onBridge && norm.y < 0.48) {
+      const hLen = Math.hypot(norm.x, norm.z);
+      if (hLen > 1e-4) {
+        const slidePush = (0.48 - norm.y) * 8.0 * dt;
+        this.position.x = Math.max(-infBorderLimit, Math.min(infBorderLimit, this.position.x + (norm.x / hLen) * slidePush));
+        this.position.z = Math.max(-infBorderLimit, Math.min(infBorderLimit, this.position.z + (norm.z / hLen) * slidePush));
+      }
+    }
     const floorY = walkSurf.y;
     const waterDepth = walkSurf.onBridge ? 0 : Math.max(0, this.terrain.waterLevel - floorY);
     const swimThresholdY = this.isSwimming ? this.terrain.waterLevel - 0.15 : this.terrain.waterLevel - 0.55;
@@ -2480,17 +2657,19 @@ export class PlayerController {
       this.isCrouching = false;
       this.isSprinting = false;
       this.grounded = false;
+      this.freefallRoll = 0;
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
 
+      const waveH = this.terrain.getOceanWaveHeightAt(this.position.x, this.position.z);
       const shallowRise = waterDepth < 1.45 && this.keys.has('Space');
-      const targetSwimY = this.terrain.waterLevel - 1.10 + (shallowRise ? 0.85 : this.keys.has('Space') ? 0.38 : 0);
+      const targetSwimY = this.terrain.waterLevel + waveH - 1.10 + (shallowRise ? 0.85 : this.keys.has('Space') ? 0.38 : 0);
       const deepSub = this.position.y < this.terrain.waterLevel - 2.2;
       this.velocity.y += (targetSwimY - this.position.y) * (deepSub ? 10.0 : 14.0) * dt;
       this.velocity.y *= Math.pow(deepSub ? 0.14 : 0.03, dt);
       this.velocity.y = Math.max(-4.5, Math.min(deepSub ? 9.5 : 4.6, this.velocity.y));
       this.position.y += this.velocity.y * dt;
-      const maxSwimY = shallowRise ? this.terrain.waterLevel + 0.25 : this.terrain.waterLevel - 0.35;
+      const maxSwimY = (shallowRise ? this.terrain.waterLevel + 0.25 : this.terrain.waterLevel - 0.35) + waveH;
       if (this.position.y > maxSwimY && this.velocity.y > 0) {
         this.position.y = maxSwimY;
         this.velocity.y = 0;
@@ -2505,6 +2684,9 @@ export class PlayerController {
       this.isSwimming = false;
       const grav = this.isParachuting ? 3.8 : 20.5;
       this.velocity.y -= grav * dt;
+      if (this.isParachuting) {
+        this.freefallRoll *= Math.exp(-3.5 * dt);
+      }
       if (this.isParachuting && this.velocity.y < -4.4) {
         this.velocity.y = -4.4;
       } else if (!this.isParachuting && this.velocity.y < -56) {
@@ -2529,6 +2711,7 @@ export class PlayerController {
         this.isSwimming = true;
         this.isParachuting = false;
         this.grounded = false;
+        this.freefallRoll = 0;
         this.velocity.y = Math.max(-3.2, this.velocity.y * 0.28);
       } else if (this.position.y <= floorY) {
         this.position.y = floorY;
@@ -2536,6 +2719,7 @@ export class PlayerController {
         this.grounded = true;
         this.coyoteTimer = 0.1;
         this.isParachuting = false;
+        this.freefallRoll = 0;
 
         // Realistic fall damage on hard unchuted dry-land impact (encourages [SPACE] parachute before touchdown!)
         if (!wasGrounded && !wasParachuting && preImpactVy < -15.5) {
@@ -2613,9 +2797,8 @@ export class PlayerController {
       Math.hypot(this.velocity.x, this.velocity.z) * 0.002;
     this.currentSpread += (targetSpread - this.currentSpread) * Math.min(1, dt * 10);
 
-    // Hide 3D viewmodel cleanly during Sniper / LMG / Javelin CLU scope (remains visible while swimming!)
-    const scopedActive = this.isAds && Boolean(this.getActiveWeapon().isScoped);
-    this.viewModel.setVisible(!scopedActive);
+    // Always keep genuine 3D viewmodel visible during ADS (M98B uses 3D hollowed scope tube + reticle; M249 uses iron sights!)
+    this.viewModel.setVisible(true);
 
     const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     const reloadProg = this.isReloading ? 1 - this.reloadTimer / this.getActiveWeapon().reloadTime : 0;
@@ -2682,6 +2865,7 @@ export class PlayerController {
 
     if (this.currentVehicle) {
       const v = this.currentVehicle;
+      this.camera.minZ = 0.15;
 
       // Smooth UTG-style spring-damped follow pivot (snaps cleanly on spawn/teleport > 25m)
       if (!this.vehCamInit || Vector3.DistanceSquared(this.vehFollowPivot, v.position) > 625) {
@@ -2927,7 +3111,7 @@ export class PlayerController {
       return;
     }
 
-    // First-person Infantry camera (always clear rotationQuaternion and keep roll strictly 0!)
+    // First-person Infantry camera (preserve jet bailout roll briefly in freefall; tighten near clip for M98B 3D scope!)
     (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
     this.camera.upVector.set(0, 1, 0);
     const targetEye = this.isCrouching ? 1.12 : 1.68;
@@ -2935,9 +3119,10 @@ export class PlayerController {
 
     this.camera.position.set(this.position.x + shakeX, this.position.y + this.eyeHeight + shakeY, this.position.z);
     const clampedPitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.pitch + shakeY * 0.25));
-    this.camera.rotation.set(clampedPitch, this.yaw + shakeX * 0.25, 0);
+    this.camera.rotation.set(clampedPitch, this.yaw + shakeX * 0.25, this.freefallRoll);
 
     const activeWep = this.getActiveWeapon();
+    this.camera.minZ = this.isAds && activeWep.id === 'm98b' ? 0.032 : 0.15;
     const targetFovDeg = this.isAds
       ? activeWep.isScoped
         ? Math.max(4.5, Math.min(58, this.settings.fov / this.scopeZoom))

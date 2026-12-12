@@ -203,13 +203,16 @@ export class WorldBuilder {
       await yieldFrame();
       this.buildArchipelagoBridges();
       this.buildNavalPiers();
-      onProgress?.(91, 'FORTIFYING SECTORS A–E & AIRFIELD D...');
+      onProgress?.(91, 'FORTIFYING SECTORS A–G & AIRFIELD D...');
       await yieldFrame();
-      this.buildRadarOutpostA();
-      this.buildRuinedPlazaB();
-      this.buildCitadelC();
+      if (ACTIVE_MAP.id === 'frostbite_fjord') {
+        this.buildFrostbiteSectors();
+      } else if (ACTIVE_MAP.id === 'crimson_canyon') {
+        this.buildCrimsonSectors();
+      } else {
+        this.buildIronArchipelagoSectors();
+      }
       this.buildAirfieldD();
-      this.buildCommTowerE();
       this.buildMainHQs();
       this.buildBiomeLandmarks();
       this.flushBatchedCompounds();
@@ -1123,9 +1126,9 @@ export class WorldBuilder {
     this.addExplosiveBarrel('c_barrel_2', obj.x + 12, obj.z - 9);
   }
 
-  /** Objective A: Sculpted Military Radar Command Outpost (Sloped Octagonal Bunker + Open Steel Lattice Tower + Curved Parabolic Dish!) */
-  private buildRadarOutpostA(): void {
-    const obj = OBJECTIVES[0];
+  /** Sculpted Military Radar Command Outpost (Sloped Octagonal Bunker + Open Steel Lattice Tower + Curved Parabolic Dish!) */
+  private buildRadarOutpostA(objIdx = 0): void {
+    const obj = OBJECTIVES[objIdx] ?? OBJECTIVES[0];
     const bx = obj.x - 10;
     const bz = obj.z - 8;
     const baseY = this.terrain.getGroundHeightOnly(bx, bz);
@@ -2005,6 +2008,907 @@ export class WorldBuilder {
     this.buildWarTornCompound('e_comm_shack', ex + 15, ez + 12, 8.6, 4.6, 6.8, -0.7, false);
   }
 
+  private buildIronArchipelagoSectors(): void {
+    this.buildRadarOutpostA(0);
+    this.buildRuinedPlazaB();
+    this.buildCitadelC();
+    this.buildCommTowerE();
+    this.buildNavalDrydockF();
+    this.buildCoastalBatteryG();
+  }
+
+  private buildFrostbiteSectors(): void {
+    this.buildArcticPolarStationA();
+    this.buildRadarOutpostA(1);
+    this.buildArcticGeothermalPlantC();
+    this.buildArcticSubmarinePenE();
+    this.buildArcticCryoLabF();
+    this.buildArcticLighthouseG();
+  }
+
+  private buildCrimsonSectors(): void {
+    this.buildDesertSolarArrayA();
+    this.buildDesertHydroDamB();
+    this.buildDesertRefineryC();
+    this.buildDesertOasisVillageE();
+    this.buildDesertPipelineYardF();
+    this.buildDesertQuarryFortressG();
+  }
+
+  /** Helper creating a weathered coated steel PBR material for specialized sector structures */
+  private makeSectorPaintMat(name: string, r: number, g: number, b: number, metallic = 0.24, roughness = 0.56): PBRMaterial {
+    const mat = new PBRMaterial(name, this.scene);
+    mat.albedoTexture = this.assets.textures.steelDiff;
+    mat.bumpTexture = this.assets.textures.steelNor;
+    mat.bumpTexture.level = 0.45;
+    mat.albedoColor = new Color3(r, g, b);
+    mat.metallic = metallic;
+    mat.roughness = roughness;
+    mat.maxSimultaneousLights = 2;
+    return mat;
+  }
+
+  /** Iron Archipelago Objective F: Naval Drydock Slipway & Twin Shipyard Gantry Cranes */
+  private buildNavalDrydockF(): void {
+    const obj = OBJECTIVES[5];
+    if (!obj) return;
+    const baseY = this.terrain.getGroundHeightOnly(obj.x, obj.z);
+    const root = new TransformNode('drydock_f_root', this.scene);
+    root.position.set(obj.x - 12, baseY, obj.z + 8);
+    root.rotation.y = 0.22;
+
+    const craneYellow = this.makeSectorPaintMat('bf_drydock_crane_yellow', 0.82, 0.60, 0.14, 0.26, 0.54);
+    const cargoBlue = this.makeSectorPaintMat('bf_drydock_cargo_blue', 0.16, 0.34, 0.48, 0.20, 0.62);
+    const concParts: Mesh[] = [];
+    const yellowParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+    const blueParts: Mesh[] = [];
+
+    // Grounded concrete drydock keel quay & rail plinths
+    const quay = MeshBuilder.CreateBox('drydock_quay', { width: 22, height: 2.2, depth: 14 }, this.scene);
+    quay.position.set(0, -0.92, 0);
+    quay.parent = root;
+    quay.material = this.concreteMat;
+    concParts.push(quay);
+
+    // Two heavy shipyard overhead portal gantry cranes straddling the slipway bay
+    for (const gz of [-4.2, 4.2]) {
+      for (const gx of [-8.2, 8.2]) {
+        const leg = MeshBuilder.CreateBox(`drydock_leg_${gz}_${gx}`, { width: 1.05, height: 10.6, depth: 1.05 }, this.scene);
+        leg.position.set(gx, 5.2, gz);
+        leg.parent = root;
+        leg.material = craneYellow;
+        yellowParts.push(leg);
+        const cosR = Math.cos(0.22);
+        const sinR = Math.sin(0.22);
+        const wx = obj.x - 12 + gx * cosR + gz * sinR;
+        const wz = obj.z + 8 - gx * sinR + gz * cosR;
+        this.destruction.addStaticCollider(`drydock_leg_col_${gz}_${gx}`, wx, baseY + 5.0, wz, 1.25, 10.6, 1.25, 0.22);
+      }
+      const girder = MeshBuilder.CreateBox(`drydock_girder_${gz}`, { width: 19.6, height: 1.35, depth: 1.25 }, this.scene);
+      girder.position.set(0, 10.6, gz);
+      girder.parent = root;
+      girder.material = craneYellow;
+      yellowParts.push(girder);
+
+      const trolley = MeshBuilder.CreateBox(`drydock_trolley_${gz}`, { width: 2.6, height: 0.9, depth: 1.6 }, this.scene);
+      trolley.position.set(gz > 0 ? 2.4 : -2.2, 9.65, gz);
+      trolley.parent = root;
+      trolley.material = this.darkMetalMat;
+      steelParts.push(trolley);
+
+      const cable = MeshBuilder.CreateCylinder(`drydock_cable_${gz}`, { diameter: 0.14, height: 4.8, tessellation: 6 }, this.scene);
+      cable.position.set(gz > 0 ? 2.4 : -2.2, 7.0, gz);
+      cable.parent = root;
+      cable.material = this.darkMetalMat;
+      steelParts.push(cable);
+
+      const hook = MeshBuilder.CreateBox(`drydock_hook_${gz}`, { width: 1.0, height: 0.75, depth: 0.8 }, this.scene);
+      hook.position.set(gz > 0 ? 2.4 : -2.2, 4.4, gz);
+      hook.parent = root;
+      hook.material = craneYellow;
+      yellowParts.push(hook);
+    }
+
+    // Drydock ISO shipping container stacks on east wing
+    const containerSpecs: [number, number, number, boolean][] = [
+      [14.5, 1.22, -4.5, true],
+      [14.5, 3.68, -4.5, false],
+      [14.5, 1.22, 2.5, false],
+    ];
+    for (let ci = 0; ci < containerSpecs.length; ci++) {
+      const [cx, cy, cz, isBlue] = containerSpecs[ci];
+      const box = MeshBuilder.CreateBox(`drydock_iso_${ci}`, { width: 2.5, height: 2.45, depth: 6.1 }, this.scene);
+      box.position.set(cx, cy, cz);
+      box.parent = root;
+      box.material = isBlue ? cargoBlue : craneYellow;
+      (isBlue ? blueParts : yellowParts).push(box);
+    }
+    const cosR = Math.cos(0.22);
+    const sinR = Math.sin(0.22);
+    this.destruction.addStaticCollider(
+      'drydock_iso_stack_col',
+      obj.x - 12 + 14.5 * cosR + -4.5 * sinR,
+      baseY + 2.45,
+      obj.z + 8 - 14.5 * sinR + -4.5 * cosR,
+      2.6,
+      5.0,
+      6.2,
+      0.22
+    );
+    this.destruction.addStaticCollider(
+      'drydock_iso_low_col',
+      obj.x - 12 + 14.5 * cosR + 2.5 * sinR,
+      baseY + 1.22,
+      obj.z + 8 - 14.5 * sinR + 2.5 * cosR,
+      2.6,
+      2.5,
+      6.2,
+      0.22
+    );
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(concParts, 'drydock_quay_conc_merged', false, true, 0.25);
+    this.mergeStaticGroup(yellowParts, 'drydock_cranes_yellow_merged', true, true, 0.22);
+    this.mergeStaticGroup(steelParts, 'drydock_steel_merged', true, true);
+    this.mergeStaticGroup(blueParts, 'drydock_cargo_blue_merged', true, true, 0.22);
+    root.dispose();
+
+    this.buildWarTornCompound('f_drydock_workshop', obj.x + 17, obj.z - 16, 11.4, 5.4, 8.0, -0.35, true);
+    this.addExplosiveBarrel('f_barrel_1', obj.x - 18, obj.z + 4);
+    this.addExplosiveBarrel('f_barrel_2', obj.x + 11, obj.z - 9);
+  }
+
+  /** Iron Archipelago Objective G: Reinforced Concrete 155mm Coastal Artillery Battery */
+  private buildCoastalBatteryG(): void {
+    const obj = OBJECTIVES[6];
+    if (!obj) return;
+    const concParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+    const roots: TransformNode[] = [];
+
+    const casemates: [number, number, number][] = [
+      [obj.x - 14, obj.z + 13, 0.42],
+      [obj.x + 15, obj.z - 13, -0.28],
+    ];
+    for (let i = 0; i < casemates.length; i++) {
+      const [cx, cz, yaw] = casemates[i];
+      const gy = this.terrain.getGroundHeightOnly(cx, cz);
+      const r = new TransformNode(`battery_casemate_${i}`, this.scene);
+      r.position.set(cx, gy, cz);
+      r.rotation.y = yaw;
+      roots.push(r);
+
+      const pit = MeshBuilder.CreateCylinder(
+        `bat_pit_${i}`,
+        { diameterTop: 9.2, diameterBottom: 11.4, height: 3.6, tessellation: 10 },
+        this.scene
+      );
+      pit.position.set(0, 0.6, 0);
+      pit.parent = r;
+      pit.material = this.concreteMat;
+      concParts.push(pit);
+
+      const roofSlab = MeshBuilder.CreateBox(`bat_roof_${i}`, { width: 9.4, height: 0.95, depth: 6.4 }, this.scene);
+      roofSlab.position.set(0, 4.1, -1.2);
+      roofSlab.rotation.x = 0.08;
+      roofSlab.parent = r;
+      roofSlab.material = this.concreteMat;
+      concParts.push(roofSlab);
+
+      for (const side of [-1, 1]) {
+        const pier = MeshBuilder.CreateBox(`bat_pier_${i}_${side}`, { width: 1.5, height: 2.6, depth: 5.4 }, this.scene);
+        pier.position.set(side * 3.8, 2.7, -1.2);
+        pier.parent = r;
+        pier.material = this.concreteMat;
+        concParts.push(pier);
+      }
+
+      const turret = MeshBuilder.CreateCylinder(`bat_turret_${i}`, { diameterTop: 3.0, diameterBottom: 3.8, height: 1.55, tessellation: 10 }, this.scene);
+      turret.position.set(0, 2.7, 0.3);
+      turret.parent = r;
+      turret.material = this.darkMetalMat;
+      steelParts.push(turret);
+
+      const barrel = MeshBuilder.CreateCylinder(`bat_gun_${i}`, { diameterTop: 0.32, diameterBottom: 0.44, height: 7.4, tessellation: 10 }, this.scene);
+      barrel.position.set(0, 3.45, 3.9);
+      barrel.rotation.x = Math.PI * 0.5 - 0.16;
+      barrel.parent = r;
+      barrel.material = this.darkMetalMat;
+      steelParts.push(barrel);
+
+      this.destruction.addCylinderCollider(`bat_col_${i}`, cx, cz, 5.2, gy - 0.5, gy + 4.8);
+    }
+
+    for (const r of roots) r.computeWorldMatrix(true);
+    this.mergeStaticGroup(concParts, 'coastal_battery_conc_merged', true, true, 0.20);
+    this.mergeStaticGroup(steelParts, 'coastal_battery_guns_merged', true, true);
+    for (const r of roots) r.dispose();
+
+    this.buildWarTornCompound('g_ammo_bunker', obj.x - 13, obj.z - 16, 10.0, 4.8, 7.6, -0.45, false);
+    this.addDestructibleWall('g_sb_1', obj.x + 12, obj.z + 11, 7.2, 1.45, 0.95, 0.52, this.sandbagMat, 110);
+    this.addExplosiveBarrel('g_barrel_1', obj.x - 7, obj.z - 12);
+    this.addExplosiveBarrel('g_barrel_2', obj.x + 9, obj.z - 8);
+  }
+
+  /** Frostbite Fjord Objective A: Insulated Polar Science Outpost (pairs with Geodesic Radome!) */
+  private buildArcticPolarStationA(): void {
+    const obj = OBJECTIVES[0];
+    if (!obj) return;
+    const baseY = this.terrain.getGroundHeightOnly(obj.x - 14, obj.z + 11);
+    const root = new TransformNode('arctic_polar_a_root', this.scene);
+    root.position.set(obj.x - 14, baseY, obj.z + 11);
+    root.rotation.y = 0.34;
+
+    const wallWhite = this.makeSectorPaintMat('bf_arctic_ops_white', 0.84, 0.88, 0.93, 0.16, 0.48);
+    const trimOrange = this.makeSectorPaintMat('bf_arctic_ops_orange', 0.82, 0.32, 0.08, 0.24, 0.56);
+    const whiteParts: Mesh[] = [];
+    const orangeParts: Mesh[] = [];
+    const darkParts: Mesh[] = [];
+
+    const pod = MeshBuilder.CreateBox('polar_ops_pod', { width: 13.6, height: 3.6, depth: 6.4 }, this.scene);
+    pod.position.set(0, 2.7, 0);
+    pod.parent = root;
+    pod.material = wallWhite;
+    whiteParts.push(pod);
+
+    const stripe = MeshBuilder.CreateBox('polar_ops_stripe', { width: 13.78, height: 0.65, depth: 6.56 }, this.scene);
+    stripe.position.set(0, 3.9, 0);
+    stripe.parent = root;
+    stripe.material = trimOrange;
+    orangeParts.push(stripe);
+
+    const winBand = MeshBuilder.CreateBox('polar_ops_win', { width: 10.6, height: 0.95, depth: 6.52 }, this.scene);
+    winBand.position.set(0, 2.85, 0);
+    winBand.parent = root;
+    winBand.material = this.winDarkMat;
+    darkParts.push(winBand);
+
+    for (const sx of [-5.2, 0, 5.2]) {
+      for (const sz of [-2.4, 2.4]) {
+        const stilt = MeshBuilder.CreateCylinder(`polar_stilt_${sx}_${sz}`, { diameter: 0.52, height: 3.4, tessellation: 8 }, this.scene);
+        stilt.position.set(sx, 0.1, sz);
+        stilt.parent = root;
+        stilt.material = this.darkMetalMat;
+        darkParts.push(stilt);
+      }
+    }
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(whiteParts, 'arctic_polar_a_white_merged', true, true, 0.22);
+    this.mergeStaticGroup(orangeParts, 'arctic_polar_a_orange_merged', false, true, 0.22);
+    this.mergeStaticGroup(darkParts, 'arctic_polar_a_dark_merged', false, false);
+    root.dispose();
+    this.destruction.addStaticCollider('arctic_polar_a_col', obj.x - 14, baseY + 2.4, obj.z + 11, 13.8, 4.6, 6.6, 0.34);
+
+    this.buildWarTornCompound('arctic_a_annex', obj.x + 14, obj.z + 14, 9.6, 4.4, 7.0, -0.45, false);
+    this.addDestructibleWall('arctic_a_sb', obj.x + 12, obj.z - 10, 6.8, 1.4, 0.9, 0.3, this.sandbagMat, 110);
+    this.addExplosiveBarrel('arctic_a_bar1', obj.x - 5, obj.z + 11);
+    this.addExplosiveBarrel('arctic_a_bar2', obj.x + 9, obj.z + 11);
+  }
+
+  /** Frostbite Fjord Objective C: Hyperboloid Concrete Geothermal Power Plant & Overhead Steam Pipes */
+  private buildArcticGeothermalPlantC(): void {
+    const obj = OBJECTIVES[2];
+    if (!obj) return;
+    const concParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+    const orangeParts: Mesh[] = [];
+    const roots: TransformNode[] = [];
+
+    const frostWhite = this.makeSectorPaintMat('bf_arctic_geo_pipe', 0.80, 0.85, 0.90, 0.28, 0.45);
+    const valveOrange = this.makeSectorPaintMat('bf_arctic_geo_valve', 0.82, 0.34, 0.08, 0.28, 0.54);
+
+    const towerCoords: [number, number][] = [
+      [obj.x - 19, obj.z + 14],
+      [obj.x + 19, obj.z - 14],
+    ];
+    for (let ti = 0; ti < towerCoords.length; ti++) {
+      const [tx, tz] = towerCoords[ti];
+      const gy = this.terrain.getGroundHeightOnly(tx, tz);
+      const r = new TransformNode(`geo_tower_${ti}`, this.scene);
+      r.position.set(tx, gy, tz);
+      roots.push(r);
+
+      const lower = MeshBuilder.CreateCylinder(
+        `geo_t_low_${ti}`,
+        { diameterTop: 6.8, diameterBottom: 10.6, height: 8.6, tessellation: 14 },
+        this.scene
+      );
+      lower.position.set(0, 3.2, 0);
+      lower.parent = r;
+      lower.material = this.concreteMat;
+      concParts.push(lower);
+
+      const upper = MeshBuilder.CreateCylinder(
+        `geo_t_up_${ti}`,
+        { diameterTop: 8.2, diameterBottom: 6.8, height: 6.4, tessellation: 14 },
+        this.scene
+      );
+      upper.position.set(0, 10.6, 0);
+      upper.parent = r;
+      upper.material = this.concreteMat;
+      concParts.push(upper);
+
+      const collar = MeshBuilder.CreateCylinder(
+        `geo_t_col_${ti}`,
+        { diameterTop: 8.6, diameterBottom: 8.6, height: 0.55, tessellation: 14 },
+        this.scene
+      );
+      collar.position.set(0, 13.7, 0);
+      collar.parent = r;
+      collar.material = valveOrange;
+      orangeParts.push(collar);
+
+      this.destruction.addCylinderCollider(`geo_tower_col_${ti}`, tx, tz, 4.9, gy - 0.5, gy + 14.2);
+    }
+
+    // Overhead insulated geothermal steam manifold pipe connecting the two halves
+    const pRoot = new TransformNode('geo_pipe_rack', this.scene);
+    const cy = this.terrain.getGroundHeightOnly(obj.x, obj.z);
+    pRoot.position.set(obj.x, cy, obj.z);
+    pRoot.rotation.y = -0.62;
+    roots.push(pRoot);
+    for (const offZ of [-1.2, 1.2]) {
+      const pipe = MeshBuilder.CreateCylinder(`geo_steam_pipe_${offZ}`, { diameter: 0.92, height: 34, tessellation: 10 }, this.scene);
+      pipe.position.set(0, 5.4, offZ);
+      pipe.rotation.z = Math.PI * 0.5;
+      pipe.parent = pRoot;
+      pipe.material = frostWhite;
+      steelParts.push(pipe);
+    }
+    for (const sx of [-11, 0, 11]) {
+      for (const sz of [-1.8, 1.8]) {
+        const post = MeshBuilder.CreateBox(`geo_bent_${sx}_${sz}`, { width: 0.42, height: 6.2, depth: 0.42 }, this.scene);
+        post.position.set(sx, 2.5, sz);
+        post.parent = pRoot;
+        post.material = this.darkMetalMat;
+        orangeParts.push(post);
+      }
+    }
+
+    for (const r of roots) r.computeWorldMatrix(true);
+    this.mergeStaticGroup(concParts, 'arctic_geo_towers_conc_merged', true, true, 0.16);
+    this.mergeStaticGroup(steelParts, 'arctic_geo_pipes_merged', true, true);
+    this.mergeStaticGroup(orangeParts, 'arctic_geo_accents_merged', false, true);
+    for (const r of roots) r.dispose();
+
+    this.buildWarTornCompound('c_geo_turbine_hall', obj.x + 17, obj.z + 18, 12.0, 5.8, 8.2, -0.35, true);
+    this.addExplosiveBarrel('c_geo_bar1', obj.x - 10, obj.z + 12);
+    this.addExplosiveBarrel('c_geo_bar2', obj.x + 11, obj.z - 10);
+  }
+
+  /** Frostbite Fjord Objective E: Heavy Reinforced Concrete 2-Bay U-Boat Submarine Pen + Levolution Tower */
+  private buildArcticSubmarinePenE(): void {
+    this.destruction.buildLevolutionTower(LEVOLUTION_TOWER_POS.x, LEVOLUTION_TOWER_POS.z, this.shadowCasters);
+
+    const ex = LEVOLUTION_TOWER_POS.x;
+    const ez = LEVOLUTION_TOWER_POS.z;
+    const px = ex - 19;
+    const pz = ez - 18;
+    const py = this.terrain.getGroundHeightOnly(px, pz);
+    const root = new TransformNode('sub_pen_e_root', this.scene);
+    root.position.set(px, py, pz);
+    root.rotation.y = 0.28;
+
+    const concParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+
+    // Bomb-proof concrete roof slab (24m x 1.8m x 18m) supported by 3 heavy blast partition walls!
+    const roof = MeshBuilder.CreateBox('sub_pen_roof', { width: 24.4, height: 1.85, depth: 18.2 }, this.scene);
+    roof.position.set(0, 7.6, 0);
+    roof.parent = root;
+    roof.material = this.concreteMat;
+    concParts.push(roof);
+
+    const cosR = Math.cos(0.28);
+    const sinR = Math.sin(0.28);
+    for (const wxLocal of [-11.0, 0, 11.0]) {
+      const wall = MeshBuilder.CreateBox(`sub_pen_wall_${wxLocal}`, { width: 2.1, height: 7.4, depth: 18.0 }, this.scene);
+      wall.position.set(wxLocal, 3.1, 0);
+      wall.parent = root;
+      wall.material = this.concreteMat;
+      concParts.push(wall);
+      const wx = px + wxLocal * cosR;
+      const wz = pz - wxLocal * sinR;
+      this.destruction.addStaticCollider(`sub_pen_wall_col_${wxLocal}`, wx, py + 3.4, wz, 2.2, 7.6, 18.0, 0.28);
+    }
+    const apronBeam = MeshBuilder.CreateBox('sub_pen_fascia', { width: 24.6, height: 1.6, depth: 1.4 }, this.scene);
+    apronBeam.position.set(0, 6.2, 8.6);
+    apronBeam.parent = root;
+    apronBeam.material = this.darkMetalMat;
+    steelParts.push(apronBeam);
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(concParts, 'arctic_sub_pen_conc_merged', true, true, 0.16);
+    this.mergeStaticGroup(steelParts, 'arctic_sub_pen_steel_merged', false, true);
+    root.dispose();
+
+    this.buildWarTornCompound('e_sub_command', ex + 18, ez + 16, 10.4, 5.0, 7.4, -0.5, false);
+    this.addDestructibleWall('e_sub_sb1', ex + 12, ez - 11, 7.0, 1.45, 0.95, -0.4, this.sandbagMat, 110);
+    this.addExplosiveBarrel('e_sub_bar1', ex - 10, ez + 11);
+    this.addExplosiveBarrel('e_sub_bar2', ex + 11, ez - 9);
+  }
+
+  /** Frostbite Fjord Objective F: Cryo Research Lab & Liquid Nitrogen Storage Silos */
+  private buildArcticCryoLabF(): void {
+    const obj = OBJECTIVES[5];
+    if (!obj) return;
+    const baseY = this.terrain.getGroundHeightOnly(obj.x - 14, obj.z - 12);
+    const root = new TransformNode('cryo_f_root', this.scene);
+    root.position.set(obj.x - 14, baseY, obj.z - 12);
+
+    const cryoWhite = this.makeSectorPaintMat('bf_arctic_cryo_white', 0.86, 0.91, 0.96, 0.26, 0.36);
+    const cryoCyan = this.makeSectorPaintMat('bf_arctic_cryo_cyan', 0.20, 0.68, 0.88, 0.20, 0.48);
+    const whiteParts: Mesh[] = [];
+    const cyanParts: Mesh[] = [];
+
+    for (const sx of [-4.2, 4.2]) {
+      const silo = MeshBuilder.CreateCylinder(`cryo_silo_${sx}`, { diameter: 4.8, height: 10.2, tessellation: 14 }, this.scene);
+      silo.position.set(sx, 4.3, 0);
+      silo.parent = root;
+      silo.material = cryoWhite;
+      whiteParts.push(silo);
+
+      const band = MeshBuilder.CreateCylinder(`cryo_band_${sx}`, { diameter: 4.94, height: 1.25, tessellation: 14 }, this.scene);
+      band.position.set(sx, 7.1, 0);
+      band.parent = root;
+      band.material = cryoCyan;
+      cyanParts.push(band);
+
+      this.destruction.addCylinderCollider(`cryo_silo_col_${sx}`, obj.x - 14 + sx, obj.z - 12, 2.55, baseY - 0.5, baseY + 9.5);
+    }
+    const bridgePipe = MeshBuilder.CreateCylinder('cryo_top_pipe', { diameter: 0.72, height: 9.0, tessellation: 8 }, this.scene);
+    bridgePipe.position.set(0, 8.6, 0);
+    bridgePipe.rotation.z = Math.PI * 0.5;
+    bridgePipe.parent = root;
+    bridgePipe.material = cryoWhite;
+    whiteParts.push(bridgePipe);
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(whiteParts, 'arctic_cryo_silos_white_merged', true, true, 0.18);
+    this.mergeStaticGroup(cyanParts, 'arctic_cryo_silos_cyan_merged', false, true);
+    root.dispose();
+
+    this.buildWarTornCompound('f_cryo_lab_wing', obj.x + 14, obj.z + 13, 12.2, 5.4, 8.2, 0.22, true);
+    this.addExplosiveBarrel('f_cryo_bar1', obj.x - 7, obj.z + 10);
+    this.addExplosiveBarrel('f_cryo_bar2', obj.x + 12, obj.z - 10);
+  }
+
+  /** Frostbite Fjord Objective G: 21m Red-and-White Striped Coastal Navigation Lighthouse */
+  private buildArcticLighthouseG(): void {
+    const obj = OBJECTIVES[6];
+    if (!obj) return;
+    const lx = obj.x - 13;
+    const lz = obj.z + 12;
+    const baseY = this.terrain.getGroundHeightOnly(lx, lz);
+    const root = new TransformNode('arctic_lighthouse_root', this.scene);
+    root.position.set(lx, baseY, lz);
+
+    const lhWhite = this.makeSectorPaintMat('bf_arctic_lh_white', 0.86, 0.88, 0.91, 0.08, 0.62);
+    const lhRed = this.makeSectorPaintMat('bf_arctic_lh_red', 0.74, 0.16, 0.14, 0.08, 0.62);
+    const whiteParts: Mesh[] = [];
+    const redParts: Mesh[] = [];
+    const darkParts: Mesh[] = [];
+
+    // 4 tapered octagonal lighthouse tiers alternating white & maritime signal crimson
+    for (let t = 0; t < 4; t++) {
+      const dBot = 6.2 - t * 0.62;
+      const dTop = 6.2 - (t + 1) * 0.62;
+      const tier = MeshBuilder.CreateCylinder(
+        `lh_tier_${t}`,
+        { diameterTop: dTop, diameterBottom: dBot, height: 4.5, tessellation: 8 },
+        this.scene
+      );
+      tier.position.set(0, 1.6 + t * 4.45, 0);
+      tier.parent = root;
+      const isRed = t % 2 === 1;
+      tier.material = isRed ? lhRed : lhWhite;
+      (isRed ? redParts : whiteParts).push(tier);
+    }
+    const gallery = MeshBuilder.CreateCylinder('lh_gallery', { diameter: 4.8, height: 0.45, tessellation: 10 }, this.scene);
+    gallery.position.set(0, 17.55, 0);
+    gallery.parent = root;
+    gallery.material = this.darkMetalMat;
+    darkParts.push(gallery);
+
+    const lanternGlass = MeshBuilder.CreateCylinder('lh_glass', { diameter: 2.6, height: 2.3, tessellation: 10 }, this.scene);
+    lanternGlass.position.set(0, 18.85, 0);
+    lanternGlass.parent = root;
+    lanternGlass.material = this.winDarkMat;
+    darkParts.push(lanternGlass);
+
+    const capDome = MeshBuilder.CreateCylinder('lh_cap', { diameterTop: 0.25, diameterBottom: 3.1, height: 1.5, tessellation: 10 }, this.scene);
+    capDome.position.set(0, 20.6, 0);
+    capDome.parent = root;
+    capDome.material = lhRed;
+    redParts.push(capDome);
+
+    const beaconMat = new StandardMaterial('bf_arctic_lh_beacon', this.scene);
+    beaconMat.emissiveColor = new Color3(2.2, 1.55, 0.45);
+    beaconMat.diffuseColor = Color3.Black();
+    beaconMat.disableLighting = true;
+    const beacon = MeshBuilder.CreateSphere('lh_beacon', { diameter: 0.85, segments: 8 }, this.scene);
+    beacon.position.set(lx, baseY + 18.85, lz);
+    beacon.material = beaconMat;
+    beacon.isPickable = false;
+    beacon.freezeWorldMatrix();
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(whiteParts, 'arctic_lh_white_merged', true, true, 0.20);
+    this.mergeStaticGroup(redParts, 'arctic_lh_red_merged', true, true, 0.20);
+    this.mergeStaticGroup(darkParts, 'arctic_lh_dark_merged', false, true);
+    root.dispose();
+    this.destruction.addCylinderCollider('arctic_lh_col', lx, lz, 3.0, baseY - 0.5, baseY + 20.0);
+
+    this.buildWarTornCompound('g_keeper_house', obj.x + 13, obj.z - 14, 10.6, 4.8, 7.6, -0.35, false);
+    this.addDestructibleWall('g_lh_sb', obj.x + 11, obj.z + 11, 6.8, 1.4, 0.9, 0.4, this.sandbagMat, 110);
+    this.addExplosiveBarrel('g_lh_bar1', obj.x - 6, obj.z - 11);
+  }
+
+  /** Crimson Canyon Objective A: Concentrated Solar Receiver Tower & Parabolic Heliostat Mirror Array */
+  private buildDesertSolarArrayA(): void {
+    const obj = OBJECTIVES[0];
+    if (!obj) return;
+    const tx = obj.x - 14;
+    const tz = obj.z - 10;
+    const baseY = this.terrain.getGroundHeightOnly(tx, tz);
+    const towerRoot = new TransformNode('desert_solar_tower', this.scene);
+    towerRoot.position.set(tx, baseY, tz);
+
+    const towerWhite = this.makeSectorPaintMat('bf_desert_solar_white', 0.88, 0.85, 0.78, 0.06, 0.70);
+    const mirrorMat = this.makeSectorPaintMat('bf_desert_solar_mirror', 0.62, 0.78, 0.90, 0.76, 0.14);
+    const whiteParts: Mesh[] = [];
+    const mirrorParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+    const roots: TransformNode[] = [towerRoot];
+
+    const shaft = MeshBuilder.CreateCylinder('solar_tower_shaft', { diameterTop: 3.4, diameterBottom: 5.2, height: 17.5, tessellation: 10 }, this.scene);
+    shaft.position.set(0, 7.6, 0);
+    shaft.parent = towerRoot;
+    shaft.material = towerWhite;
+    whiteParts.push(shaft);
+
+    const receiverMat = new StandardMaterial('bf_desert_solar_receiver', this.scene);
+    receiverMat.emissiveColor = new Color3(2.4, 1.45, 0.42);
+    receiverMat.diffuseColor = Color3.Black();
+    receiverMat.disableLighting = true;
+    const crown = MeshBuilder.CreateCylinder('solar_receiver_glow', { diameter: 3.85, height: 2.6, tessellation: 12 }, this.scene);
+    crown.position.set(tx, baseY + 17.5, tz);
+    crown.material = receiverMat;
+    crown.isPickable = false;
+    crown.freezeWorldMatrix();
+    this.destruction.addCylinderCollider('desert_solar_tower_col', tx, tz, 2.7, baseY - 0.5, baseY + 19.2);
+
+    // 12 tilted heliostat mirror panels arcing around the eastern/southern apron pointing at the receiver tower!
+    for (let i = 0; i < 12; i++) {
+      const ang = -0.9 + i * 0.34;
+      const rad = i < 6 ? 19.5 : 26.5;
+      const mx = obj.x + Math.cos(ang) * rad;
+      const mz = obj.z + Math.sin(ang) * rad;
+      if (this.isNearAnyBridge(mx, mz, 9)) continue;
+      const my = this.terrain.getGroundHeightOnly(mx, mz);
+      if (my < 2.5) continue;
+      const mr = new TransformNode(`solar_mirror_${i}`, this.scene);
+      mr.position.set(mx, my, mz);
+      mr.rotation.y = Math.atan2(tx - mx, tz - mz);
+      roots.push(mr);
+
+      const pylon = MeshBuilder.CreateCylinder(`solar_pylon_${i}`, { diameter: 0.32, height: 2.5, tessellation: 6 }, this.scene);
+      pylon.position.set(0, 1.0, 0);
+      pylon.parent = mr;
+      pylon.material = this.darkMetalMat;
+      steelParts.push(pylon);
+
+      const panel = MeshBuilder.CreateBox(`solar_panel_${i}`, { width: 3.8, height: 2.7, depth: 0.14 }, this.scene);
+      panel.position.set(0, 2.6, 0.1);
+      panel.rotation.x = -0.52;
+      panel.parent = mr;
+      panel.material = mirrorMat;
+      mirrorParts.push(panel);
+    }
+
+    for (const r of roots) r.computeWorldMatrix(true);
+    this.mergeStaticGroup(whiteParts, 'desert_solar_tower_merged', true, true, 0.18);
+    this.mergeStaticGroup(mirrorParts, 'desert_solar_mirrors_merged', true, true);
+    this.mergeStaticGroup(steelParts, 'desert_solar_pylons_merged', false, true);
+    for (const r of roots) r.dispose();
+
+    this.buildWarTornCompound('a_solar_control', obj.x + 16, obj.z - 18, 9.8, 4.6, 7.2, -0.35, false);
+    this.addExplosiveBarrel('a_solar_bar1', obj.x - 7, obj.z + 11);
+  }
+
+  /** Crimson Canyon Objective B: Stepped Reinforced Concrete Canyon Hydro Dam Wall & Spillway */
+  private buildDesertHydroDamB(): void {
+    const obj = OBJECTIVES[1];
+    if (!obj) return;
+    const dx = obj.x - 16;
+    const dz = obj.z - 16;
+    const baseY = this.terrain.getGroundHeightOnly(dx, dz);
+    const root = new TransformNode('desert_dam_b_root', this.scene);
+    root.position.set(dx, baseY, dz);
+    root.rotation.y = -0.35;
+
+    const concParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+    const darkParts: Mesh[] = [];
+
+    const wall = MeshBuilder.CreateBox('hydro_dam_wall', { width: 36, height: 11.4, depth: 5.2 }, this.scene);
+    wall.position.set(0, 4.8, 0);
+    wall.parent = root;
+    wall.material = this.concreteMat;
+    concParts.push(wall);
+
+    const cosR = Math.cos(-0.35);
+    const sinR = Math.sin(-0.35);
+    this.destruction.addStaticCollider('hydro_dam_wall_col', dx, baseY + 5.0, dz, 36.2, 11.6, 5.4, -0.35);
+
+    for (const bx of [-13.5, -4.5, 4.5, 13.5]) {
+      const pier = MeshBuilder.CreateBox(`hydro_buttress_${bx}`, { width: 2.2, height: 11.2, depth: 8.6 }, this.scene);
+      pier.position.set(bx, 4.4, 2.0);
+      pier.rotation.x = -0.22;
+      pier.parent = root;
+      pier.material = this.concreteMat;
+      concParts.push(pier);
+    }
+    for (const sx of [-9.0, 0, 9.0]) {
+      const gate = MeshBuilder.CreateBox(`hydro_spillway_${sx}`, { width: 5.4, height: 4.8, depth: 0.45 }, this.scene);
+      gate.position.set(sx, 2.2, 2.65);
+      gate.parent = root;
+      gate.material = this.winDarkMat;
+      darkParts.push(gate);
+
+      const wx = dx + sx * cosR;
+      const wz = dz - sx * sinR;
+      const mast = MeshBuilder.CreateCylinder(`hydro_gantry_${sx}`, { diameter: 0.36, height: 4.4, tessellation: 6 }, this.scene);
+      mast.position.set(sx, 12.2, 0);
+      mast.parent = root;
+      mast.material = this.darkMetalMat;
+      steelParts.push(mast);
+      void wx;
+      void wz;
+    }
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(concParts, 'desert_dam_conc_merged', true, true, 0.14);
+    this.mergeStaticGroup(steelParts, 'desert_dam_steel_merged', true, true);
+    this.mergeStaticGroup(darkParts, 'desert_dam_dark_merged', false, false);
+    root.dispose();
+
+    this.buildWarTornCompound('b_dam_house', obj.x + 17, obj.z + 15, 11.2, 5.4, 8.2, 0.28, true);
+    this.addDestructibleWall('b_dam_sb', obj.x - 10, obj.z + 12, 7.0, 1.45, 0.95, 0.45, this.sandbagMat, 110);
+    this.addExplosiveBarrel('b_dam_bar1', obj.x + 10, obj.z - 9);
+  }
+
+  /** Crimson Canyon Objective C: Oil Refinery Distillation Towers & Central Cracking Spire (Levolution Tower) */
+  private buildDesertRefineryC(): void {
+    this.destruction.buildLevolutionTower(LEVOLUTION_TOWER_POS.x, LEVOLUTION_TOWER_POS.z, this.shadowCasters);
+
+    const cx = LEVOLUTION_TOWER_POS.x;
+    const cz = LEVOLUTION_TOWER_POS.z;
+    const steelParts: Mesh[] = [];
+    const roots: TransformNode[] = [];
+    const towerSilver = this.makeSectorPaintMat('bf_desert_cracker_silver', 0.68, 0.66, 0.62, 0.56, 0.44);
+
+    for (const [tx, tz, h] of [
+      [cx - 21, cz - 20, 14.5],
+      [cx + 21, cz + 18, 12.8],
+    ]) {
+      const gy = this.terrain.getGroundHeightOnly(tx, tz);
+      const r = new TransformNode(`cracker_${tx}_${tz}`, this.scene);
+      r.position.set(tx, gy, tz);
+      roots.push(r);
+
+      const col = MeshBuilder.CreateCylinder(`cracker_col_${tx}`, { diameter: 2.8, height: h, tessellation: 12 }, this.scene);
+      col.position.set(0, h * 0.5 - 0.5, 0);
+      col.parent = r;
+      col.material = towerSilver;
+      steelParts.push(col);
+
+      for (const ry of [h * 0.45, h * 0.78]) {
+        const ring = MeshBuilder.CreateCylinder(`cracker_walk_${tx}_${ry}`, { diameter: 3.9, height: 0.32, tessellation: 12 }, this.scene);
+        ring.position.set(0, ry, 0);
+        ring.parent = r;
+        ring.material = this.darkMetalMat;
+        steelParts.push(ring);
+      }
+      this.destruction.addCylinderCollider(`cracker_col_${tx}_${tz}`, tx, tz, 1.65, gy - 0.5, gy + h);
+    }
+
+    for (const r of roots) r.computeWorldMatrix(true);
+    this.mergeStaticGroup(steelParts, 'desert_refinery_crackers_merged', true, true);
+    for (const r of roots) r.dispose();
+
+    this.buildWarTornCompound('c_refinery_ops', cx + 19, cz - 19, 10.6, 5.2, 7.8, -0.4, false);
+    this.addDestructibleWall('c_ref_sb1', cx - 12, cz + 11, 6.8, 1.45, 0.95, 0.55, this.sandbagMat, 110);
+    this.addExplosiveBarrel('c_ref_bar1', cx - 10, cz - 10);
+    this.addExplosiveBarrel('c_ref_bar2', cx + 10, cz + 9);
+  }
+
+  /** Crimson Canyon Objective E: Terracotta Adobe Oasis Courtyard Village & Stone Water Well */
+  private buildDesertOasisVillageE(): void {
+    const obj = OBJECTIVES[4];
+    if (!obj) return;
+    const adobeMat = this.makeSectorPaintMat('bf_desert_adobe_pbr', 0.80, 0.58, 0.40, 0.0, 0.94);
+    const woodMat = this.makeSectorPaintMat('bf_desert_oasis_wood', 0.44, 0.29, 0.16, 0.0, 0.92);
+    const poolMat = this.makeSectorPaintMat('bf_desert_oasis_pool', 0.12, 0.42, 0.48, 0.08, 0.18);
+
+    const wx = obj.x + 12;
+    const wz = obj.z + 10;
+    const wy = this.terrain.getGroundHeightOnly(wx, wz);
+    const root = new TransformNode('oasis_well_root', this.scene);
+    root.position.set(wx, wy, wz);
+    const adobeParts: Mesh[] = [];
+    const woodParts: Mesh[] = [];
+    const poolParts: Mesh[] = [];
+
+    const curb = MeshBuilder.CreateCylinder('oasis_well_curb', { diameter: 5.8, height: 1.05, tessellation: 10 }, this.scene);
+    curb.position.set(0, 0.42, 0);
+    curb.parent = root;
+    curb.material = adobeMat;
+    adobeParts.push(curb);
+
+    const waterDisc = MeshBuilder.CreateCylinder('oasis_well_water', { diameter: 4.5, height: 0.25, tessellation: 10 }, this.scene);
+    waterDisc.position.set(0, 0.85, 0);
+    waterDisc.parent = root;
+    waterDisc.material = poolMat;
+    poolParts.push(waterDisc);
+
+    for (const side of [-1, 1]) {
+      const post = MeshBuilder.CreateBox(`oasis_post_${side}`, { width: 0.28, height: 2.6, depth: 0.28 }, this.scene);
+      post.position.set(side * 2.5, 1.55, 0);
+      post.parent = root;
+      post.material = woodMat;
+      woodParts.push(post);
+    }
+    const crossBeam = MeshBuilder.CreateBox('oasis_crossbeam', { width: 5.4, height: 0.26, depth: 0.26 }, this.scene);
+    crossBeam.position.set(0, 2.8, 0);
+    crossBeam.parent = root;
+    crossBeam.material = woodMat;
+    woodParts.push(crossBeam);
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(adobeParts, 'desert_oasis_adobe_merged', true, true, 0.22);
+    this.mergeStaticGroup(woodParts, 'desert_oasis_wood_merged', false, true);
+    this.mergeStaticGroup(poolParts, 'desert_oasis_pool_merged', false, false);
+    root.dispose();
+    this.destruction.addCylinderCollider('desert_oasis_well_col', wx, wz, 2.95, wy - 0.5, wy + 1.2);
+
+    this.buildWarTornCompound('e_oasis_north', obj.x - 16, obj.z + 15, 11.6, 5.2, 8.2, 0.18, true);
+    this.buildWarTornCompound('e_oasis_south', obj.x - 14, obj.z - 16, 10.4, 4.6, 7.4, -0.32, false);
+    this.buildWarTornCompound('e_oasis_east', obj.x + 17, obj.z - 14, 9.6, 4.8, 7.0, 1.4, false);
+    this.addDestructibleWall('e_oasis_sb', obj.x + 7, obj.z - 9, 6.8, 1.4, 0.9, 0.4, this.sandbagMat, 105);
+  }
+
+  /** Crimson Canyon Objective F: Crude Oil Trunk Pipelines & Horizontal Separator Vessels */
+  private buildDesertPipelineYardF(): void {
+    const obj = OBJECTIVES[5];
+    if (!obj) return;
+    const baseY = this.terrain.getGroundHeightOnly(obj.x - 14, obj.z + 12);
+    const root = new TransformNode('pipeline_f_root', this.scene);
+    root.position.set(obj.x - 14, baseY, obj.z + 12);
+    root.rotation.y = 0.20;
+
+    const pipeRust = this.makeSectorPaintMat('bf_desert_pipe_rust', 0.48, 0.36, 0.28, 0.42, 0.62);
+    const tankWhite = this.makeSectorPaintMat('bf_desert_vessel_white', 0.78, 0.74, 0.66, 0.34, 0.52);
+    const rustParts: Mesh[] = [];
+    const whiteParts: Mesh[] = [];
+    const concParts: Mesh[] = [];
+
+    for (const pz of [-2.4, 0, 2.4]) {
+      const pipe = MeshBuilder.CreateCylinder(`pipe_trunk_${pz}`, { diameter: 1.15, height: 34, tessellation: 10 }, this.scene);
+      pipe.position.set(0, 1.45, pz);
+      pipe.rotation.z = Math.PI * 0.5;
+      pipe.parent = root;
+      pipe.material = pipeRust;
+      rustParts.push(pipe);
+    }
+    for (const sx of [-12, -4, 4, 12]) {
+      const saddle = MeshBuilder.CreateBox(`pipe_saddle_${sx}`, { width: 0.75, height: 1.5, depth: 6.4 }, this.scene);
+      saddle.position.set(sx, 0.55, 0);
+      saddle.parent = root;
+      saddle.material = this.concreteMat;
+      concParts.push(saddle);
+    }
+    const cosR = Math.cos(0.20);
+    const sinR = Math.sin(0.20);
+    this.destruction.addStaticCollider('desert_pipe_rack_col', obj.x - 14, baseY + 1.1, obj.z + 12, 34.0, 2.3, 6.4, 0.20);
+
+    for (const vx of [-4.5, 4.5]) {
+      const vessel = MeshBuilder.CreateCylinder(`pipe_vessel_${vx}`, { diameter: 2.8, height: 8.2, tessellation: 12 }, this.scene);
+      vessel.position.set(vx, 2.1, -6.2);
+      vessel.rotation.z = Math.PI * 0.5;
+      vessel.parent = root;
+      vessel.material = tankWhite;
+      whiteParts.push(vessel);
+      this.destruction.addStaticCollider(
+        `desert_vessel_col_${vx}`,
+        obj.x - 14 + vx * cosR + -6.2 * sinR,
+        baseY + 2.0,
+        obj.z + 12 - vx * sinR + -6.2 * cosR,
+        8.4,
+        3.5,
+        3.0,
+        0.20
+      );
+    }
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(rustParts, 'desert_pipe_trunks_merged', true, true);
+    this.mergeStaticGroup(whiteParts, 'desert_pipe_vessels_merged', true, true);
+    this.mergeStaticGroup(concParts, 'desert_pipe_saddles_merged', false, true, 0.25);
+    root.dispose();
+
+    this.buildWarTornCompound('f_pumphouse', obj.x + 17, obj.z - 16, 11.4, 5.2, 8.0, -0.35, true);
+    this.addExplosiveBarrel('f_pipe_bar1', obj.x - 8, obj.z - 12);
+    this.addExplosiveBarrel('f_pipe_bar2', obj.x + 9, obj.z + 10);
+  }
+
+  /** Crimson Canyon Objective G: Terraced Sandstone Quarry Fortress & Steel Ore Crusher Hopper */
+  private buildDesertQuarryFortressG(): void {
+    const obj = OBJECTIVES[6];
+    if (!obj) return;
+    const qx = obj.x - 14;
+    const qz = obj.z + 12;
+    const baseY = this.terrain.getGroundHeightOnly(qx, qz);
+    const root = new TransformNode('quarry_g_root', this.scene);
+    root.position.set(qx, baseY, qz);
+    root.rotation.y = -0.25;
+
+    const stoneMat = this.makeSectorPaintMat('bf_desert_quarry_stone', 0.72, 0.42, 0.26, 0.0, 0.95);
+    const stoneParts: Mesh[] = [];
+    const steelParts: Mesh[] = [];
+
+    const hopperTower = MeshBuilder.CreateBox('quarry_frame', { width: 6.4, height: 8.6, depth: 6.4 }, this.scene);
+    hopperTower.position.set(0, 4.0, 0);
+    hopperTower.parent = root;
+    hopperTower.material = this.darkMetalMat;
+    steelParts.push(hopperTower);
+
+    const funnel = MeshBuilder.CreateCylinder('quarry_funnel', { diameterTop: 7.4, diameterBottom: 2.2, height: 3.4, tessellation: 4 }, this.scene);
+    funnel.position.set(0, 9.6, 0);
+    funnel.rotation.y = Math.PI * 0.25;
+    funnel.parent = root;
+    funnel.material = this.darkMetalMat;
+    steelParts.push(funnel);
+
+    const chute = MeshBuilder.CreateBox('quarry_chute', { width: 1.8, height: 0.7, depth: 12.5 }, this.scene);
+    chute.position.set(0, 4.4, 7.2);
+    chute.rotation.x = 0.56;
+    chute.parent = root;
+    chute.material = this.darkMetalMat;
+    steelParts.push(chute);
+
+    const bastion = MeshBuilder.CreateBox('quarry_bastion', { width: 14.5, height: 4.2, depth: 2.8 }, this.scene);
+    bastion.position.set(14.5, 1.9, -4.0);
+    bastion.parent = root;
+    bastion.material = stoneMat;
+    stoneParts.push(bastion);
+
+    const cosR = Math.cos(-0.25);
+    const sinR = Math.sin(-0.25);
+    this.destruction.addStaticCollider('quarry_hopper_col', qx, baseY + 4.4, qz, 6.6, 9.0, 6.6, -0.25);
+    this.destruction.addStaticCollider(
+      'quarry_bastion_col',
+      qx + 14.5 * cosR + -4.0 * sinR,
+      baseY + 2.0,
+      qz - 14.5 * sinR + -4.0 * cosR,
+      14.6,
+      4.4,
+      2.9,
+      -0.25
+    );
+
+    root.computeWorldMatrix(true);
+    this.mergeStaticGroup(steelParts, 'desert_quarry_steel_merged', true, true);
+    this.mergeStaticGroup(stoneParts, 'desert_quarry_stone_merged', true, true, 0.16);
+    root.dispose();
+
+    this.buildWarTornCompound('g_quarry_ops', obj.x + 16, obj.z - 16, 10.6, 5.2, 7.8, 0.45, false);
+    this.addDestructibleWall('g_quarry_sb', obj.x - 10, obj.z - 12, 7.0, 1.45, 0.95, -0.35, this.sandbagMat, 110);
+    this.addExplosiveBarrel('g_quarry_bar1', obj.x + 10, obj.z + 9);
+  }
+
   /** US & RU Main HQ Staging Bases with Painted Helipads & Wide-Open Vehicle Driveways */
   private buildMainHQs(): void {
     const configs: { team: 'US' | 'RU'; x: number; z: number }[] = [
@@ -2163,22 +3067,26 @@ export class WorldBuilder {
     snowCapMat.environmentIntensity = 0.55;
     snowCapMat.maxSimultaneousLights = 2;
 
-    // 14 deeply rooted angular glacial icebergs strictly in open deep-water fjords (100% clear of bridges & piers!)
+    // 18 deeply rooted angular glacial icebergs strictly in open deep-water fjords (100% clear of bridges, piers & harbor basins!)
     const icebergSpecs: [number, number, number, number, number][] = [
-      [-65, 290, 14, 17, 0.3],
-      [68, 295, 16, 20, 1.1],
-      [310, 88, 15, 21, 0.7],
-      [330, -82, 18, 23, 2.2],
-      [25, -285, 16, 18, 1.5],
-      [-310, -145, 17, 21, 0.5],
-      [-328, 72, 14, 16, 2.7],
-      [-126, -118, 11, 13, 1.9],
-      [96, -186, 12, 15, 0.9],
-      [148, 86, 10, 12, 2.4],
-      [-98, 152, 11, 14, 0.2],
-      [285, 268, 17, 20, 1.3],
-      [-285, -308, 18, 22, 2.9],
-      [66, -138, 9, 11, 0.6],
+      [-175, 250, 17, 22, 0.3],
+      [185, 265, 19, 25, 1.1],
+      [-370, 235, 16, 21, 0.7],
+      [390, -225, 20, 26, 2.2],
+      [165, -265, 18, 22, 1.5],
+      [-190, -245, 19, 24, 0.5],
+      [-585, 230, 16, 19, 2.7],
+      [585, -245, 17, 21, 1.9],
+      [-310, -210, 14, 17, 0.9],
+      [310, 210, 14, 18, 2.4],
+      [-340, 645, 20, 25, 0.2],
+      [130, 675, 21, 27, 1.3],
+      [525, 625, 19, 24, 2.9],
+      [-520, -640, 19, 24, 0.6],
+      [-95, -675, 21, 26, 1.7],
+      [345, -640, 18, 22, 2.1],
+      [-715, -295, 17, 21, 0.8],
+      [715, 295, 17, 22, 2.6],
     ];
     const iceParts: Mesh[] = [];
     const snowCapParts: Mesh[] = [];
@@ -2186,6 +3094,11 @@ export class WorldBuilder {
       const [bx, bz, rad, h, rot] = icebergSpecs[i];
       if (!this.terrain.isNavigableWater(bx, bz, 6.0)) continue;
       if (this.isNearAnyBridge(bx, bz, rad + 18)) continue;
+      let inHarbor = false;
+      for (const hb of ACTIVE_MAP.harborBasins) {
+        if (Math.hypot(bx - hb.x, bz - hb.z) < hb.r + rad + 12) { inHarbor = true; break; }
+      }
+      if (inHarbor) continue;
 
       // Broad angular tabular glacier slab + jagged peak ridges rooted -28m into seabed (zero floating bases!)
       const slab = MeshBuilder.CreateCylinder(
@@ -2295,7 +3208,7 @@ export class WorldBuilder {
     const beaconParts: Mesh[] = [];
     const radomeSpots: [number, number, number][] = [
       [OBJECTIVES[0].x + 21, OBJECTIVES[0].z - 19, 7.4],
-      [OBJECTIVES[2].x - 20, OBJECTIVES[2].z + 21, 6.8],
+      [OBJECTIVES[5].x - 19, OBJECTIVES[5].z + 18, 6.8],
       [HQ_SPAWNS.US.x - 18, HQ_SPAWNS.US.z - 22, 7.0],
     ];
     for (let i = 0; i < radomeSpots.length; i++) {
@@ -2365,16 +3278,16 @@ export class WorldBuilder {
 
     const steelParts: Mesh[] = [];
     const hazardParts: Mesh[] = [];
-    // Place cylindrical Oil Refinery tanks on clear industrial fringes outside Citadel/Plaza buildings!
+    // Place cylindrical Oil Refinery tanks on clear industrial fringes outside Refinery C & Pipeline Yard F!
     const tankSpots: [number, number, number, number][] = [
-      [OBJECTIVES[2].x - 28, OBJECTIVES[2].z - 22, 10.6, 8.8],
-      [OBJECTIVES[2].x + 28, OBJECTIVES[2].z - 22, 10.6, 8.8],
-      [OBJECTIVES[2].x - 28, OBJECTIVES[2].z + 24, 9.2, 8.0],
-      [OBJECTIVES[2].x + 28, OBJECTIVES[2].z + 24, 9.2, 8.0],
-      [OBJECTIVES[1].x + 25, OBJECTIVES[1].z - 22, 9.6, 8.2],
-      [OBJECTIVES[1].x - 25, OBJECTIVES[1].z + 22, 9.6, 8.2],
-      [OBJECTIVES[0].x + 24, OBJECTIVES[0].z + 22, 9.0, 7.8],
-      [OBJECTIVES[0].x - 24, OBJECTIVES[0].z - 22, 9.0, 7.8],
+      [OBJECTIVES[2].x - 32, OBJECTIVES[2].z + 24, 10.6, 8.8],
+      [OBJECTIVES[2].x + 32, OBJECTIVES[2].z + 24, 10.6, 8.8],
+      [OBJECTIVES[2].x - 32, OBJECTIVES[2].z - 22, 9.2, 8.0],
+      [OBJECTIVES[2].x + 32, OBJECTIVES[2].z - 22, 9.2, 8.0],
+      [OBJECTIVES[5].x + 25, OBJECTIVES[5].z - 22, 9.6, 8.2],
+      [OBJECTIVES[5].x - 25, OBJECTIVES[5].z + 22, 9.6, 8.2],
+      [OBJECTIVES[5].x + 24, OBJECTIVES[5].z + 22, 9.0, 7.8],
+      [OBJECTIVES[5].x - 24, OBJECTIVES[5].z - 22, 9.0, 7.8],
     ];
     for (let i = 0; i < tankSpots.length; i++) {
       const [tx, tz, diam, h] = tankSpots[i];
@@ -2415,10 +3328,10 @@ export class WorldBuilder {
 
     // Overhead steel refinery pipeline bridge + grounded vertical steel H-bent support stanchions (ZERO floating pipes!)
     const cY = this.terrain.getGroundHeightOnly(OBJECTIVES[2].x, OBJECTIVES[2].z);
-    for (const pz of [-22, 24]) {
+    for (const pz of [-24, 24]) {
       const pipe = MeshBuilder.CreateCylinder(
         `refinery_pipe_${pz}`,
-        { diameter: 1.25, height: 50, tessellation: 10 },
+        { diameter: 1.25, height: 54, tessellation: 10 },
         this.scene
       );
       pipe.position.set(OBJECTIVES[2].x, cY + 7.2, OBJECTIVES[2].z + pz);
@@ -2426,7 +3339,7 @@ export class WorldBuilder {
       pipe.material = tankSteelMat;
       steelParts.push(pipe);
 
-      for (const sx of [-14, 0, 14]) {
+      for (const sx of [-16, 0, 16]) {
         const stX = OBJECTIVES[2].x + sx;
         const stZ = OBJECTIVES[2].z + pz;
         const stY = this.terrain.getGroundHeightOnly(stX, stZ);
@@ -2439,8 +3352,8 @@ export class WorldBuilder {
       }
     }
 
-    // Vertical cracking flare stack at Iron Refinery C with LIVE burning gas flare plume!
-    const fx = OBJECTIVES[2].x + 31;
+    // Vertical cracking flare stack at Crimson Refinery C with LIVE burning gas flare plume!
+    const fx = OBJECTIVES[2].x + 34;
     const fz = OBJECTIVES[2].z;
     const fy = this.terrain.getGroundHeightOnly(fx, fz);
     if (fy >= 2.2) {
@@ -2462,7 +3375,7 @@ export class WorldBuilder {
     this.mergeStaticGroup(steelParts, 'desert_refinery_steel_merged', true, true, 0.28);
     this.mergeStaticGroup(hazardParts, 'desert_refinery_hazard_merged', false, true);
 
-    // 12 towering Red-Rock Sandstone Buttes & Sea-Stacks strictly in open gulf pockets (100% clear of ALL 8 bridges!)
+    // 18 towering Red-Rock Sandstone Buttes & Sea-Stacks strictly in open gulf pockets (100% clear of ALL bridges & harbors!)
     const mesaMat = new PBRMaterial('bf_desert_redrock_mesa_pbr', this.scene);
     mesaMat.albedoTexture = this.assets.textures.cliffDiff;
     mesaMat.bumpTexture = this.assets.textures.cliffNor;
@@ -2473,25 +3386,35 @@ export class WorldBuilder {
     mesaMat.maxSimultaneousLights = 2;
 
     const mesaSpots: [number, number, number, number, number][] = [
-      [-10, -295, 19, 26, 0.3],
-      [15, 298, 21, 28, 1.4],
-      [-310, -225, 22, 30, 0.8],
-      [-310, 240, 20, 27, 2.1],
-      [312, 236, 22, 31, 0.5],
-      [318, -238, 19, 25, 1.9],
-      // Relocated inner gulf buttes cleanly in open water pockets between bridge corridors!
-      [-126, -14, 12, 18, 1.2],
-      [126, 14, 12, 19, 2.5],
-      [-14, -142, 11, 17, 0.4],
-      [14, 142, 11, 18, 1.7],
-      [252, 118, 14, 21, 2.8],
-      [-255, -112, 14, 20, 0.9],
+      [-190, -245, 22, 30, 0.3],
+      [205, 255, 24, 32, 1.4],
+      [-230, 240, 21, 29, 0.8],
+      [215, -245, 22, 31, 2.1],
+      [-210, -10, 14, 21, 0.5],
+      [215, 10, 14, 22, 1.9],
+      [-10, -245, 15, 23, 1.2],
+      [10, 250, 15, 23, 2.5],
+      [-490, -280, 23, 32, 0.4],
+      [485, 260, 23, 33, 1.7],
+      [-650, -340, 26, 36, 2.8],
+      [645, 340, 26, 36, 0.9],
+      [-640, 490, 25, 35, 1.1],
+      [640, -490, 25, 34, 2.3],
+      [-255, -650, 24, 33, 0.6],
+      [265, 650, 24, 34, 1.8],
+      [-665, -25, 22, 31, 2.6],
+      [675, 25, 22, 30, 0.2],
     ];
     const mesaParts: Mesh[] = [];
     for (let i = 0; i < mesaSpots.length; i++) {
       const [mx, mz, rad, h, rot] = mesaSpots[i];
       if (!this.terrain.isNavigableWater(mx, mz, 5.0)) continue;
       if (this.isNearAnyBridge(mx, mz, rad + 18)) continue;
+      let inHarbor = false;
+      for (const hb of ACTIVE_MAP.harborBasins) {
+        if (Math.hypot(mx - hb.x, mz - hb.z) < hb.r + rad + 12) { inHarbor = true; break; }
+      }
+      if (inHarbor) continue;
       // Stepped terraced angular sandstone canyon mesa anchored -28m into seabed (solid even for deep submarines!)
       const tier1 = MeshBuilder.CreateCylinder(
         `redrock_mesa_base_${i}`,
@@ -3695,8 +4618,8 @@ export class WorldBuilder {
     const plumeSpots = [
       { x: OBJECTIVES[0].x + 28, z: OBJECTIVES[0].z - 22, rotY: 0.48 },
       { x: OBJECTIVES[1].x + 32, z: OBJECTIVES[1].z - 24, rotY: -0.75 },
-      { x: OBJECTIVES[2].x - 26, z: OBJECTIVES[2].z - 22, rotY: 1.15 },
-      { x: OBJECTIVES[4].x - 30, z: OBJECTIVES[4].z + 18, rotY: 2.25 },
+      { x: OBJECTIVES[5].x - 26, z: OBJECTIVES[5].z + 22, rotY: 1.15 },
+      { x: OBJECTIVES[6].x + 24, z: OBJECTIVES[6].z - 24, rotY: 2.25 },
     ];
 
     const isInsideAirfieldApron = (x: number, z: number): boolean => {
@@ -3774,9 +4697,9 @@ export class WorldBuilder {
     };
 
     // 1. Biome-tuned Island Vegetation (Temperate Pine+Birch / Arctic Frosted Spruce / Desert Arid Oasis Junipers!)
-    const maxPines = ACTIVE_MAP.biome === 'desert' ? 42 : ACTIVE_MAP.biome === 'arctic' ? 270 : 240;
-    const maxBirches = ACTIVE_MAP.biome === 'temperate' ? 135 : 0;
-    for (let i = 0; i < 2400; i++) {
+    const maxPines = ACTIVE_MAP.biome === 'desert' ? 68 : ACTIVE_MAP.biome === 'arctic' ? 380 : 340;
+    const maxBirches = ACTIVE_MAP.biome === 'temperate' ? 190 : 0;
+    for (let i = 0; i < 3400; i++) {
       const pt = sampleIslandPoint(0.84);
       const x = pt.x;
       const z = pt.z;
@@ -3799,8 +4722,8 @@ export class WorldBuilder {
     }
 
     // 2. Woodland / Desert Scrub Shrubs clustered on dry island slopes
-    const maxShrubs = ACTIVE_MAP.biome === 'desert' ? 130 : ACTIVE_MAP.biome === 'arctic' ? 75 : 120;
-    for (let i = 0; i < 640; i++) {
+    const maxShrubs = ACTIVE_MAP.biome === 'desert' ? 185 : ACTIVE_MAP.biome === 'arctic' ? 110 : 175;
+    for (let i = 0; i < 960; i++) {
       const pt = sampleIslandPoint(0.85);
       if (!isClearForProp(pt.x, pt.z, 19, 1.0)) continue;
       if (this.terrain.getRoadMask(pt.x, pt.z) > 0.04) continue;
@@ -3812,7 +4735,7 @@ export class WorldBuilder {
     }
 
     // 3. Photoscanned Poly Haven Coastal Boulders (`ph_boulder`) & Drivable Scatter Rocks (`ph_rock`)
-    for (let i = 0; i < 900; i++) {
+    for (let i = 0; i < 1400; i++) {
       const pt = sampleIslandPoint(0.92);
       const x = pt.x;
       const z = pt.z;
@@ -3835,24 +4758,24 @@ export class WorldBuilder {
         }
         if (!tooClose) {
           const sc = 0.85 + rand() * 0.75;
-          if (boulderList.length < 44 && rand() < 0.5) {
+          if (boulderList.length < 64 && rand() < 0.5) {
             boulderList.push({ pos: new Vector3(x, y - 0.16 * sc, z), rotY: rand() * Math.PI * 2, scale: sc });
             this.destruction.addCylinderCollider(`boulder_${boulderList.length}`, x, z, 0.52 * sc, y - 0.2, y + 1.25 * sc);
-          } else if (rockList.length < 52) {
+          } else if (rockList.length < 72) {
             rockList.push({ pos: new Vector3(x, y - 0.12 * sc, z), rotY: rand() * Math.PI * 2, scale: sc * 0.72 });
           }
         }
       }
-      if (boulderList.length >= 44 && rockList.length >= 52) break;
+      if (boulderList.length >= 64 && rockList.length >= 72) break;
     }
 
-    // 4. Biome-density Windswept Ground Grass clustered across all 7 islands (zero-GC getNormalAtToRef!)
-    const maxGrass = ACTIVE_MAP.biome === 'temperate' ? 6400 : ACTIVE_MAP.biome === 'arctic' ? 200 : 700;
+    // 4. Biome-density Windswept Ground Grass clustered across all 11 islands (zero-GC getNormalAtToRef!)
+    const maxGrass = ACTIVE_MAP.biome === 'temperate' ? 7800 : ACTIVE_MAP.biome === 'arctic' ? 280 : 900;
     const usPadX = HQ_SPAWNS.US.x - 18;
     const usPadZ = HQ_SPAWNS.US.z + 16;
     const ruPadX = HQ_SPAWNS.RU.x + 18;
     const ruPadZ = HQ_SPAWNS.RU.z - 16;
-    for (let i = 0; i < 28000; i++) {
+    for (let i = 0; i < 34000; i++) {
       const pt = sampleIslandPoint(0.86);
       const x = pt.x;
       const z = pt.z;
@@ -3874,7 +4797,7 @@ export class WorldBuilder {
       if (grassList.length >= maxGrass) break;
     }
 
-    // 5. Destructible Poly Haven Concrete Jersey Barriers & Wooden Military Supply Crates fortifying Objectives A–E!
+    // 5. Destructible Poly Haven Concrete Jersey Barriers & Wooden Military Supply Crates fortifying Objectives A–G!
     const barrierList: { pos: Vector3; rotY: number; scale: number; collider: ColliderBox; centerPos: Vector3 }[] = [];
     const crateList: { pos: Vector3; rotY: number; scale: number; collider: ColliderBox; centerPos: Vector3 }[] = [];
 
@@ -3901,9 +4824,10 @@ export class WorldBuilder {
     };
 
     for (const obj of OBJECTIVES) {
+      const isLevObj = Math.hypot(obj.x - LEVOLUTION_TOWER_POS.x, obj.z - LEVOLUTION_TOWER_POS.z) < 6;
       for (let k = 0; k < 6; k++) {
         const ang = (k / 6) * Math.PI * 2 + 0.35;
-        const r = obj.id === 'E' ? 14.5 + (k % 2) * 4.0 : 12.5 + (k % 2) * 4.5;
+        const r = isLevObj ? 14.5 + (k % 2) * 4.0 : 12.5 + (k % 2) * 4.5;
         const bx = obj.x + Math.cos(ang) * r;
         const bz = obj.z + Math.sin(ang) * r;
         if (obj.id === 'D' && isInsideAirfieldApron(bx, bz)) continue;
@@ -3911,7 +4835,7 @@ export class WorldBuilder {
       }
       for (let k = 0; k < 3; k++) {
         const ang = (k / 3) * Math.PI * 2 + 1.1;
-        const r = obj.id === 'E' ? 12.8 : 9.2;
+        const r = isLevObj ? 12.8 : 9.2;
         const cx = obj.x + Math.cos(ang) * r;
         const cz = obj.z + Math.sin(ang) * r;
         if (obj.id === 'D' && isInsideAirfieldApron(cx, cz)) continue;
@@ -3987,8 +4911,8 @@ export class WorldBuilder {
     const spots = [
       { x: OBJECTIVES[0].x + 28, z: OBJECTIVES[0].z - 22, rotY: 0.48 },
       { x: OBJECTIVES[1].x + 32, z: OBJECTIVES[1].z - 24, rotY: -0.75 },
-      { x: OBJECTIVES[2].x - 26, z: OBJECTIVES[2].z - 22, rotY: 1.15 },
-      { x: OBJECTIVES[4].x - 30, z: OBJECTIVES[4].z + 18, rotY: 2.25 },
+      { x: OBJECTIVES[5].x - 26, z: OBJECTIVES[5].z + 22, rotY: 1.15 },
+      { x: OBJECTIVES[6].x + 24, z: OBJECTIVES[6].z - 24, rotY: 2.25 },
     ];
 
     const charredMat = new PBRMaterial('bf_charred_wreck_pbr', this.scene);
@@ -4024,7 +4948,9 @@ export class WorldBuilder {
 
     for (let i = 0; i < spots.length; i++) {
       const sp = spots[i];
+      if (this.isNearAnyBridge(sp.x, sp.z, 12)) continue;
       const gy = this.terrain.getGroundHeightOnly(sp.x, sp.z);
+      if (gy < 2.2) continue;
       const root = new TransformNode(`wreck_root_${i}`, this.scene);
       root.position.set(sp.x, gy - 0.10, sp.z);
       root.rotation.set(0.06, sp.rotY, -0.09);
@@ -4316,14 +5242,14 @@ export class WorldBuilder {
         jet.progress = 0;
         jet.isAirstrike = false;
         jet.bombsDropped = false;
-        const zOff = (Math.random() - 0.5) * 260;
-        jet.startPos.set(-490, 72 + Math.random() * 24, zOff - 140);
-        jet.endPos.set(490, 72 + Math.random() * 24, zOff + 140);
+        const zOff = (Math.random() - 0.5) * 600;
+        jet.startPos.set(-860, 82 + Math.random() * 28, zOff - 160);
+        jet.endPos.set(860, 82 + Math.random() * 28, zOff + 160);
         jet.root.setEnabled(true);
         onJetFlybySound();
       }
     } else {
-      jet.progress += dt * 0.16;
+      jet.progress += dt * 0.095;
       Vector3.LerpToRef(jet.startPos, jet.endPos, jet.progress, this.tmpJetPos);
       jet.root.position.copyFrom(this.tmpJetPos);
       jet.endPos.subtractToRef(jet.startPos, this.tmpJetDir);

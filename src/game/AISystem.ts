@@ -39,6 +39,7 @@ import { HitTargetSoldier, WeaponBallistics } from './WeaponBallistics';
 
 export interface BotAgent {
   id: string;
+  squadId: number;
   stats: CombatantStats;
   root: TransformNode;
   meshes: any[];
@@ -88,16 +89,19 @@ export interface BotAgent {
 }
 
 /**
- * 31-Bot Combined-Arms Tactical Battlefield AI (16v16 = 32 Total Combatants!):
+ * 47-Bot Combined-Arms Tactical Battlefield AI (16 US + 32 RU = 48 Total Combatants!):
  * - Every bot uses our real rigged, animated Mixamo Soldier.glb (`Idle`, `Walk`, `Run`)
- * - Hardware-instanced merged 3D GLB class weapons (4 draw calls total across all 31 bots!)
+ * - Hardware-instanced merged 3D GLB class weapons (4 draw calls total across all 47 bots!)
  * - Distinct US Multicam/Cyan-Visor vs RU Spetsnaz-Dark/Crimson-Visor military uniforms
- * - 7-Island Archipelago BFS bridge routing across all 6 high-clearance armored bridges
- * - AI Tank Commanders, Jeep Gunners, CAS Attack Helicopter Pilots & Naval Captains (Patrol Boat, Warship, Submarine)
+ * - Natural squad clumping & archipelago BFS bridge routing across 7 flags A–G
+ * - AI Tank Commanders, Jeep Gunners, CAS Attack Helicopter Pilots, Jet Aces & Naval Captains
  * - Staggered 4.5 Hz LOS scanning, zero-GC hot loop & far-distance skeleton throttling!
  */
 export class AISystem {
   public bots: BotAgent[] = [];
+  private usSquadObj = [0, 1, 2, 3];
+  private ruSquadObj = [6, 5, 4, 2, 1, 0];
+  private squadReassignTimer = 0;
   private nextBridgeTable = new Map<string, BridgeDef>();
   private muzzleMat: StandardMaterial;
   private muzzleMaster: Mesh;
@@ -662,6 +666,7 @@ export class AISystem {
         score: 0,
         alive: true,
       },
+      squadId: idx % (team === 'US' ? 4 : 6),
       root,
       meshes,
       idleAnim,
@@ -741,19 +746,19 @@ export class AISystem {
   }
 
   private assignInitialMidfieldPosition(bot: BotAgent, idx: number): void {
-    if (idx < 3) {
+    if (idx < 4) {
       const p = this.pickSpawnPos(bot.stats.team, idx);
       bot.position.copyFrom(p);
     } else {
-      // Stage opening midfield squads on faction-balanced sectors:
-      // US contests A/B/C/D (never crowding the paved Airfield D runway); RU contests E/B/C (never spawn-camping US Airfield D at t=0!)
-      const pool = bot.stats.team === 'US' ? [0, 1, 2, 3] : [4, 1, 2];
-      const objIdx = pool[(idx - 3) % pool.length];
-      const obj = this.conquest.objectives[objIdx];
-      // For Airfield D, stage US defenders near the western hangar apron so the runway takeoff centerline is 100% clear!
+      // Stage opening midfield squads on faction-balanced sectors across all 7 flags (A–G):
+      // US contests A/B/C/D; RU contests G/F/E/C (keeping squadmates grouped on the same sector!)
+      const pool = bot.stats.team === 'US' ? [0, 1, 2, 3] : [6, 5, 4, 2];
+      const objIdx = pool[bot.squadId % pool.length] ?? 2;
+      const obj = this.conquest.objectives[objIdx] ?? this.conquest.objectives[0];
+      // For Airfield D, stage defenders on western apron so takeoff runway centerline is clear
       const anchorX = objIdx === 3 ? obj.def.x - 16 : obj.def.x;
       const anchorZ = objIdx === 3 ? obj.def.z + 6 : obj.def.z;
-      const p = this.pickDryPointNear(anchorX, anchorZ, 8, 24, idx * 1.1);
+      const p = this.pickDryPointNear(anchorX, anchorZ, 7, 26, idx * 1.1);
       bot.position.copyFrom(p);
     }
     bot.lastProgressPos.copyFrom(bot.position);
@@ -842,21 +847,28 @@ export class AISystem {
   }
 
   private pickNextObjective(bot: BotAgent): void {
+    const objs = this.conquest.objectives;
+    const squadTargetIdx =
+      bot.stats.team === 'US'
+        ? this.usSquadObj[bot.squadId] ?? -1
+        : this.ruSquadObj[bot.squadId] ?? -1;
+
     let bestIdx = 0;
     let bestScore = -1e9;
-    this.conquest.objectives.forEach((o, idx) => {
+    objs.forEach((o, idx) => {
       const d = Math.hypot(o.def.x - bot.position.x, o.def.z - bot.position.z);
-      let s = -d * 0.45 + Math.random() * 45;
+      let s = -d * 0.35 + Math.random() * 35;
       if (o.owner !== bot.stats.team) s += 65;
-      if (o.contested) s += 40;
+      if (o.contested) s += 42;
+      if (idx === squadTargetIdx) s += 135;
       if (s > bestScore) {
         bestScore = s;
         bestIdx = idx;
       }
     });
     bot.targetObjectiveIdx = bestIdx;
-    const obj = this.conquest.objectives[bestIdx];
-    const clearWp = this.pickDryPointNear(obj.def.x, obj.def.z, 4, Math.max(10, obj.def.radius * 0.8), bestIdx * 1.7);
+    const obj = objs[bestIdx];
+    const clearWp = this.pickDryPointNear(obj.def.x, obj.def.z, 4, Math.max(10, obj.def.radius * 0.8), bestIdx * 1.7 + bot.squadId * 0.5);
     bot.waypoint.copyFrom(clearWp);
     bot.detourTimer = 0;
     bot.stuckCount = 0;
@@ -981,9 +993,70 @@ export class AISystem {
     isOverview = false
   ): void {
     if (!this.active) return;
+
+    // Rotate shared squad objectives every ~5s so squadmates assault/defend together naturally
+    this.squadReassignTimer -= dt;
+    if (this.squadReassignTimer <= 0 && this.conquest.objectives.length > 0) {
+      this.squadReassignTimer = 5.0;
+      const objs = this.conquest.objectives;
+      const usPrios: number[] = [];
+      const ruPrios: number[] = [];
+      for (let oi = 0; oi < objs.length; oi++) {
+        if (objs[oi].owner !== 'US' || objs[oi].contested) usPrios.push(oi);
+        if (objs[oi].owner !== 'RU' || objs[oi].contested) ruPrios.push(oi);
+      }
+      if (usPrios.length === 0) {
+        for (let oi = 0; oi < objs.length; oi++) usPrios.push(oi);
+      }
+      if (ruPrios.length === 0) {
+        for (let oi = 0; oi < objs.length; oi++) ruPrios.push(oi);
+      }
+      for (let s = 0; s < this.usSquadObj.length; s++) {
+        this.usSquadObj[s] = usPrios[(s + Math.floor(elapsedSec * 0.1)) % usPrios.length] ?? 0;
+      }
+      for (let s = 0; s < this.ruSquadObj.length; s++) {
+        this.ruSquadObj[s] = ruPrios[(s + Math.floor(elapsedSec * 0.1)) % ruPrios.length] ?? (objs.length - 1);
+      }
+    }
+
+    // Precompute zero-GC per-squad infantry centroids once per tick for natural fireteam clumping
+    const usCentX = [0, 0, 0, 0];
+    const usCentZ = [0, 0, 0, 0];
+    const usCentCnt = [0, 0, 0, 0];
+    const ruCentX = [0, 0, 0, 0, 0, 0];
+    const ruCentZ = [0, 0, 0, 0, 0, 0];
+    const ruCentCnt = [0, 0, 0, 0, 0, 0];
+    for (let bi = 0; bi < this.bots.length; bi++) {
+      const b = this.bots[bi];
+      if (!b.alive || b.vehicle) continue;
+      if (b.stats.team === 'US') {
+        const s = b.squadId % 4;
+        usCentX[s] += b.position.x;
+        usCentZ[s] += b.position.z;
+        usCentCnt[s]++;
+      } else {
+        const s = b.squadId % 6;
+        ruCentX[s] += b.position.x;
+        ruCentZ[s] += b.position.z;
+        ruCentCnt[s]++;
+      }
+    }
+    for (let s = 0; s < 4; s++) {
+      if (usCentCnt[s] > 0) {
+        usCentX[s] /= usCentCnt[s];
+        usCentZ[s] /= usCentCnt[s];
+      }
+    }
+    for (let s = 0; s < 6; s++) {
+      if (ruCentCnt[s] > 0) {
+        ruCentX[s] /= ruCentCnt[s];
+        ruCentZ[s] /= ruCentCnt[s];
+      }
+    }
+
     const cullOrigin = camPos ?? playerPos;
     const submergedCam = cullOrigin.y < -3.5;
-    const botCullDist = submergedCam ? 38 : isOverview ? 72 : isZoomed ? 185 : 96;
+    const botCullDist = submergedCam ? 36 : isOverview ? 75 : isZoomed ? 205 : 108;
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {
@@ -1014,9 +1087,9 @@ export class AISystem {
       const distToCam = Vector3.Distance(bot.position, cullOrigin);
       const showBot = !bot.vehicle && distToCam < botCullDist;
       if (bot.root.isEnabled() !== showBot) bot.root.setEnabled(showBot);
-      const showVisor = showBot && distToCam < 18;
+      const showVisor = showBot && distToCam < 16;
       if (bot.visorMesh && bot.visorMesh.isEnabled() !== showVisor) bot.visorMesh.setEnabled(showVisor);
-      const showGun = showBot && distToCam < 22;
+      const showGun = showBot && distToCam < 19;
       if (bot.gunMesh && bot.gunMesh.isEnabled() !== showGun) bot.gunMesh.setEnabled(showGun);
 
       const shouldPauseAnim = isOverview || distToCam > 75 || !showBot;
@@ -1203,14 +1276,14 @@ export class AISystem {
                 direction: this.tmpAim,
                 speed: 78,
                 gravityScale: 0.35,
-                damage: 165,
+                damage: 82.5,
                 headshotMult: 1.0,
                 team: bot.stats.team,
                 ownerId: bot.id,
                 weaponName: 'RPG-7V2',
                 kind: 'rocket',
                 splashRadius: 7.5,
-                splashDamage: 120,
+                splashDamage: 60,
                 vehicleDamageMult: 1.9,
                 isPlayerOwned: false,
               });
@@ -1257,7 +1330,8 @@ export class AISystem {
             }
           }
           let jetTargetPos: Vector3 | null = null;
-          let jetTargetDist = 310;
+          let jetTargetVehId: string | undefined;
+          let jetTargetDist = 420;
           let isAirTarget = false;
           const vehs = this.vehicles.vehicles;
           for (let vi = 0; vi < vehs.length; vi++) {
@@ -1266,23 +1340,24 @@ export class AISystem {
             if (ev.type === 'submarine' && ev.subDepth > 2.5) continue;
             const d = Vector3.Distance(v.position, ev.position);
             const priorityDist = ev.type === 'jet' || ev.type === 'helicopter' ? d * 0.62 : d;
-            if (d > 55 && d < 320 && priorityDist < jetTargetDist) {
+            if (d > 55 && d < 440 && priorityDist < jetTargetDist) {
               jetTargetDist = priorityDist;
               jetTargetPos = ev.position;
+              jetTargetVehId = ev.id;
               isAirTarget = ev.type === 'jet' || ev.type === 'helicopter';
             }
           }
-          if (!jetTargetPos && hasNearestEnemy && nearestEnemyDist > 60 && nearestEnemyDist < 260) {
+          if (!jetTargetPos && hasNearestEnemy && nearestEnemyDist > 60 && nearestEnemyDist < 340) {
             jetTargetPos = this.tmpNearestPos;
             jetTargetDist = nearestEnemyDist;
           }
 
-          const orbitAngle = elapsedSec * 0.24 + (v.homeTeam === 'RU' ? 0.4 : Math.PI + 0.4);
-          const patrolX = Math.cos(orbitAngle) * 260;
-          const patrolZ = Math.sin(orbitAngle) * 235;
+          const orbitAngle = elapsedSec * 0.18 + (v.homeTeam === 'RU' ? 0.4 : Math.PI + 0.4);
+          const patrolX = Math.cos(orbitAngle) * 520;
+          const patrolZ = Math.sin(orbitAngle) * 480;
           let desiredYaw = Math.atan2(patrolX - v.position.x, patrolZ - v.position.z);
-          let desiredAlt = 112 + Math.sin(elapsedSec * 0.45 + (v.homeTeam === 'RU' ? 0 : 2)) * 26;
-          let desiredSpd = 60;
+          let desiredAlt = 135 + Math.sin(elapsedSec * 0.45 + (v.homeTeam === 'RU' ? 0 : 2)) * 32;
+          let desiredSpd = 66;
           let useAfterburner = !v.hasLiftedOff;
 
           if (v.hasLiftedOff && jetTargetPos) {
@@ -1292,17 +1367,17 @@ export class AISystem {
             if (realDist > 92) {
               desiredYaw = toTgtYaw;
               desiredAlt = isAirTarget
-                ? Math.max(68, Math.min(220, jetTargetPos.y + 8))
-                : Math.max(72, jetTargetPos.y + 42);
-              desiredSpd = isAirTarget ? 72 : 64;
-              useAfterburner = isAirTarget || realDist > 190;
+                ? Math.max(68, Math.min(260, jetTargetPos.y + 8))
+                : Math.max(76, jetTargetPos.y + 44);
+              desiredSpd = isAirTarget ? 78 : 68;
+              useAfterburner = isAirTarget || realDist > 210;
             } else {
-              desiredAlt = 135;
-              desiredSpd = 70;
+              desiredAlt = 148;
+              desiredSpd = 74;
               useAfterburner = true;
             }
 
-            if (realDist > 75 && realDist < 265 && angleToTgt < 0.36) {
+            if (realDist > 75 && realDist < 340 && angleToTgt < 0.38) {
               this.tmpAim
                 .set(
                   jetTargetPos.x - v.position.x,
@@ -1311,8 +1386,19 @@ export class AISystem {
                 )
                 .normalize();
               if (v.secondaryCooldown <= 0 && v.rocketsAmmo > 0 && realDist > 115) {
-                this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
-                this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
+                const useGuided = Boolean(jetTargetVehId && (isAirTarget || Math.random() < 0.5));
+                if (!useGuided) {
+                  this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
+                }
+                this.vehicles.fireVehicleSecondary(
+                  v,
+                  bot.id,
+                  bot.stats.team,
+                  false,
+                  this.tmpAim,
+                  undefined,
+                  useGuided ? jetTargetVehId : undefined
+                );
               } else if (v.primaryCooldown <= 0) {
                 this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
                 this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
@@ -1325,29 +1411,57 @@ export class AISystem {
         }
 
         if (v.type === 'helicopter') {
-          // Sweeping CAS Attack Helicopter patrol orbit across the theater!
+          // Sweeping CAS Attack Helicopter patrol orbit across the 1760m theater!
           if (v.cmCooldown <= 0) {
             const incD = this.ballistics.getIncomingMissileDistance(v.id, v.position);
             if (incD > 0 && incD < 95) {
               this.vehicles.triggerCountermeasure(v);
             }
           }
-          const orbitAngle = elapsedSec * 0.18 + (v.homeTeam === 'RU' ? 0 : Math.PI);
-          const orbitX = Math.cos(orbitAngle) * 215;
-          const orbitZ = Math.sin(orbitAngle) * 185;
+          const orbitAngle = elapsedSec * 0.14 + (v.homeTeam === 'RU' ? 0 : Math.PI);
+          const orbitX = Math.cos(orbitAngle) * 380;
+          const orbitZ = Math.sin(orbitAngle) * 340;
           const groundBelow = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(v.position.x, v.position.z));
-          const targetAlt = Math.max(34, groundBelow + 26);
+          const targetAlt = Math.max(36, groundBelow + 28);
           const climb = Math.max(-1, Math.min(1, (targetAlt - v.position.y) * 0.14));
+
+          let heliTargetVehId: string | undefined;
+          let heliTargetVehPos: Vector3 | null = null;
+          let heliBestVehD = 260;
+          const vehsH = this.vehicles.vehicles;
+          for (let vi = 0; vi < vehsH.length; vi++) {
+            const ev = vehsH[vi];
+            if (!ev.alive || !ev.driverId || ev.team === bot.stats.team) continue;
+            if (ev.type === 'submarine' && ev.subDepth > 2.5) continue;
+            const d = Vector3.Distance(v.position, ev.position);
+            if (d > 28 && d < heliBestVehD) {
+              heliBestVehD = d;
+              heliTargetVehId = ev.id;
+              heliTargetVehPos = ev.position;
+            }
+          }
+
           const dxH = orbitX - v.position.x;
           const dzH = orbitZ - v.position.z;
           const desiredYaw =
-            hasNearestEnemy && nearestEnemyDist < 150
+            hasNearestEnemy && nearestEnemyDist < 185
               ? Math.atan2(this.tmpNearestPos.x - v.position.x, this.tmpNearestPos.z - v.position.z)
+              : heliTargetVehPos
+              ? Math.atan2(heliTargetVehPos.x - v.position.x, heliTargetVehPos.z - v.position.z)
               : Math.atan2(dxH, dzH);
           const diffH = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
           const yawIn = Math.max(-1, Math.min(1, diffH * 1.4));
           this.vehicles.flyHelicopter(v, dt, 0.72, yawIn, climb, 0.12);
-          if (hasNearestEnemy && nearestEnemyDist < 165 && Math.abs(diffH) < 0.45 && v.primaryCooldown <= 0) {
+          if (heliTargetVehPos && heliTargetVehId && v.secondaryCooldown <= 0 && v.rocketsAmmo > 0 && Math.abs(diffH) < 0.48 && Math.random() < 0.45) {
+            this.tmpAim
+              .set(
+                heliTargetVehPos.x - v.position.x,
+                heliTargetVehPos.y + 1.4 - v.position.y,
+                heliTargetVehPos.z - v.position.z
+              )
+              .normalize();
+            this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim, undefined, heliTargetVehId);
+          } else if (hasNearestEnemy && nearestEnemyDist < 185 && Math.abs(diffH) < 0.45 && v.primaryCooldown <= 0) {
             this.tmpAim
               .set(
                 this.tmpNearestPos.x - v.position.x,
@@ -1705,7 +1819,7 @@ export class AISystem {
             direction: this.tmpAim,
             speed: weaponDef.muzzleVelocity * 0.85,
             gravityScale: weaponDef.gravityScale,
-            damage: weaponDef.damage * 0.48,
+            damage: weaponDef.damage * 0.24,
             headshotMult: 1.5,
             team: bot.stats.team,
             ownerId: bot.id,
@@ -1726,6 +1840,26 @@ export class AISystem {
         bot.isCrouching = false;
         const activeDest = bot.detourTimer > 0 ? bot.detourPos : bot.waypoint;
         this.getArchipelagoRouteTarget(bot.position, activeDest, this.tmpNav);
+        if (bot.detourTimer <= 0) {
+          const isUs = bot.stats.team === 'US';
+          const sqIdx = bot.squadId % (isUs ? 4 : 6);
+          const sqCnt = isUs ? usCentCnt[sqIdx] : ruCentCnt[sqIdx];
+          if (sqCnt >= 2) {
+            const cx = isUs ? usCentX[sqIdx] : ruCentX[sqIdx];
+            const cz = isUs ? usCentZ[sqIdx] : ruCentZ[sqIdx];
+            const curIsl = this.terrain.getNearestIsland(bot.position.x, bot.position.z);
+            const centIsl = this.terrain.getNearestIsland(cx, cz);
+            const dstIsl = this.terrain.getNearestIsland(activeDest.x, activeDest.z);
+            if (curIsl.id === centIsl.id && curIsl.id === dstIsl.id) {
+              const distC = Math.hypot(cx - bot.position.x, cz - bot.position.z);
+              if (distC > 6.0) {
+                const pull = distC > 26.0 ? 0.60 : 0.34;
+                this.tmpNav.x += (cx - this.tmpNav.x) * pull;
+                this.tmpNav.z += (cz - this.tmpNav.z) * pull;
+              }
+            }
+          }
+        }
         const walkSurfNow = this.terrain.getWalkableHeightToRef(bot.position.x, bot.position.y, bot.position.z, this.tmpWalkSurfA);
         this.computeInfantryAvoidanceSteer(bot, this.tmpNav, walkSurfNow.onBridge, this.tmpMove);
 
@@ -1746,7 +1880,7 @@ export class AISystem {
       // Apply squad separation repulsion BEFORE wall resolution so squadmates can NEVER push each other into walls!
       let sepX = 0;
       let sepZ = 0;
-      const minSep = 2.0;
+      const minSep = 1.25;
       const minSepSq = minSep * minSep;
       for (let oi = 0; oi < this.bots.length; oi++) {
         if (oi === bi) continue;

@@ -11,6 +11,7 @@ All 3D models, PBR textures, HDRIs, and sound effects used in this project are o
 - **RU Attack Helicopter (`heli_ru.glb`)** — *"Mi-28N Havoc"* by Rukh3D (`rukh3d`), licensed under CC Attribution 4.0 (`https://sketchfab.com/3d-models/mi-28n-havoc-3e80c95bbadf46abbafba9d9a08afc68`).
 - **Fighter Jet (`jet_f15.glb`)** — *"General Dynamics F-16D Block 60"* by Muhamad Mirza Arrafi (`MirzaArrafiERV_45`), licensed under CC Attribution 4.0 (`https://sketchfab.com/3d-models/general-dynamics-f-16d-block-60-ea8edb08d79e4eafa9c794c581f88cf3`).
 - **Military Supply Truck (`truck.glb`)** — *"Ural 4320"* by Brout (`davidbroutian`), licensed under CC Attribution 4.0 (`https://sketchfab.com/3d-models/ural-4320-f953c51a5dbc4a15949f4dcc0905c4e8`).
+- **Naval Patrol Craft (`boat_patrol.glb`), Naval Battleship (`warship.glb`) & Attack Submarine (`submarine.glb`)** — *"Coast Guard Cutter"*, *"Vintage Battleship"* & *"Black Military Submarine"* via `mint.gg` (`https://mint.gg/free-3d-models/`), licensed under CC0 1.0 Public Domain.
 
 ## 3D Weapon Models (Sketchfab CC-BY 4.0 & Open-Source Assets)
 - **M416 / HK416 Carbine (`weapon_ar.glb`)** — *"HK416"* by `halloweeks`, licensed under CC Attribution 4.0 (`https://sketchfab.com/3d-models/hk416-4bdb0ab5effd4474a5984c68b0a0c762`).

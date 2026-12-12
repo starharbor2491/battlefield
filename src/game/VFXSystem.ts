@@ -95,6 +95,9 @@ interface BurstQueueEntry {
 
 const DEBRIS_POOL_SIZE = 160;
 const RUBBLE_POOL_SIZE = 48;
+const SKID_POOL_SIZE = 240;
+
+export type DriftSurfaceType = 'road' | 'ice' | 'snow' | 'sand' | 'grass' | 'rock' | 'water';
 
 /**
  * Hyperrealistic Zero-GC Frostbite-Calibrated Battlefield VFX & Destruction Physics Pipeline:
@@ -135,6 +138,15 @@ export class VFXSystem {
   private rubbleDirty = false;
   private rubbleLastCount = 0;
   private rubbleMat: PBRMaterial;
+
+  // Single Thin-Instanced vehicle drift tire skid / snow-trench / sand-rut decal pool (1 draw call max, 0 when idle!)
+  private skidMaster: Mesh;
+  private skidMat: StandardMaterial;
+  private skidMatrices = new Float32Array(SKID_POOL_SIZE * 16);
+  private skidColors = new Float32Array(SKID_POOL_SIZE * 4);
+  private skidCursor = 0;
+  private skidActiveCount = 0;
+  private driftDustPS: ParticleSystem;
 
   // Scratch transform objects (zero per-frame GC!)
   private tmpScale = new Vector3();
@@ -357,6 +369,25 @@ export class VFXSystem {
     this.flaresPS = this.createPooledFlaresPS();
     this.rocketTrailPS = this.createPooledRocketTrailPS();
     this.waterSplashPS = this.createPooledWaterSplashPS();
+
+    this.skidMat = new StandardMaterial('vfx_skid_mat', this.scene);
+    this.skidMat.diffuseColor = Color3.White();
+    this.skidMat.emissiveColor = Color3.White();
+    this.skidMat.disableLighting = true;
+    this.skidMat.alpha = 0.72;
+    this.skidMat.zOffset = -1;
+    this.skidMat.backFaceCulling = false;
+
+    this.skidMaster = MeshBuilder.CreateGround('vfx_skid_master', { width: 0.42, height: 1.35 }, this.scene);
+    this.skidMaster.material = this.skidMat;
+    this.skidMaster.isPickable = false;
+    this.skidMaster.alwaysSelectAsActiveMesh = true;
+    this.skidMaster.thinInstanceSetBuffer('matrix', this.skidMatrices, 16, false);
+    this.skidMaster.thinInstanceSetBuffer('color', this.skidColors, 4, false);
+    this.skidMaster.thinInstanceCount = 0;
+    this.skidMaster.setEnabled(false);
+
+    this.driftDustPS = this.createPooledDriftDustPS();
   }
 
   /** Procedural irregular turbulent dusty ground blast skirt (kills smooth white doily circle!) */
@@ -1209,6 +1240,12 @@ export class VFXSystem {
       allPs[i].manualEmitCount = 0;
       allPs[i].reset();
     }
+    this.driftDustPS.manualEmitCount = 0;
+    this.driftDustPS.reset();
+    this.skidCursor = 0;
+    this.skidActiveCount = 0;
+    this.skidMaster.thinInstanceCount = 0;
+    this.skidMaster.setEnabled(false);
   }
 
   public getActiveDebrisCount(): number {
@@ -1217,6 +1254,10 @@ export class VFXSystem {
 
   public getActiveRubbleCount(): number {
     return this.rubbleLastCount;
+  }
+
+  public getActiveSkidCount(): number {
+    return this.skidActiveCount;
   }
 
   /** Subtle lukewarm masonry glow on debris & rubble in FLIR */
@@ -1486,6 +1527,98 @@ export class VFXSystem {
     this.waterSplashPS.minEmitPower = 3.6 * s;
     this.waterSplashPS.maxEmitPower = 9.5 * s;
     this.emitCapped(this.waterSplashPS, Math.round(8 * s));
+  }
+
+  private createPooledDriftDustPS(): ParticleSystem {
+    const ps = new ParticleSystem('vfx_drift_dust', 110, this.scene);
+    ps.particleTexture = this.cloudTex;
+    ps.emitter = new Vector3(0, -100, 0);
+    ps.minEmitBox = new Vector3(-0.35, 0.05, -0.35);
+    ps.maxEmitBox = new Vector3(0.35, 0.25, 0.35);
+    ps.color1 = new Color4(0.68, 0.64, 0.56, 0.44);
+    ps.color2 = new Color4(0.56, 0.52, 0.46, 0.30);
+    ps.colorDead = new Color4(0.52, 0.50, 0.48, 0.0);
+    ps.minSize = 0.75;
+    ps.maxSize = 1.95;
+    ps.minLifeTime = 0.42;
+    ps.maxLifeTime = 0.92;
+    ps.emitRate = 0;
+    ps.minEmitPower = 1.8;
+    ps.maxEmitPower = 4.6;
+    ps.minAngularSpeed = -1.6;
+    ps.maxAngularSpeed = 1.6;
+    ps.direction1 = new Vector3(-1.2, 0.45, -1.2);
+    ps.direction2 = new Vector3(1.2, 1.4, 1.2);
+    ps.gravity = new Vector3(0, -1.6, 0);
+    ps.blendMode = ParticleSystem.BLENDMODE_STANDARD;
+    ps.start();
+    return ps;
+  }
+
+  /** Places a thin-instanced tire skid mark, snow trench, or sand rut at wheel contact! */
+  public spawnDriftSkid(x: number, y: number, z: number, yaw: number, surface: DriftSurfaceType): void {
+    const slot = this.skidCursor;
+    this.skidCursor = (this.skidCursor + 1) % SKID_POOL_SIZE;
+    if (this.skidActiveCount < SKID_POOL_SIZE) this.skidActiveCount++;
+
+    this.tmpScale.set(1, 1, 1);
+    Quaternion.RotationYawPitchRollToRef(yaw, 0, 0, this.tmpQuat);
+    this.tmpSeqPos.set(x, y + 0.05, z);
+    Matrix.ComposeToRef(this.tmpScale, this.tmpQuat, this.tmpSeqPos, this.tmpMat);
+    this.tmpMat.copyToArray(this.skidMatrices, slot * 16);
+
+    const ci = slot * 4;
+    if (surface === 'ice' || surface === 'snow') {
+      this.skidColors[ci] = 0.74;
+      this.skidColors[ci + 1] = 0.85;
+      this.skidColors[ci + 2] = 0.94;
+      this.skidColors[ci + 3] = 0.56;
+    } else if (surface === 'sand') {
+      this.skidColors[ci] = 0.42;
+      this.skidColors[ci + 1] = 0.30;
+      this.skidColors[ci + 2] = 0.18;
+      this.skidColors[ci + 3] = 0.62;
+    } else if (surface === 'grass' || surface === 'rock') {
+      this.skidColors[ci] = 0.22;
+      this.skidColors[ci + 1] = 0.17;
+      this.skidColors[ci + 2] = 0.12;
+      this.skidColors[ci + 3] = 0.60;
+    } else {
+      this.skidColors[ci] = 0.08;
+      this.skidColors[ci + 1] = 0.08;
+      this.skidColors[ci + 2] = 0.09;
+      this.skidColors[ci + 3] = 0.70;
+    }
+
+    if (!this.skidMaster.isEnabled()) this.skidMaster.setEnabled(true);
+    this.skidMaster.thinInstanceCount = this.skidActiveCount;
+    this.skidMaster.thinInstanceBufferUpdated('matrix');
+    this.skidMaster.thinInstanceBufferUpdated('color');
+  }
+
+  /** Emits biome-tinted tire smoke, snow spray, or canyon dust kickup during high-angle vehicle slides! */
+  public spawnDriftDust(pos: Vector3, velDir: Vector3, surface: DriftSurfaceType): void {
+    (this.driftDustPS.emitter as Vector3).set(pos.x, pos.y + 0.22, pos.z);
+    if (surface === 'ice' || surface === 'snow') {
+      this.driftDustPS.color1.set(0.92, 0.96, 1.0, 0.56);
+      this.driftDustPS.color2.set(0.76, 0.88, 0.96, 0.36);
+      this.driftDustPS.colorDead.set(0.84, 0.92, 1.0, 0.0);
+    } else if (surface === 'sand') {
+      this.driftDustPS.color1.set(0.82, 0.56, 0.36, 0.52);
+      this.driftDustPS.color2.set(0.68, 0.44, 0.28, 0.36);
+      this.driftDustPS.colorDead.set(0.62, 0.42, 0.28, 0.0);
+    } else if (surface === 'road') {
+      this.driftDustPS.color1.set(0.76, 0.78, 0.80, 0.42);
+      this.driftDustPS.color2.set(0.60, 0.62, 0.65, 0.28);
+      this.driftDustPS.colorDead.set(0.55, 0.57, 0.60, 0.0);
+    } else {
+      this.driftDustPS.color1.set(0.50, 0.44, 0.32, 0.48);
+      this.driftDustPS.color2.set(0.38, 0.34, 0.24, 0.34);
+      this.driftDustPS.colorDead.set(0.34, 0.30, 0.24, 0.0);
+    }
+    this.driftDustPS.direction1.set(-velDir.x * 1.4 - 0.8, 0.4, -velDir.z * 1.4 - 0.8);
+    this.driftDustPS.direction2.set(-velDir.x * 2.2 + 0.8, 1.3, -velDir.z * 2.2 + 0.8);
+    this.emitCapped(this.driftDustPS, 2);
   }
 
   /** Wind-sheared continuous billowing warzone oil-fire smoke plume grounded directly over charred wrecks (zero leak handle!) */

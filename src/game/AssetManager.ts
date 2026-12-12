@@ -60,6 +60,9 @@ const MODEL_MANIFEST: Record<string, string> = {
   heli_us: './models/heli_us.glb',
   heli_ru: './models/heli_ru.glb',
   jet_f15: './models/jet_f15.glb',
+  boat_patrol: './models/boat_patrol.glb',
+  warship: './models/warship.glb',
+  submarine: './models/submarine.glb',
   weapon_ar: './models/weapon_ar.glb',
   weapon_smg: './models/weapon_smg.glb',
   weapon_lmg: './models/weapon_lmg.glb',
@@ -79,7 +82,7 @@ const MODEL_MANIFEST: Record<string, string> = {
   ph_rock: './models/ph/rock_07/rock_07_1k.gltf',
 };
 
-/** Exact verified rotY aligning each Sketchfab weapon/vehicle nose/muzzle cleanly down +Z */
+/** Exact verified rotY aligning each Sketchfab/CC0 weapon & vehicle nose/bow cleanly down +Z */
 export const VERIFIED_MODEL_ROTY: Record<string, number> = {
   tank_us: 0,
   tank_ru: Math.PI * 0.5,
@@ -88,6 +91,9 @@ export const VERIFIED_MODEL_ROTY: Record<string, number> = {
   heli_us: Math.PI * 0.5,
   heli_ru: 0,
   jet_f15: Math.PI,
+  boat_patrol: Math.PI,
+  warship: Math.PI,
+  submarine: 0,
   truck: 0,
   weapon_ar: Math.PI,
   weapon_smg: 0,
@@ -235,7 +241,10 @@ export class AssetManager {
       key.startsWith('jeep_') ||
       key.startsWith('heli_') ||
       key === 'truck' ||
-      key === 'jet_f15';
+      key === 'jet_f15' ||
+      key === 'boat_patrol' ||
+      key === 'warship' ||
+      key === 'submarine';
     const isBuilding = key.startsWith('env_building');
 
     for (const mat of container.materials) {

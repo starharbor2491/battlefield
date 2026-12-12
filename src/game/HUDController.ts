@@ -541,7 +541,7 @@ export class HUDController {
   /** Updates all UI map names, live badges, scoreboard/pause titles & active map card states! */
   public syncMapLabels(gameMode: GameMode = 'conquest', duelKillLimit = 5): void {
     const m = ACTIVE_MAP;
-    const modeTag = gameMode === 'duel_1v1' ? `1V1 P2P DUEL • FIRST TO ${duelKillLimit} KILLS` : 'CONQUEST LARGE • 880M';
+    const modeTag = gameMode === 'duel_1v1' ? `1V1 P2P DUEL • FIRST TO ${duelKillLimit} KILLS` : 'CONQUEST LARGE • 1760M';
     const deployMapName = document.querySelector('.deploy-map-name') as HTMLElement | null;
     if (deployMapName) deployMapName.textContent = m.name;
     const deployMode = document.querySelector('.deploy-mode') as HTMLElement | null;
@@ -564,10 +564,10 @@ export class HUDController {
     }
   }
 
-  /** Pre-renders a crisp cached 880m bathymetric + 7-island topographic + bridge tactical map styled for the active biome! */
+  /** Pre-renders a crisp cached 1760m bathymetric + multi-island topographic + bridge tactical map styled for the active biome! */
   private ensureTopoCanvas(terrain: TerrainSystem): HTMLCanvasElement {
     if (this.topoCanvas) return this.topoCanvas;
-    const S = 256;
+    const S = 512;
     const c = document.createElement('canvas');
     c.width = S;
     c.height = S;
@@ -1329,11 +1329,11 @@ export class HUDController {
 
     const isDuel = gameMode === 'duel_1v1';
     const sbModeEl = document.querySelector('.sb-mode') as HTMLElement | null;
-    if (sbModeEl) sbModeEl.textContent = isDuel ? '1V1 P2P DUEL // DIRECT WEBRTC' : 'CONQUEST LARGE // 32 COMBATANTS';
+    if (sbModeEl) sbModeEl.textContent = isDuel ? '1V1 P2P DUEL // DIRECT WEBRTC' : 'CONQUEST LARGE // 48 COMBATANTS';
     const usHead = document.querySelector('.sb-team-head.us') as HTMLElement | null;
     const ruHead = document.querySelector('.sb-team-head.ru') as HTMLElement | null;
     if (usHead) usHead.textContent = isDuel ? 'US HOST (1)' : 'US COALITION (16)';
-    if (ruHead) ruHead.textContent = isDuel ? 'RU GUEST (1)' : 'RU OPPOSITION (16)';
+    if (ruHead) ruHead.textContent = isDuel ? 'RU GUEST (1)' : 'RU OPPOSITION (32)';
 
     if (isDuel) {
       const usKills = player.stats.team === 'US' ? player.stats.kills : remotePlayer?.stats.kills ?? 0;
@@ -1853,7 +1853,8 @@ export class HUDController {
         btn.dataset.top = topStr;
         btn.style.top = topStr;
       }
-      const labelTop = opt.id === 'OBJ_B' || opt.id === 'HQ_US' || opt.id === 'HQ_RU' ? 'label-top' : '';
+      const labelTop =
+        opt.id === 'OBJ_B' || opt.id === 'OBJ_F' || opt.id === 'HQ_US' || opt.id === 'HQ_RU' ? 'label-top' : '';
       const cls = `spawn-node ${labelTop} ${opt.owner === 'US' ? 'us' : opt.owner === 'RU' ? 'ru' : ''} ${
         opt.id === this.selectedSpawnId ? 'selected' : ''
       } ${!opt.available ? 'disabled' : ''}`;
@@ -2238,11 +2239,11 @@ export class HUDController {
     // Active Vehicle & Mode Classification
     const v = player.currentVehicle;
     const activeWep = player.getActiveWeapon();
-    const sniperScoped =
-      !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType !== 'lmg' && activeWep.scopeType !== 'javelin';
-    const lmgScoped = !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType === 'lmg';
-    const javelinScoped = !v && player.isAds && Boolean(activeWep.isScoped) && activeWep.scopeType === 'javelin';
-    const anyScoped = sniperScoped || lmgScoped || javelinScoped;
+    // Authentic weapon optics only: M98B uses 3D hollowed scope tube + reticle, M249/others use 3D iron/EOTech sights (zero fake 2D scope overlays!)
+    const sniperScoped = false;
+    const lmgScoped = false;
+    const javelinScoped = false;
+    const anyScoped = false;
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');
@@ -2472,24 +2473,38 @@ export class HUDController {
       }
     }
 
-    // Compact Launcher IR Seeker Bar (FIM-92 Stinger Hip/ADS & FGM-148 Javelin Hip — works in water too!)
-    const showMissileBar = !v && !javelinScoped && Boolean(activeWep.lockTargets);
+    // Compact Seeker Lock Bar (FIM-92 Stinger / FGM-148 Javelin / Aircraft Hold-RMB Multi-Domain Lock)
+    const aircraftLocking = Boolean(v && (v.type === 'jet' || v.type === 'helicopter') && player.airLockHeld);
+    const showMissileBar = (!v && !javelinScoped && Boolean(activeWep.lockTargets)) || aircraftLocking;
     this.setToggle(e.missileLockHud, 'hidden', !showMissileBar);
     if (showMissileBar) {
       const lState = player.lockState;
       const pct = Math.round(player.lockProgress * 100);
-      const isStinger = activeWep.launcherKind === 'stinger';
-      this.setText(e.mlhWeapon, isStinger ? 'FIM-92 STINGER // IR AA' : 'FGM-148 JAVELIN // RMB CLU');
-      this.setText(
-        e.mlhStatus,
-        lState === 'locked'
-          ? `LOCKED: ${player.lockTargetName} — FIRE [LMB]`
-          : lState === 'locking'
-          ? `LOCKING ${pct}% • ${player.lockTargetName}`
-          : isStinger
-          ? 'SEEKING AIRCRAFT (HELIS / JETS)'
-          : 'SEEKING ARMOR / NAVAL'
-      );
+      if (aircraftLocking && v) {
+        const seekerTag = v.type === 'jet' ? 'AGM-65 // SEEKER' : 'AGM-114 // SEEKER';
+        this.setText(e.mlhWeapon, seekerTag);
+        this.setText(
+          e.mlhStatus,
+          lState === 'locked'
+            ? `LOCKED: ${player.lockTargetName} — REL [RMB]`
+            : lState === 'locking'
+            ? `LOCKING ${pct}% • ${player.lockTargetName}`
+            : 'HOLD [RMB] • LAND / SEA / AIR'
+        );
+      } else {
+        const isStinger = activeWep.launcherKind === 'stinger';
+        this.setText(e.mlhWeapon, isStinger ? 'FIM-92 STINGER // IR AA' : 'FGM-148 JAVELIN // RMB CLU');
+        this.setText(
+          e.mlhStatus,
+          lState === 'locked'
+            ? `LOCKED: ${player.lockTargetName} — FIRE [LMB]`
+            : lState === 'locking'
+            ? `LOCKING ${pct}% • ${player.lockTargetName}`
+            : isStinger
+            ? 'SEEKING AIRCRAFT (HELIS / JETS)'
+            : 'SEEKING ARMOR / NAVAL'
+        );
+      }
       this.setToggle(e.missileLockHud, 'locking', lState === 'locking');
       this.setToggle(e.missileLockHud, 'locked', lState === 'locked');
       const mlhW = `${pct}%`;
@@ -2501,7 +2516,9 @@ export class HUDController {
 
     // 3D Screen-Projected IR Seeker Lock-On Target Diamond (clamped away from Javelin CLU side readout!)
     const showLockDiamond =
-      !v && (player.lockState === 'locking' || player.lockState === 'locked') && Boolean(player.lockTargetVehicleId);
+      (!v || aircraftLocking) &&
+      (player.lockState === 'locking' || player.lockState === 'locked') &&
+      Boolean(player.lockTargetVehicleId);
     if (showLockDiamond) {
       camera.viewport.toGlobalToRef(this.viewportW, this.viewportH, this.tmpViewport);
       camera.getViewMatrix().multiplyToRef(camera.getProjectionMatrix(), this.tmpWmTransform);
@@ -2663,8 +2680,15 @@ export class HUDController {
       this.setText(e.tank3pSpeed, String(Math.round(Math.abs(spdKmh))).padStart(2, '0'));
       const isRev = spdKmh < -1.5 || (Math.abs(spdKmh) < 2 && v.throttleInput < -0.15);
       const isFwd = !isRev && (spdKmh > 1.5 || v.throttleInput > 0.15);
-      this.setText(e.tank3pGear, isRev ? 'REV' : isFwd ? 'FWD' : 'NEUT');
-      this.setClass(e.tank3pGear, isRev ? 'gear-pill rev' : isFwd ? 'gear-pill fwd' : 'gear-pill neut');
+      const tankDrifting = Math.abs(v.slipAngleDeg) > 12 && Math.abs(spdKmh) > 14;
+      this.setText(
+        e.tank3pGear,
+        tankDrifting ? `DRIFT ${Math.round(Math.abs(v.slipAngleDeg))}°` : isRev ? 'REV' : isFwd ? 'FWD' : 'NEUT'
+      );
+      this.setClass(
+        e.tank3pGear,
+        tankDrifting ? 'gear-pill turbo' : isRev ? 'gear-pill rev' : isFwd ? 'gear-pill fwd' : 'gear-pill neut'
+      );
       const tank3pSmokeReady = v.cmCooldown <= 0;
       this.setText(e.tank3pSmoke, tank3pSmokeReady ? '[X] SMOKE' : `SMK ${Math.ceil(v.cmCooldown)}S`);
       this.setClass(e.tank3pSmoke, tank3pSmokeReady ? 'smoke-pill ready' : 'smoke-pill cooling');
@@ -2730,7 +2754,11 @@ export class HUDController {
 
       const spdKmh = v.speedKmh;
       this.setText(e.jeepSpeed, String(Math.round(Math.abs(spdKmh))).padStart(2, '0'));
-      if (v.isBoosting) {
+      const jeepDrifting = Math.abs(v.slipAngleDeg) > 12 && Math.abs(spdKmh) > 14;
+      if (jeepDrifting) {
+        this.setText(e.jeepGear, `DRIFT ${Math.round(Math.abs(v.slipAngleDeg))}°`);
+        this.setClass(e.jeepGear, 'gear-pill turbo');
+      } else if (v.isBoosting) {
         this.setText(e.jeepGear, 'TURBO');
         this.setClass(e.jeepGear, 'gear-pill turbo');
       } else {
@@ -2974,8 +3002,8 @@ export class HUDController {
       if (this.lastAirCtrlMode !== desiredAirMode) {
         this.lastAirCtrlMode = desiredAirMode;
         e.heliCtrlBar.innerHTML = isJet
-          ? `<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-ALPHA</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> ${isRuAir ? '30MM' : '20MM'}</span><span><b>RMB</b> ${isRuAir ? 'KH-29' : 'AGM-65'}</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>`
-          : `<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYCLIC</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> 30MM</span><span><b>RMB</b> ${isRuAir ? 'S-8' : 'HYDRA'}</span><span><b>H</b> HOVER</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>`;
+          ? `<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-ALPHA</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> ${isRuAir ? '30MM' : '20MM'}</span><span><b>HOLD RMB</b> LOCK→FIRE</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>`
+          : `<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYCLIC</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> 30MM</span><span><b>HOLD RMB</b> LOCK→FIRE</span><span><b>H</b> HOVER</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>`;
       }
 
       const spdKmh = Math.round(Math.abs(v.speedKmh));
@@ -3389,16 +3417,16 @@ export class HUDController {
   private ensureMinimapGlyphs(): HTMLCanvasElement {
     if (this.minimapGlyphCanvas) return this.minimapGlyphCanvas;
     const c = document.createElement('canvas');
-    c.width = 120; // 6 cols x 20px (A, B, C, D, E, N)
+    c.width = 160; // 8 cols x 20px (A, B, C, D, E, F, G, N)
     c.height = 60; // 3 rows x 20px (neutral, US, RU)
     const g = c.getContext('2d')!;
     const colors = ['#cbd5e1', '#38bdf8', '#ff5a36'];
-    const letters = ['A', 'B', 'C', 'D', 'E'];
+    const letters = ['A', 'B', 'C', 'D', 'E', 'F', 'G'];
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.font = 'bold 11px JetBrains Mono, monospace';
     for (let row = 0; row < 3; row++) {
-      for (let col = 0; col < 5; col++) {
+      for (let col = 0; col < 7; col++) {
         const cx = col * 20 + 10;
         const cy = row * 20 + 10;
         g.fillStyle = 'rgba(7, 12, 18, 0.86)';
@@ -3410,10 +3438,10 @@ export class HUDController {
       }
     }
     g.fillStyle = 'rgba(7, 12, 18, 0.90)';
-    g.fillRect(5 * 20 + 3, 3, 14, 14);
+    g.fillRect(7 * 20 + 3, 3, 14, 14);
     g.fillStyle = '#fbbf24';
     g.font = 'bold 10px JetBrains Mono, monospace';
-    g.fillText('N', 5 * 20 + 10, 10.5);
+    g.fillText('N', 7 * 20 + 10, 10.5);
     this.minimapGlyphCanvas = c;
     return c;
   }
@@ -3436,7 +3464,11 @@ export class HUDController {
     const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
     const isDuel = gameMode === 'duel_1v1';
     const rangeMeters =
-      curV && (curV.type === 'jet' || curV.type === 'helicopter' || isNavalVehicle(curV.type)) ? 265 : 195;
+      curV && (curV.type === 'jet' || curV.type === 'helicopter')
+        ? 460
+        : curV && isNavalVehicle(curV.type)
+        ? 340
+        : 220;
     const scale = half / rangeMeters;
 
     ctx.clearRect(0, 0, S, S);
@@ -3447,7 +3479,7 @@ export class HUDController {
     ctx.translate(half, half);
     ctx.rotate(-headingYaw);
 
-    // Draw real rotated 880m bathymetric terrain, islands, shoals & bridges!
+    // Draw real rotated 1760m bathymetric terrain, islands, shoals & bridges!
     const topo = this.ensureTopoCanvas(terrain);
     const mapPxSize = MAP_SIZE * scale;
     const oxMap = (-MAP_HALF - player.position.x) * scale;
@@ -3459,13 +3491,13 @@ export class HUDController {
     // Tactical range rings
     ctx.strokeStyle = 'rgba(180, 210, 238, 0.16)';
     ctx.lineWidth = 1;
-    for (const r of [60, 120, 180]) {
+    for (const r of [80, 160, 240]) {
       ctx.beginPath();
       ctx.arc(0, 0, r * scale, 0, Math.PI * 2);
       ctx.stroke();
     }
 
-    // Capture Objectives A–E (shown in Conquest; hidden in 1v1 Duel to keep radar razor-clean)
+    // Capture Objectives A–G (shown in Conquest; hidden in 1v1 Duel to keep radar razor-clean)
     const glyphs = this.ensureMinimapGlyphs();
     if (!isDuel) {
       for (const obj of conquest.objectives) {
@@ -3478,7 +3510,7 @@ export class HUDController {
         ctx.stroke();
 
         const colIdx = obj.owner === 'US' ? 1 : obj.owner === 'RU' ? 2 : 0;
-        const letterIdx = obj.def.id.charCodeAt(0) - 65; // 0..4 for A..E
+        const letterIdx = obj.def.id.charCodeAt(0) - 65; // 0..6 for A..G
         ctx.drawImage(glyphs, letterIdx * 20, colIdx * 20, 20, 20, ox - 10, oy - 10, 20, 20);
       }
     }
@@ -3565,7 +3597,7 @@ export class HUDController {
     const northAngle = -headingYaw - Math.PI * 0.5;
     const nx = half + Math.cos(northAngle) * (half - 11);
     const ny = half + Math.sin(northAngle) * (half - 11);
-    ctx.drawImage(glyphs, 5 * 20, 0, 20, 20, nx - 10, ny - 10, 20, 20);
+    ctx.drawImage(glyphs, 7 * 20, 0, 20, 20, nx - 10, ny - 10, 20, 20);
 
     // Player center FOV cone + chevron
     ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
@@ -3632,9 +3664,8 @@ export class HUDController {
     const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
     const isDuel = gameMode === 'duel_1v1';
     const v = player.currentVehicle;
-    const activeWep = player.getActiveWeapon();
-    const isScoped = !v && player.isAds && Boolean(activeWep.isScoped);
-    const javelinScoped = Boolean(isScoped && activeWep.scopeType === 'javelin');
+    const isScoped = false;
+    const javelinScoped = false;
     const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);

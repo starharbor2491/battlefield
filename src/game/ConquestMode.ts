@@ -419,7 +419,7 @@ export class ConquestMode {
     // Majority Ticket Bleed (Classic Battlefield Conquest!)
     const flagDiff = usFlags - ruFlags;
     if (flagDiff !== 0) {
-      this.bleedTimer += dt * Math.abs(flagDiff) * 0.42;
+      this.bleedTimer += dt * Math.abs(flagDiff) * 0.30;
       if (this.bleedTimer >= 1.0) {
         const drop = Math.floor(this.bleedTimer);
         this.bleedTimer -= drop;

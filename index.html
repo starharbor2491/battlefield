@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>BATTLEFIELD: IRON HORIZON — Combined-Arms Conquest</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='10' fill='%230c141d'/%3E%3Ccircle cx='32' cy='32' r='20' fill='none' stroke='%2338bdf8' stroke-width='4'/%3E%3Cpath d='M32 6v12M32 46v12M6 32h12M46 32h12' stroke='%23f59e0b' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='4' fill='%23f59e0b'/%3E%3C/svg%3E" />
-  <meta name="description" content="Combined-arms 3D Battlefield Conquest browser shooter built with Babylon.js: 32-combatant battles across the 880m Iron Archipelago with Tanks, Humvees, Helicopters, Fighter Jets, Patrol Boats, Warships, Submarines, custom loadouts (Bazooka, Stinger, Javelin), destructible cover, and Levolution." />
+  <meta name="description" content="Combined-arms 3D Battlefield Conquest browser shooter built with Babylon.js: 48-combatant battles across 1760m theatres with Tanks, Humvees, Helicopters, Fighter Jets, Patrol Boats, Warships, Submarines, custom loadouts (Bazooka, Stinger, Javelin), destructible cover, and Levolution." />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:ital,wght@0,500;0,600;0,700;0,800;1,700&family=JetBrains+Mono:wght@500;700&family=Rajdhani:wght@500;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
@@ -267,6 +267,7 @@
     <div class="veh-ctrl-dock">
       <div class="veh-ctrl-bar tank-bar">
         <span><b>WASD</b> DRIVE</span>
+        <span><b>SPACE</b> DRIFT</span>
         <span id="tank-3p-lmb-hint"><b>LMB</b> 120MM</span>
         <span><b>RMB</b> COAX</span>
         <span><b>C</b> 1P</span>
@@ -306,6 +307,7 @@
     <div class="veh-ctrl-dock">
       <div class="veh-ctrl-bar jeep-bar">
         <span><b>WASD</b> DRIVE</span>
+        <span><b>SPACE</b> DRIFT</span>
         <span><b>SHIFT</b> TURBO</span>
         <span><b>LMB</b> .50 CAL</span>
         <span><b>C</b> 1P/3P</span>
@@ -484,7 +486,7 @@
       <div class="conquest-bar">
         <div class="team-ticket us">
           <span class="team-tag">US</span>
-          <span class="ticket-num" id="hud-tickets-us">250</span>
+          <span class="ticket-num" id="hud-tickets-us">450</span>
           <div class="ticket-progress"><div id="hud-bar-us" style="width:100%"></div></div>
         </div>
 
@@ -492,7 +494,7 @@
 
         <div class="team-ticket ru">
           <div class="ticket-progress"><div id="hud-bar-ru" style="width:100%"></div></div>
-          <span class="ticket-num" id="hud-tickets-ru">250</span>
+          <span class="ticket-num" id="hud-tickets-ru">450</span>
           <span class="team-tag">RU</span>
         </div>
       </div>
@@ -888,7 +890,7 @@
   <div id="loading-screen">
     <div class="loading-backdrop"></div>
     <div class="loading-content">
-      <div class="loading-kicker">OPERATION IRON ARCHIPELAGO // CONQUEST LARGE 32P</div>
+      <div class="loading-kicker">OPERATION IRON ARCHIPELAGO // CONQUEST LARGE 48P</div>
       <h1 class="loading-title">BATTLEFIELD<span>IRON HORIZON</span></h1>
       <div class="loading-bar-wrap">
         <div class="loading-bar-track"><div id="loading-bar-fill"></div></div>
@@ -898,9 +900,9 @@
         </div>
       </div>
       <div class="loading-briefing">
-        <div class="brief-item"><span>ARCHIPELAGO</span>Battle across 7 bridge-linked islands &amp; open straits (880m × 880m) to control A–E.</div>
+        <div class="brief-item"><span>ARCHIPELAGO</span>Battle across 11 bridge-linked islands &amp; open straits (1760m × 1760m) to control A–G.</div>
         <div class="brief-item"><span>LAND • SEA • AIR</span>Command Tanks, Humvees, Helicopters, Fighter Jets, Patrol Boats, Warships &amp; Submarines.</div>
-        <div class="brief-item"><span>LEVOLUTION</span>Destroy the 45m Comm Tower supports at Tower Ridge (E) to topple it live.</div>
+        <div class="brief-item"><span>LEVOLUTION</span>Destroy the flagship strategic support structure in each 1760m theatre to topple it live.</div>
       </div>
     </div>
   </div>
@@ -911,28 +913,28 @@
     <div class="menu-panel">
       <div class="menu-eyebrow">TASK FORCE IRON // COMBINED-ARMS CONQUEST &amp; 1V1 P2P</div>
       <h1 class="menu-logo">BATTLEFIELD<span class="logo-sub">IRON HORIZON</span></h1>
-      <p class="menu-tagline">32-combatant Conquest Large &amp; direct browser-to-browser 1v1 P2P across three 880m theatres. Land, Air &amp; Naval combat with AI Fighter Jets, custom loadouts, destructible cover &amp; Comm Tower Levolution.</p>
+      <p class="menu-tagline">48-combatant Conquest Large &amp; direct browser-to-browser 1v1 P2P across three 1760m theatres. Land, Air &amp; Naval combat with AI Fighter Jets, drifting armor, custom loadouts, destructible cover &amp; Levolution.</p>
 
       <div class="menu-map-picker" id="menu-map-picker">
         <button type="button" class="menu-map-card active" data-map-id="iron_archipelago">
           <span class="mmc-pip mmc-pip-temp"></span>
           <span class="mmc-body">
             <span class="mmc-name">IRON ARCHIPELAGO</span>
-            <span class="mmc-sub">VOLCANIC ISLANDS • 6 BRIDGES</span>
+            <span class="mmc-sub">11 ISLANDS • 14 BRIDGES</span>
           </span>
         </button>
         <button type="button" class="menu-map-card" data-map-id="frostbite_fjord">
           <span class="mmc-pip mmc-pip-arctic"></span>
           <span class="mmc-body">
             <span class="mmc-name">FROSTBITE FJORD</span>
-            <span class="mmc-sub">ARCTIC GLACIER • ICEBERGS</span>
+            <span class="mmc-sub">ICE SHELF • SUB PEN</span>
           </span>
         </button>
         <button type="button" class="menu-map-card" data-map-id="crimson_canyon">
           <span class="mmc-pip mmc-pip-desert"></span>
           <span class="mmc-body">
             <span class="mmc-name">CRIMSON CANYON</span>
-            <span class="mmc-sub">RED-ROCK REFINERY • 8 BRIDGES</span>
+            <span class="mmc-sub">HYDRO DAM • MESA DELTA</span>
           </span>
         </button>
       </div>
@@ -989,15 +991,15 @@
           <div><kbd>LMB</kbd><kbd>RMB</kbd><kbd>V</kbd><kbd>SCROLL</kbd> Fire (Land &amp; Swim) / Aim / Zoom</div>
           <div><kbd>1–4</kbd><kbd>G</kbd><kbd>F</kbd> Weapons / Launcher / Gadget / Frag / C4</div>
           <div><kbd>Q</kbd><kbd>E</kbd><kbd>TAB</kbd><kbd>P</kbd> Spot / Vehicle / Score / Pause</div>
-          <div class="ctrl-wide"><b>VEHICLES &amp; NAVAL:</b> <kbd>C</kbd> 1P/Periscope • <kbd>ALT</kbd> 360° • <kbd>T</kbd> FLIR • Sub <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Dive • <kbd>X</kbd> Smoke/Decoys</div>
-          <div class="ctrl-wide"><b>AIRCRAFT:</b> Heli <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Coll, <kbd>H</kbd> Hover • Jet <kbd>W</kbd>/<kbd>S</kbd> Thr, <kbd>A</kbd>/<kbd>D</kbd> Roll, <kbd>SHIFT</kbd> Hi-Alpha • Bailout <kbd>SPACE</kbd> Chute</div>
+          <div class="ctrl-wide"><b>VEHICLES &amp; NAVAL:</b> <kbd>SPACE</kbd> Drift • <kbd>C</kbd> 1P/Periscope • <kbd>ALT</kbd> 360° • <kbd>T</kbd> FLIR • Sub <kbd>SHIFT</kbd>/<kbd>CTRL</kbd> Dive • <kbd>X</kbd> Smoke</div>
+          <div class="ctrl-wide"><b>AIRCRAFT:</b> Hold <kbd>RMB</kbd> Lock -&gt; Release Fire (Land/Sea/Air) • Heli <kbd>H</kbd> Hover • Jet <kbd>W</kbd>/<kbd>S</kbd> Thr, <kbd>SHIFT</kbd> Hi-Alpha • Eject <kbd>E</kbd></div>
         </div>
       </div>
     </div>
 
     <div class="menu-live-badge">
       <span class="live-dot"></span>
-      LIVE 32P SKIRMISH IN PROGRESS — <span id="menu-live-map-name">IRON ARCHIPELAGO</span>
+      LIVE 48P SKIRMISH IN PROGRESS — <span id="menu-live-map-name">IRON ARCHIPELAGO</span>
     </div>
   </div>
 
@@ -1113,13 +1115,13 @@
   <div id="deploy-screen" class="hidden">
     <div class="deploy-top-bar">
       <div class="deploy-map-info">
-        <span class="deploy-mode">CONQUEST LARGE • 880M</span>
+        <span class="deploy-mode">CONQUEST LARGE • 1760M</span>
         <span class="deploy-map-name">IRON ARCHIPELAGO</span>
       </div>
       <div class="deploy-tickets">
-        <span class="dt-us">US <strong id="deploy-tickets-us">250</strong></span>
+        <span class="dt-us">US <strong id="deploy-tickets-us">450</strong></span>
         <span class="dt-vs">VS</span>
-        <span class="dt-ru"><strong id="deploy-tickets-ru">250</strong> RU</span>
+        <span class="dt-ru"><strong id="deploy-tickets-ru">450</strong> RU</span>
       </div>
       <div class="deploy-header-right">
         <div class="deploy-spawn-hint" id="deploy-selected-label">SPAWN POINT: US NAVAL BASE</div>
@@ -1165,8 +1167,8 @@
             <div class="dlb-options" id="loadout-primary-opts">
               <button type="button" class="dlb-btn" data-primary="m416" title="M416 Carbine — 750 RPM balanced assault rifle with EOTech holo">M416</button>
               <button type="button" class="dlb-btn" data-primary="mp7" title="MP5SD Tactical SMG — 900 RPM high-mobility suppressed CQB">MP5SD</button>
-              <button type="button" class="dlb-btn" data-primary="m249" title="M249 SAW LMG — 100-round belt + 1.8x–6x M145 optical scope">M249</button>
-              <button type="button" class="dlb-btn" data-primary="m98b" title="M98B .338 Lapua — High-velocity bolt sniper + 3x–16x optic">M98B</button>
+              <button type="button" class="dlb-btn" data-primary="m249" title="M249 SAW LMG — 100-round belt • Iron sights + tight ADS bloom">M249</button>
+              <button type="button" class="dlb-btn" data-primary="m98b" title="M98B .338 Lapua — High-velocity bolt sniper + 3D mil-dot scope">M98B</button>
             </div>
             <button type="button" id="btn-loadout-reset" class="dlb-reset-btn" title="Restore Class Default Loadout">RESET</button>
           </div>
@@ -1177,7 +1179,7 @@
               <button type="button" class="dlb-btn" data-launcher="rpg7" title="RPG-7V2 — Heavy unguided HEAT anti-armor &amp; demolition warhead">RPG-7</button>
               <button type="button" class="dlb-btn" data-launcher="bazooka" title="M9A1 Bazooka — High-velocity direct-fire anti-armor rocket">BAZOOKA</button>
               <button type="button" class="dlb-btn" data-launcher="stinger" title="FIM-92 Stinger — IR homing surface-to-air anti-aircraft missile">STINGER</button>
-              <button type="button" class="dlb-btn" data-launcher="javelin" title="FGM-148 Javelin — Thermal CLU top-attack lock-on anti-tank &amp; anti-ship ATGM">JAVELIN</button>
+              <button type="button" class="dlb-btn" data-launcher="javelin" title="FGM-148 Javelin — Top-attack lock-on anti-tank &amp; anti-ship ATGM">JAVELIN</button>
             </div>
           </div>
           <div class="dlb-row">
@@ -1199,8 +1201,8 @@
             <span class="dsh-hint">LIVE AVAILABILITY • CLICK TO TARGET ON MAP</span>
           </div>
           <div class="deploy-veh-bar" id="deploy-veh-bar">
-            <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank" title="Deploy directly into M1A2 Abrams Main Battle Tank at US Base">■ M1A2 <b id="veh-cnt-tank">2</b></button>
-            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep" title="Deploy directly into M1151 Humvee Scout (.50 Cal + Turbo) at US Base">▲ HUMVEE <b id="veh-cnt-jeep">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank" title="Deploy directly into M1A2 Abrams Main Battle Tank at US Base">■ M1A2 <b id="veh-cnt-tank">3</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep" title="Deploy directly into M1151 Humvee Scout (.50 Cal + Turbo) at US Base">▲ HUMVEE <b id="veh-cnt-jeep">2</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli" title="Deploy directly into AH-64D Apache Attack Helicopter at US Base">✕ APACHE <b id="veh-cnt-heli">1</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet" title="Deploy directly into F-16C Fighting Falcon on Airfield D Runway">✈ F-16C <b id="veh-cnt-jet">1</b></button>
             <button class="veh-deploy-btn naval-btn" data-spawn="VEH_BOAT" id="veh-btn-boat" title="Deploy directly into RCB-90 Fast Patrol Boat at US Pier"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10.5,10 6,7.8 1.5,10"/></svg> BOAT <b id="veh-cnt-boat">1</b></button>
@@ -1226,12 +1228,12 @@
     <div class="sb-panel">
       <div class="sb-header">
         <div>
-          <div class="sb-mode">CONQUEST LARGE // 32 COMBATANTS</div>
+          <div class="sb-mode">CONQUEST LARGE // 48 COMBATANTS</div>
           <div class="sb-map">IRON ARCHIPELAGO</div>
         </div>
         <div class="sb-ticket-summary">
-          <span class="sb-us">US COALITION <strong id="sb-us-tickets">250</strong></span>
-          <span class="sb-ru"><strong id="sb-ru-tickets">250</strong> RU OPPOSITION</span>
+          <span class="sb-us">US COALITION <strong id="sb-us-tickets">450</strong></span>
+          <span class="sb-ru"><strong id="sb-ru-tickets">450</strong> RU OPPOSITION</span>
         </div>
       </div>
       <div class="sb-columns">
@@ -1241,7 +1243,7 @@
           <div class="sb-rows" id="sb-rows-us"></div>
         </div>
         <div class="sb-team-col">
-          <div class="sb-team-head ru">RU OPPOSITION (16)</div>
+          <div class="sb-team-head ru">RU OPPOSITION (32)</div>
           <div class="sb-table-head"><span>SOLDIER</span><span>CLASS</span><span>K</span><span>D</span><span>CAP</span><span>SCORE</span></div>
           <div class="sb-rows" id="sb-rows-ru"></div>
         </div>
@@ -1326,8 +1328,8 @@
         </div>
         <div class="ctrl-ref-pane hidden" data-cpane="armor">
           <div class="ctrl-ref-row"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Drive &amp; Steer Hull</span></div>
+          <div class="ctrl-ref-row"><span><kbd>SPACE</kbd> / <kbd>SHIFT</kbd></span><span>Handbrake Drift Slide / Humvee Turbo Boost</span></div>
           <div class="ctrl-ref-row"><span><kbd>LMB</kbd> / <kbd>RMB</kbd></span><span>120/125mm Cannon (Tank) or .50 Cal (Humvee) / Coax</span></div>
-          <div class="ctrl-ref-row"><span><kbd>SHIFT</kbd></span><span>Humvee Turbo Boost</span></div>
           <div class="ctrl-ref-row"><span><kbd>C</kbd> / <kbd>T</kbd></span><span>Toggle 1P Gunner Optic / White-Hot FLIR Thermal</span></div>
           <div class="ctrl-ref-row"><span><kbd>ALT</kbd> / <kbd>SCROLL</kbd></span><span>360° Free-Look Orbit / Optic &amp; Chase Zoom</span></div>
           <div class="ctrl-ref-row"><span><kbd>X</kbd> / <kbd>E</kbd></span><span>Deploy IR Smoke Screen / Exit Vehicle</span></div>
@@ -1336,9 +1338,9 @@
           <div class="ctrl-ref-row"><span><kbd>SHIFT</kbd>/<kbd>CTRL</kbd> (Heli)</span><span>Collective Ascend / Descend • <kbd>H</kbd> Hover Assist</span></div>
           <div class="ctrl-ref-row"><span><kbd>W</kbd><kbd>S</kbd> / <kbd>A</kbd><kbd>D</kbd> (Jet)</span><span>Afterburner Throttle / Aileron Roll • <kbd>SHIFT</kbd> High-Alpha</span></div>
           <div class="ctrl-ref-row"><span><kbd>MOUSE</kbd> / <kbd>R</kbd>+Mouse</span><span>360° Pitch &amp; Yaw Flight Cursor / Mouse Roll</span></div>
-          <div class="ctrl-ref-row"><span><kbd>LMB</kbd> / <kbd>RMB</kbd></span><span>20/30mm Autocannon / Hydra Rockets or AGM-65/Kh-29</span></div>
+          <div class="ctrl-ref-row"><span><kbd>LMB</kbd> / Hold <kbd>RMB</kbd></span><span>20/30mm Autocannon / Lock -&gt; Release Fire Missile (Land/Sea/Air)</span></div>
           <div class="ctrl-ref-row"><span><kbd>X</kbd> / <kbd>C</kbd> / <kbd>ALT</kbd></span><span>Chaff &amp; Flares / 1P Cockpit / 360° Free-Look</span></div>
-          <div class="ctrl-ref-row"><span><kbd>E</kbd> then <kbd>SPACE</kbd></span><span>Momentum-Preserving Eject (Rendezook!) / Optional Chute</span></div>
+          <div class="ctrl-ref-row"><span><kbd>E</kbd> then <kbd>SPACE</kbd></span><span>Orientation-Preserving Eject (Rendezook!) / Optional Chute</span></div>
         </div>
         <div class="ctrl-ref-pane hidden" data-cpane="naval">
           <div class="ctrl-ref-row"><span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span>Helm Ahead/Astern &amp; Rudder Turn</span></div>

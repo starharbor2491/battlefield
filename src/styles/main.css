@@ -1840,18 +1840,18 @@ html, body {
 
 .objective-pills {
   display: flex;
-  gap: 6px;
+  gap: 4px;
 }
 
 .obj-pill {
-  width: 24px;
-  height: 24px;
+  width: 22px;
+  height: 22px;
   display: flex;
   align-items: center;
   justify-content: center;
   font-family: var(--font-display);
   font-weight: 800;
-  font-size: 14px;
+  font-size: 13px;
   border: 1.5px solid rgba(255, 255, 255, 0.32);
   background: rgba(30, 41, 59, 0.85);
   color: #cbd5e1;
@@ -2259,13 +2259,14 @@ html, body {
   background: rgba(105, 16, 14, 0.90);
 }
 
-/* Compact Launcher IR Seeker HUD Strip (widened to 340px with single-line non-wrapping status!) */
+/* Compact Launcher IR Seeker HUD Strip (single-line non-wrapping status!) */
 #missile-lock-hud {
   position: absolute;
   bottom: 32%;
   left: 50%;
   transform: translateX(-50%);
-  width: 340px;
+  width: 440px;
+  max-width: 92vw;
   background: rgba(7, 14, 22, 0.88);
   border: 1px solid rgba(56, 189, 248, 0.48);
   border-top: 2px solid var(--amber-bright);
