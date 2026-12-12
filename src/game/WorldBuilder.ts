@@ -5186,51 +5186,7 @@ export class WorldBuilder {
 
     // Distance-cull island meadow grass (>115m), shrubs (>155m), smoke plumes (>285m) & above-water props when deep underwater!
     if (camPos) {
-      const deepSubmerged = camPos.y < -4.2;
-      if (deepSubmerged !== this.lastSubmergedCull) {
-        this.lastSubmergedCull = deepSubmerged;
-        for (let i = 0; i < this.aboveWaterWorldMeshes.length; i++) {
-          const m = this.aboveWaterWorldMeshes[i];
-          if (m && !m.isDisposed()) m.setEnabled(!deepSubmerged);
-        }
-      }
-      for (let i = 0; i < this.grassIslandChunks.length; i++) {
-        const g = this.grassIslandChunks[i];
-        const dx = camPos.x - g.cx;
-        const dz = camPos.z - g.cz;
-        const maxD = g.cullR + 115;
-        const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 145;
-        if (g.mesh.isEnabled() !== show) g.mesh.setEnabled(show);
-      }
-      for (let i = 0; i < this.shrubIslandChunks.length; i++) {
-        const s = this.shrubIslandChunks[i];
-        const dx = camPos.x - s.cx;
-        const dz = camPos.z - s.cz;
-        const maxD = s.cullR + 155;
-        const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 210;
-        if (s.mesh.isEnabled() !== show) s.mesh.setEnabled(show);
-      }
-      for (let i = 0; i < this.distantTrunkChunks.length; i++) {
-        const t = this.distantTrunkChunks[i];
-        const dx = camPos.x - t.cx;
-        const dz = camPos.z - t.cz;
-        const maxD = t.cullR + 260;
-        const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 280;
-        if (t.mesh.isEnabled() !== show) t.mesh.setEnabled(show);
-      }
-      for (let i = 0; i < this.ambientPlumes.length; i++) {
-        const p = this.ambientPlumes[i];
-        const dSq = Vector3.DistanceSquared(camPos, p.pos);
-        if (p.active && (deepSubmerged || dSq > 310 * 310)) {
-          p.active = false;
-          p.smoke.emitRate = 0;
-          p.fire.emitRate = 0;
-        } else if (!p.active && !deepSubmerged && dSq < 275 * 275) {
-          p.active = true;
-          p.smoke.emitRate = 25;
-          p.fire.emitRate = 20;
-        }
-      }
+      this.updateDistanceCulling(camPos);
     }
 
     const jet = this.ambientF15;
@@ -5265,6 +5221,54 @@ export class WorldBuilder {
         jet.active = false;
         jet.root.setEnabled(false);
         jet.cooldown = 34 + Math.random() * 22;
+      }
+    }
+  }
+
+  public updateDistanceCulling(camPos: Vector3): void {
+    const deepSubmerged = camPos.y < -4.2;
+    if (deepSubmerged !== this.lastSubmergedCull) {
+      this.lastSubmergedCull = deepSubmerged;
+      for (let i = 0; i < this.aboveWaterWorldMeshes.length; i++) {
+        const m = this.aboveWaterWorldMeshes[i];
+        if (m && !m.isDisposed()) m.setEnabled(!deepSubmerged);
+      }
+    }
+    for (let i = 0; i < this.grassIslandChunks.length; i++) {
+      const g = this.grassIslandChunks[i];
+      const dx = camPos.x - g.cx;
+      const dz = camPos.z - g.cz;
+      const maxD = g.cullR + 115;
+      const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 145;
+      if (g.mesh.isEnabled() !== show) g.mesh.setEnabled(show);
+    }
+    for (let i = 0; i < this.shrubIslandChunks.length; i++) {
+      const s = this.shrubIslandChunks[i];
+      const dx = camPos.x - s.cx;
+      const dz = camPos.z - s.cz;
+      const maxD = s.cullR + 155;
+      const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 210;
+      if (s.mesh.isEnabled() !== show) s.mesh.setEnabled(show);
+    }
+    for (let i = 0; i < this.distantTrunkChunks.length; i++) {
+      const t = this.distantTrunkChunks[i];
+      const dx = camPos.x - t.cx;
+      const dz = camPos.z - t.cz;
+      const maxD = t.cullR + 260;
+      const show = !deepSubmerged && dx * dx + dz * dz < maxD * maxD && camPos.y < 280;
+      if (t.mesh.isEnabled() !== show) t.mesh.setEnabled(show);
+    }
+    for (let i = 0; i < this.ambientPlumes.length; i++) {
+      const p = this.ambientPlumes[i];
+      const dSq = Vector3.DistanceSquared(camPos, p.pos);
+      if (p.active && (deepSubmerged || dSq > 310 * 310)) {
+        p.active = false;
+        p.smoke.emitRate = 0;
+        p.fire.emitRate = 0;
+      } else if (!p.active && !deepSubmerged && dSq < 275 * 275) {
+        p.active = true;
+        p.smoke.emitRate = 25;
+        p.fire.emitRate = 20;
       }
     }
   }

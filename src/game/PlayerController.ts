@@ -2088,7 +2088,7 @@ export class PlayerController {
     const aimDir = this.tmpRay.direction;
     const maxRange = 1450;
     const lockDuration = 0.60;
-    const coneCos = Math.cos((22 * Math.PI) / 180);
+    const coneCos = Math.cos((16 * Math.PI) / 180);
 
     let bestVeh: VehicleInstance | null = null;
     let bestScore = -1;
@@ -2390,20 +2390,31 @@ export class PlayerController {
           this.airLockHeld = true;
           this.updateAircraftMissileLock(dt, v);
         } else {
-          if (this.prevMouseRightInAir && !this.isFreeLooking && this.lockState === 'locked' && this.lockTargetVehicleId) {
-            const aimToLocked = this.lockTargetPos.subtract(v.position);
-            if (aimToLocked.lengthSquared() > 1e-4) aimToLocked.normalize();
-            const firedSec = this.vehicles.fireVehicleSecondary(
-              v,
-              'player',
-              this.stats.team,
-              true,
-              aimToLocked,
-              this.lockTargetPos,
-              this.lockTargetVehicleId
-            );
-            if (firedSec) {
-              this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimToLocked, v.name, v.type, true);
+          if (!this.isFreeLooking && v.secondaryCooldown <= 0 && v.rocketsAmmo > 0) {
+            if (this.prevMouseRightInAir && !rmbNow && this.lockState === 'locked' && this.lockTargetVehicleId) {
+              const aimToLocked = this.lockTargetPos.subtract(v.position);
+              if (aimToLocked.lengthSquared() > 1e-4) aimToLocked.normalize();
+              const firedSec = this.vehicles.fireVehicleSecondary(
+                v,
+                'player',
+                this.stats.team,
+                true,
+                aimToLocked,
+                this.lockTargetPos,
+                this.lockTargetVehicleId
+              );
+              if (firedSec) {
+                this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimToLocked, v.name, v.type, true);
+              }
+            } else if (this.prevMouseRightInAir && !rmbNow && this.lockState === 'locking' && this.lockTargetVehicleId) {
+              // Early release while acquiring lock cancels safely without wasting ammo
+            } else if (!rmbNow && ((this.prevMouseRightInAir && !this.lockTargetVehicleId) || (!this.prevMouseRightInAir && this.mouseRightQueued))) {
+              const targetPt = this.computeCrosshairTargetPoint(320);
+              const aimDir = this.tmpRay.direction;
+              const firedSec = this.vehicles.fireVehicleSecondary(v, 'player', this.stats.team, true, aimDir, targetPt);
+              if (firedSec) {
+                this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimDir, v.name, v.type, true);
+              }
             }
           }
           if (!rmbNow || v.secondaryCooldown > 0 || v.rocketsAmmo <= 0) {

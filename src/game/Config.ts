@@ -302,7 +302,7 @@ export const MAPS: Record<MapId, MapDef> = {
   iron_archipelago: {
     id: 'iron_archipelago',
     name: 'IRON ARCHIPELAGO',
-    subtitle: '1760M PACIFIC ISLAND CHAIN • 11 ISLANDS • 10 BRIDGES',
+    subtitle: '1760M PACIFIC ISLAND CHAIN • 11 ISLANDS • 14 BRIDGES',
     tagline: 'Sweeping Pacific volcanic chain, 7 fortified sectors, drydocks, coastal batteries & deep shipping lanes.',
     biome: 'temperate',
     accentHex: '#38bdf8',

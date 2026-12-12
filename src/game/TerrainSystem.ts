@@ -192,6 +192,21 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
             vec3 c = max(srgb, vec3(0.0));
             return c * (c * (c * 0.305306011 + 0.682171111) + 0.012522878);
           }
+
+          float bfHash2(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          }
+
+          float bfValueNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            float a = bfHash2(i);
+            float b = bfHash2(i + vec2(1.0, 0.0));
+            float c = bfHash2(i + vec2(0.0, 1.0));
+            float d = bfHash2(i + vec2(1.0, 1.0));
+            return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+          }
         `,
         CUSTOM_FRAGMENT_UPDATE_ALBEDO: `
           vec2 bfMapUv = (vBfWorldPos.xz / bfMapSize) + 0.5;
@@ -203,8 +218,10 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
           float macroWave = sin(vBfWorldPos.x * 0.029) * cos(vBfWorldPos.z * 0.024)
                           + 0.5 * sin(vBfWorldPos.x * 0.071 + vBfWorldPos.z * 0.063);
           float macroVar = 0.82 + 0.22 * macroWave;
-          // Crisp near-field micro-detail grain for ground-level infantry sharpness
-          float microGrain = 0.94 + 0.12 * sin(vBfWorldPos.x * 3.7 + vBfWorldPos.z * 2.9) * cos(vBfWorldPos.x * 2.3 - vBfWorldPos.z * 4.1);
+          // Aperiodic 2-octave value-noise micro-grain for ground-level sharpness without sand/snow grid tiling
+          float mgN1 = bfValueNoise(vBfWorldPos.xz * 1.15);
+          float mgN2 = bfValueNoise(vBfWorldPos.xz * 3.45 + vec2(19.3, 47.1));
+          float microGrain = 0.94 + 0.11 * ((mgN1 * 0.65 + mgN2 * 0.35) - 0.5) * 2.0;
 
           // Compute all splat weights FIRST so flat meadow/water fragments branch-skip unused mud/asphalt/rock texture fetches!
           float slopeFactor = 1.0 - smoothstep(0.72, 0.95, clamp(vBfWorldNorm.y, 0.0, 1.0));

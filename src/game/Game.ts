@@ -1804,6 +1804,7 @@ export class BattlefieldGame {
       }
 
       const preCamX = this.camera.position.x;
+      const preCamY = this.camera.position.y;
       const preCamZ = this.camera.position.z;
       this.vehicles.update(dt, allSoldiers, this.camera.position, isZoomed);
       if (this.gameMode !== 'duel_1v1') {
@@ -1962,11 +1963,15 @@ export class BattlefieldGame {
         }
       }
 
-      // Only re-run vehicle visibility when camera jumped/zoom-toggled since vehicles.update() (eliminates duplicate loop!)
-      const camJumpSq = (this.camera.position.x - preCamX) ** 2 + (this.camera.position.z - preCamZ) ** 2;
+      // Only re-run vehicle & vegetation visibility when camera jumped/zoom-toggled since update() (eliminates duplicate loop & frame-1 deploy pop!)
+      const camJumpSq =
+        (this.camera.position.x - preCamX) ** 2 +
+        (this.camera.position.y - preCamY) ** 2 +
+        (this.camera.position.z - preCamZ) ** 2;
       const nowZoomed = this.camera.fov < 0.72;
       if (camJumpSq > 64 || nowZoomed !== isZoomed) {
         this.vehicles.refreshVisibility(this.camera.position, nowZoomed);
+        this.world.updateDistanceCulling(this.camera.position);
       }
     }
   }
@@ -2234,6 +2239,8 @@ export class BattlefieldGame {
         this.player.velocity.set(0, 0, 0);
         this.player.yaw = yaw;
         this.player.pitch = pitch;
+        this.vehicles.refreshVisibility(this.player.position, this.camera.fov < 0.72);
+        this.world.updateDistanceCulling(this.player.position);
       },
       healPlayer: () => {
         this.deathRecapTimer = 0;
@@ -2559,6 +2566,7 @@ export class BattlefieldGame {
         this.camera.position.set(x, y, z);
         this.camera.setTarget(new Vector3(tx, ty, tz));
         this.vehicles.refreshVisibility(this.camera.position, this.camera.fov < 0.72);
+        this.world.updateDistanceCulling(this.camera.position);
       },
       spawnImpactDemo: (x: number, y: number, z: number, kind: 'dirt' | 'metal' | 'blood' | 'concrete' = 'metal') => {
         this.vfx.spawnImpact(new Vector3(x, y, z), Vector3.Up(), kind);
@@ -2683,6 +2691,10 @@ export class BattlefieldGame {
           v.velocity.set(0, 0, 0);
         }
         v.root.position.copyFrom(v.position);
+        if (v === this.player.currentVehicle) {
+          this.player.syncVehicleCamera(yaw, 0);
+          this.world.updateDistanceCulling(v.position);
+        }
         return true;
       },
       renderOnly: () => {

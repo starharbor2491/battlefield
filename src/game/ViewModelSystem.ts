@@ -1061,7 +1061,7 @@ export class ViewModelSystem {
     const invWepRoot = inst.root.getWorldMatrix().clone().invert();
     const byMat = new Map<any, Mesh[]>();
     let wepPartIdx = 0;
-    let scopeOpticsInfo: { cx: number; cy: number; minZ: number; maxZ: number; boreR: number } | null = null;
+    let scopeOpticsInfo: { cx: number; cy: number; minZ: number; maxZ: number; boreR: number; rearMinR: number; rearMaxR: number } | null = null;
     for (const m of inst.meshes) {
       if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
       if (m.skeleton) {
@@ -1101,6 +1101,9 @@ export class ViewModelSystem {
       cleanVd.transform(relMat);
       if (def.id === 'm98b' && m.name.toLowerCase().includes('scope') && cleanVd.positions) {
         const tp = cleanVd.positions;
+        for (let vi = 1; vi < tp.length; vi += 3) {
+          tp[vi] += 0.0075;
+        }
         let minZ = Infinity;
         let maxZ = -Infinity;
         for (let vi = 2; vi < tp.length; vi += 3) {
@@ -1133,20 +1136,27 @@ export class ViewModelSystem {
           const fCx = fCount > 0 ? fSumX / fCount : rCx;
           const fCy = fCount > 0 ? fSumY / fCount : rCy;
           const cx = (rCx + fCx) * 0.5;
-          const cy = (rCy + fCy) * 0.5 + 0.0018;
+          const cy = (rCy + fCy) * 0.5 + 0.0024;
           let sumDist = 0;
           let dCount = 0;
+          let minRearDist = Infinity;
+          let maxRearDist = 0;
           for (let vi = 0; vi < tp.length; vi += 3) {
-            if (tp[vi + 2] <= minZ + 0.024) {
-              const d = Math.hypot(tp[vi] - cx, tp[vi + 1] - cy);
-              if (d > 0.004 && d < 0.045) {
-                sumDist += d;
-                dCount++;
-              }
+            const z = tp[vi + 2];
+            const d = Math.hypot(tp[vi] - cx, tp[vi + 1] - cy);
+            if (z <= minZ + 0.024 && d > 0.004 && d < 0.045) {
+              sumDist += d;
+              dCount++;
+            }
+            if (z <= minZ + 0.010 && d > 0.004 && d < 0.045) {
+              if (d < minRearDist) minRearDist = d;
+              if (d > maxRearDist) maxRearDist = d;
             }
           }
           const boreR = dCount > 0 ? Math.max(0.010, Math.min(0.022, (sumDist / dCount) * 0.82)) : 0.015;
-          scopeOpticsInfo = { cx, cy, minZ, maxZ, boreR };
+          const rearMinR = Number.isFinite(minRearDist) ? Math.max(0.010, Math.min(0.0138, minRearDist)) : boreR;
+          const rearMaxR = maxRearDist > 0 ? Math.max(rearMinR + 0.003, Math.min(0.0175, maxRearDist)) : rearMinR + 0.005;
+          scopeOpticsInfo = { cx, cy, minZ, maxZ, boreR, rearMinR, rearMaxR };
         }
       }
       // glTF meshes are raw CCW under __root__.scaling.z = -1 (det < 0): scaling mirrors CCW -> CW (Babylon LH front),
@@ -1253,6 +1263,37 @@ export class ViewModelSystem {
       retDisc.isPickable = false;
       retDisc.alwaysSelectAsActiveMesh = true;
       collectedMeshes.push(retDisc);
+
+      const baffleMat = new PBRMaterial(`fp_sniper_baffle_mat_${def.id}`, this.scene);
+      baffleMat.albedoColor = new Color3(0.02, 0.022, 0.026);
+      baffleMat.metallic = 0.12;
+      baffleMat.roughness = 0.85;
+      baffleMat.backFaceCulling = false;
+      const bIn = scopeOpticsInfo.rearMinR * 1.00;
+      const bOut = scopeOpticsInfo.rearMaxR * 0.96;
+      const baffle = MeshBuilder.CreateLathe(
+        `fp_sniper_baffle_${def.id}`,
+        {
+          shape: [
+            new Vector3(bIn, 0, 0),
+            new Vector3(bOut, 0, 0),
+            new Vector3(bOut, 0.009, 0),
+            new Vector3(bIn, 0.009, 0),
+            new Vector3(bIn, 0, 0),
+          ],
+          tessellation: 32,
+          sideOrientation: Mesh.DOUBLESIDE,
+        },
+        this.scene
+      );
+      baffle.parent = inst.root;
+      baffle.position.set(scopeOpticsInfo.cx, scopeOpticsInfo.cy, scopeOpticsInfo.minZ - 0.0004);
+      baffle.rotation.x = Math.PI / 2;
+      baffle.material = baffleMat;
+      baffle.renderingGroupId = 2;
+      baffle.isPickable = false;
+      baffle.alwaysSelectAsActiveMesh = true;
+      collectedMeshes.push(baffle);
     }
 
     // Mount real EOTech holographic sight GLB flush on measured top Picatinny rail for HK416 & MP5SD!
@@ -1396,7 +1437,7 @@ export class ViewModelSystem {
     // Exact ADS alignment: hollowed M98B 3D scope tube, EOTech 1-MOA red dot on HK416 & MP5SD, and iron sights on others!
     const adsPos =
       scopeOpticsInfo
-        ? new Vector3(-scopeOpticsInfo.cx, -scopeOpticsInfo.cy, -scopeOpticsInfo.minZ + 0.054)
+        ? new Vector3(-scopeOpticsInfo.cx, -scopeOpticsInfo.cy, -scopeOpticsInfo.minZ + 0.058)
         : opticReticleLocalY !== null
         ? new Vector3(0.0, -opticReticleLocalY, 0.34)
         : def.category === 'pistol'

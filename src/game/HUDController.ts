@@ -1717,11 +1717,11 @@ export class HUDController {
       const nearUsHq = Math.hypot(v.position.x - HQ_SPAWNS.US.x, v.position.z - HQ_SPAWNS.US.z) < 42;
       const nearRuHq = Math.hypot(v.position.x - HQ_SPAWNS.RU.x, v.position.z - HQ_SPAWNS.RU.z) < 42;
       if (nearUsHq) {
-        if (v.type === 'helicopter') { px += 30; py -= 24; }
+        if (v.type === 'helicopter') { px += 26; py -= 40; }
         else if (v.type === 'tank') { px += 28; py += 16; }
         else if (v.type === 'jeep') { px -= 22; py += 20; }
       } else if (nearRuHq) {
-        if (v.type === 'helicopter') { px -= 24; py -= 16; }
+        if (v.type === 'helicopter') { px -= 34; py += 26; }
         else if (v.type === 'tank') { px -= 26; py += 14; }
         else if (v.type === 'jeep') { px += 20; py += 16; }
       } else if (v.type === 'jet' && Math.hypot(v.position.x - OBJECTIVES[3].x, v.position.z - OBJECTIVES[3].z) < 55) {
@@ -2489,7 +2489,7 @@ export class HUDController {
             ? `LOCKED: ${player.lockTargetName} — REL [RMB]`
             : lState === 'locking'
             ? `LOCKING ${pct}% • ${player.lockTargetName}`
-            : 'HOLD [RMB] • LAND / SEA / AIR'
+            : 'SEEKING — REL [RMB] UNGUIDED'
         );
       } else {
         const isStinger = activeWep.launcherKind === 'stinger';
@@ -3002,8 +3002,8 @@ export class HUDController {
       if (this.lastAirCtrlMode !== desiredAirMode) {
         this.lastAirCtrlMode = desiredAirMode;
         e.heliCtrlBar.innerHTML = isJet
-          ? `<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-ALPHA</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> ${isRuAir ? '30MM' : '20MM'}</span><span><b>HOLD RMB</b> LOCK→FIRE</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>`
-          : `<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYCLIC</span><span><b>R+MOUSE</b> ROLL</span><span><b>ALT</b> 360°</span><span><b>LMB</b> 30MM</span><span><b>HOLD RMB</b> LOCK→FIRE</span><span><b>H</b> HOVER</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>`;
+          ? `<span><b>W/S</b> THR</span><span><b>A/D</b> ROLL</span><span><b>SHIFT</b> HI-A</span><span><b>ALT</b> 360°</span><span><b>LMB</b> ${isRuAir ? '30MM' : '20MM'}</span><span><b>RMB</b> LOCK/FIRE</span><span><b>C</b> CAM</span><span><b>E</b> EJECT</span>`
+          : `<span><b>SHIFT/CTRL</b> COLL</span><span><b>WASD</b> CYC</span><span><b>ALT</b> 360°</span><span><b>LMB</b> 30MM</span><span><b>RMB</b> LOCK/FIRE</span><span><b>H</b> HVR</span><span><b>C</b> CAM</span><span><b>E</b> BAIL</span>`;
       }
 
       const spdKmh = Math.round(Math.abs(v.speedKmh));

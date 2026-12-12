@@ -608,9 +608,11 @@ html, body {
   border-top-color: rgba(74, 222, 128, 0.58);
   background: rgba(5, 13, 10, 0.72);
   color: rgba(187, 247, 208, 0.92);
-  font-size: 9px;
-  gap: 4px 8px;
-  padding: 4px 10px;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  font-size: 8.5px;
+  gap: 5px;
+  padding: 3px 8px;
 }
 
 .veh-ctrl-bar.heli-bar b {
@@ -1638,9 +1640,9 @@ html, body {
 
 .heli-status-dock {
   position: fixed;
-  bottom: 46px;
+  bottom: 44px;
   left: 245px;
-  right: 356px;
+  right: 374px;
   display: flex;
   justify-content: center;
   pointer-events: none;
