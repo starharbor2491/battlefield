@@ -801,7 +801,7 @@ export class BattlefieldGame {
       }
       this.csm.bias = 0.0005;
       this.csm.normalBias = 0.015;
-      this.csm.darkness = 0.24;
+      this.csm.darkness = 0.10;
 
       this.rebuildShadowCasters();
     } catch (err) {
@@ -882,6 +882,20 @@ export class BattlefieldGame {
     fn(ip);
   }
 
+  private syncSunShadowAnchor(focusX: number, focusZ: number): { snapX: number; snapZ: number } {
+    const snapX = Math.round(focusX * 0.25) * 4;
+    const snapZ = Math.round(focusZ * 0.25) * 4;
+    const groundY = Math.max(0, Math.min(48, this.terrain ? this.terrain.getGroundHeightOnly(snapX, snapZ) : 4));
+    const snapY = Math.round(groundY * 0.25) * 4;
+    const sunDist = 165;
+    this.sunLight.position.set(
+      snapX - this.sunLight.direction.x * sunDist,
+      snapY - this.sunLight.direction.y * sunDist,
+      snapZ - this.sunLight.direction.z * sunDist
+    );
+    return { snapX, snapZ };
+  }
+
   private applyDaylightAtmosphere(): void {
     const a = ACTIVE_MAP.atmosphere;
     const hasHdr = Boolean(this.scene.environmentTexture);
@@ -889,6 +903,7 @@ export class BattlefieldGame {
     this.sunLight.diffuse.set(a.sunDiffuse[0], a.sunDiffuse[1], a.sunDiffuse[2]);
     this.sunLight.specular.set(a.sunSpecular[0], a.sunSpecular[1], a.sunSpecular[2]);
     this.sunLight.intensity = a.sunIntensity;
+    this.syncSunShadowAnchor(OBJECTIVES[2]?.x ?? 0, OBJECTIVES[2]?.z ?? 0);
     this.hemiLight.diffuse.set(a.hemiDiffuse[0], a.hemiDiffuse[1], a.hemiDiffuse[2]);
     this.hemiLight.groundColor.set(a.hemiGround[0], a.hemiGround[1], a.hemiGround[2]);
     this.hemiLight.intensity = hasHdr ? a.hemiIntensity : a.hemiIntensity + 0.26;
@@ -1483,13 +1498,30 @@ export class BattlefieldGame {
     this.player.spawn(new Vector3(sx, 0, sz), yaw, classId, activeLoadout);
     if (this.gameMode === 'duel_1v1' && !deployVehType && spawnId.startsWith('HQ_')) {
       const cObj = OBJECTIVES[2] ?? OBJECTIVES[0];
-      const dOffset = myTeam === 'US' ? -88 : 88;
-      const duelX = cObj.x + dOffset * 0.65;
-      const duelZ = cObj.z + dOffset * 0.76;
-      const duelY = this.terrain.getGroundHeightOnly(duelX, duelZ);
-      if (duelY > 1.8) {
-        const duelYaw = Math.atan2(cObj.x - duelX, cObj.z - duelZ);
-        this.player.spawn(new Vector3(duelX, duelY, duelZ), duelYaw, classId, activeLoadout);
+      const baseAngle = Math.atan2(0.65, 0.76) + (myTeam === 'US' ? Math.PI : 0);
+      const radii = [66, 56, 48, 40, 32, 24, 16];
+      const angleOffsets = [0, 0.22, -0.22, 0.45, -0.45, 0.75, -0.75, 1.1, -1.1];
+      let chosenX: number | null = null;
+      let chosenY = 0;
+      let chosenZ = 0;
+      for (const r of radii) {
+        for (const da of angleOffsets) {
+          const ang = baseAngle + da;
+          const tx = cObj.x + Math.sin(ang) * r;
+          const tz = cObj.z + Math.cos(ang) * r;
+          const ty = this.terrain.getGroundHeightOnly(tx, tz);
+          if (ty > 2.2 && this.destruction.isCircleClear(tx, ty, tz, 1.8, 1.8, true)) {
+            chosenX = tx;
+            chosenY = ty;
+            chosenZ = tz;
+            break;
+          }
+        }
+        if (chosenX !== null) break;
+      }
+      if (chosenX !== null) {
+        const duelYaw = Math.atan2(cObj.x - chosenX, cObj.z - chosenZ);
+        this.player.spawn(new Vector3(chosenX, chosenY, chosenZ), duelYaw, classId, activeLoadout);
       }
     }
     this.setPhase('PLAYING');
@@ -1508,6 +1540,9 @@ export class BattlefieldGame {
 
   private syncPostDeployImmediate(): void {
     this.player.syncCameraTransformImmediate();
+    this.syncSunShadowAnchor(this.player.position.x, this.player.position.z);
+    this.lastShadowSnapX = 99999;
+    this.lastShadowSnapZ = 99999;
     this.vehicles.refreshVisibility(this.camera.position, false);
     this.world.updateDistanceCulling(this.camera.position);
     this.hud.forceMinimapRefresh();
@@ -1812,11 +1847,9 @@ export class BattlefieldGame {
 
       const isOverview = this.phase === 'MENU' || this.phase === 'DEPLOY';
       const isZoomed = this.camera.fov < 0.72;
-      const focusX = isOverview ? 4 : this.player.position.x;
-      const focusZ = isOverview ? -6 : this.player.position.z;
-      const snapX = Math.round(focusX * 0.25) * 4;
-      const snapZ = Math.round(focusZ * 0.25) * 4;
-      this.sunLight.position.set(snapX + 96, 60, snapZ + 135);
+      const focusX = isOverview ? (OBJECTIVES[2]?.x ?? 4) : this.player.position.x;
+      const focusZ = isOverview ? (OBJECTIVES[2]?.z ?? -6) : this.player.position.z;
+      const { snapX, snapZ } = this.syncSunShadowAnchor(focusX, focusZ);
 
       this.shadowListTimer -= dt;
       const smList = this.csm?.getShadowMap()?.renderList;

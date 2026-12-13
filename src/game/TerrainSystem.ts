@@ -1451,14 +1451,16 @@ export class TerrainSystem {
         float y = clamp(dir.y, 0.0, 1.0);
 
         if (uThermal > 0.5) {
-          vec3 flirHorizon = vec3(0.11, 0.13, 0.12);
+          vec3 flirHorizon = vec3(0.23, 0.27, 0.25);
+          vec3 flirMidSky  = vec3(0.085, 0.105, 0.098);
           vec3 flirZenith  = vec3(0.025, 0.032, 0.029);
-          vec3 flirSky = mix(flirHorizon, flirZenith, smoothstep(0.0, 0.55, y));
+          vec3 flirSky = mix(flirHorizon, flirMidSky, smoothstep(0.0, 0.14, y));
+          flirSky = mix(flirSky, flirZenith, smoothstep(0.10, 0.58, y));
           if (dir.y > 0.02) {
             vec2 cloudUv = dir.xz / (dir.y + 0.15) * 1.35 + vec2(time * 0.007, time * 0.003);
             float c1 = fbm(cloudUv);
-            float cloudBand = smoothstep(0.46, 0.82, c1) * smoothstep(0.02, 0.20, dir.y);
-            flirSky = mix(flirSky, vec3(0.16, 0.18, 0.17), cloudBand * 0.45);
+            float cloudBand = smoothstep(0.45, 0.80, c1) * smoothstep(0.02, 0.18, dir.y);
+            flirSky = mix(flirSky, vec3(0.22, 0.26, 0.24), cloudBand * 0.52);
           }
           gl_FragColor = vec4(flirSky, 1.0);
           return;
@@ -1707,13 +1709,23 @@ export class TerrainSystem {
         float beerAlpha = 1.0 - exp(-vWaterDepth * 0.78);
         float edgeAlpha = smoothstep(0.04, 0.38, vWaterDepth) * mix(0.42, 0.99, beerAlpha);
 
-        // Cold thermal FLIR signature for ocean water
+        // Cold thermal FLIR signature for ocean water with crisp wave-slope contrast & marine horizon separation!
         if (uThermal > 0.5) {
-          float ripple = (r1.a - 0.5) * 0.028 * macroFade;
-          vec3 coldWater = vec3(0.026, 0.032, 0.030) + vec3(ripple);
-          float fogT = clamp(1.0 - exp(-pow(dist * 0.0012, 2.0)), 0.0, 0.82);
-          coldWater = mix(coldWater, vec3(0.09, 0.11, 0.10), fogT);
-          gl_FragColor = vec4(coldWater, clamp(edgeAlpha + 0.35, 0.0, 1.0));
+          float ndvT = max(dot(N, V), 0.001);
+          float fresT = pow(1.0 - ndvT, 3.2);
+          float waveSlope = clamp(dot(N, normalize(vec3(L.x, 0.55, L.z))) * 0.5 + 0.5, 0.0, 1.0);
+          float swellHi = smoothstep(0.45, 0.92, vSwellCrest) * 0.075 * macroFade;
+          float ripple = ((r1.a * 0.55 + r2.a * 0.45) - 0.5) * 0.095 * (0.35 + 0.65 * macroFade);
+          vec3 coldWater = vec3(0.032, 0.042, 0.038)
+            + vec3(0.055, 0.068, 0.062) * (waveSlope - 0.35) * (0.40 + 0.60 * macroFade)
+            + vec3(ripple + swellHi);
+          coldWater += vec3(0.045, 0.056, 0.052) * fresT * 0.55;
+          float shoreT = (1.0 - smoothstep(0.05, 1.5, vWaterDepth)) * (0.45 + 0.55 * foamNoise);
+          coldWater += vec3(0.09, 0.11, 0.10) * shoreT;
+          float fogT = clamp(1.0 - exp(-pow(dist * 0.00075, 2.0)), 0.0, 0.62);
+          coldWater = mix(coldWater, vec3(0.075, 0.092, 0.086), fogT);
+          float horizonFadeT = 1.0 - smoothstep(4650.0, 5500.0, length(vWorldPos.xz));
+          gl_FragColor = vec4(coldWater, clamp(edgeAlpha + 0.45, 0.0, 1.0) * horizonFadeT);
           return;
         }
 
