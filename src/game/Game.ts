@@ -2565,6 +2565,12 @@ export class BattlefieldGame {
           this.ai.enemyShotsTotal > 0
             ? Number((this.ai.enemyShotsIntentionalMiss / this.ai.enemyShotsTotal).toFixed(3))
             : 0,
+        enemyMissilesTotal: this.ai.enemyMissilesTotal,
+        enemyMissilesMissed: this.ai.enemyMissilesMissed,
+        missileMissRatio:
+          this.ai.enemyMissilesTotal > 0
+            ? Number((this.ai.enemyMissilesMissed / this.ai.enemyMissilesTotal).toFixed(3))
+            : 0,
       }),
       getResourceCounts: () => ({
         meshes: this.scene.meshes.length,
@@ -2779,6 +2785,107 @@ export class BattlefieldGame {
           this.player.syncVehicleCamera(yaw, 0);
           this.world.updateDistanceCulling(v.position);
         }
+        return true;
+      },
+      getAllProjectiles: () => this.ballistics.getActiveProjectilesSnapshot(),
+      prepEnemyOrdnanceTest: (source: 'jet' | 'jet_gun' | 'heli' | 'sub' | 'engineer') => {
+        const enemyTeam: 'US' | 'RU' = this.player.stats.team === 'US' ? 'RU' : 'US';
+        const pv = this.player.currentVehicle;
+        const targetPos = pv ? pv.position : this.player.position;
+        if (source === 'engineer') {
+          const bot = this.ai.bots.find(
+            (b) => b.alive && !b.vehicle && b.stats.team === enemyTeam && b.stats.classId === 'engineer'
+          );
+          if (!bot) return { ok: false, reason: 'no_enemy_engineer' };
+          const sx = targetPos.x + 28;
+          const sz = targetPos.z;
+          const sy = this.terrain.getWalkableY(sx, 30, sz);
+          bot.position.set(sx, sy, sz);
+          bot.root.position.copyFrom(bot.position);
+          bot.root.setEnabled(true);
+          bot.rpgCooldown = 0;
+          bot.fireCooldown = 99;
+          bot.scanTimer = 0;
+          bot.hasCachedEnemy = false;
+          return { ok: true, id: bot.id, source };
+        }
+        const wantType = source === 'jet' || source === 'jet_gun' ? 'jet' : source === 'heli' ? 'helicopter' : 'submarine';
+        const veh = this.vehicles.vehicles.find((v) => v.alive && v.type === wantType && v.homeTeam === enemyTeam);
+        if (!veh) return { ok: false, reason: `no_enemy_${wantType}` };
+        let pilot = this.ai.bots.find((b) => b.alive && b.vehicle === veh);
+        if (!pilot) {
+          pilot = this.ai.bots.find((b) => b.alive && !b.vehicle && b.stats.team === enemyTeam);
+          if (!pilot) return { ok: false, reason: 'no_enemy_pilot' };
+          veh.driverId = pilot.id;
+          veh.team = enemyTeam;
+          pilot.vehicle = veh;
+          pilot.root.setEnabled(false);
+        }
+        const dist = wantType === 'jet' ? 165 : wantType === 'helicopter' ? 110 : 92;
+        const vx = targetPos.x;
+        const vz = targetPos.z - dist;
+        const vy =
+          wantType === 'jet'
+            ? targetPos.y
+            : wantType === 'helicopter'
+            ? targetPos.y + 18
+            : this.terrain.waterLevel - 1.2;
+        const aimYaw = Math.atan2(targetPos.x - vx, targetPos.z - vz);
+        veh.position.set(vx, vy, vz);
+        veh.yaw = aimYaw;
+        veh.turretYaw = aimYaw;
+        veh.pitch = 0;
+        veh.roll = 0;
+        veh.root.position.copyFrom(veh.position);
+        if (wantType === 'jet') {
+          veh.hasLiftedOff = true;
+          veh.flightThrottle = 0.85;
+          veh.velocity.set(Math.sin(aimYaw) * 62, 0, Math.cos(aimYaw) * 62);
+        } else if (wantType === 'helicopter') {
+          veh.hasLiftedOff = true;
+          veh.velocity.set(0, 0, 0);
+        } else {
+          veh.subDepth = 1.2;
+          veh.targetSubDepth = 1.2;
+          veh.velocity.set(0, 0, 0);
+        }
+        veh.rocketsAmmo = Math.max(6, veh.rocketsAmmo);
+        veh.secondaryHeat = 0;
+        veh.secondaryOverheated = false;
+        if (source === 'jet_gun') {
+          veh.primaryCooldown = 0;
+          veh.secondaryCooldown = 99;
+        } else {
+          veh.primaryCooldown = 99;
+          veh.secondaryCooldown = 0;
+        }
+        pilot.position.copyFrom(veh.position);
+        pilot.scanTimer = 0;
+        return { ok: true, id: veh.id, pilotId: pilot.id, source };
+      },
+      spawnTestEnemyMissileAtPlayer: () => {
+        const enemyTeam: 'US' | 'RU' = this.player.stats.team === 'US' ? 'RU' : 'US';
+        const pv = this.player.currentVehicle;
+        const target = pv ? pv.position : this.player.position;
+        const origin = new Vector3(target.x, target.y + 4, target.z - 22);
+        const dir = new Vector3(target.x - origin.x, target.y + 1.2 - origin.y, target.z - origin.z).normalize();
+        this.ballistics.spawn({
+          origin,
+          direction: dir,
+          speed: 135,
+          gravityScale: 0.08,
+          damage: 250,
+          headshotMult: 1,
+          team: enemyTeam,
+          ownerId: 'ru_test_bot',
+          weaponName: 'KH-29 MISSILES',
+          kind: 'missile',
+          splashRadius: 19,
+          splashDamage: 290,
+          vehicleDamageMult: 2.2,
+          isPlayerOwned: false,
+          alwaysMiss: true,
+        });
         return true;
       },
       renderOnly: () => {

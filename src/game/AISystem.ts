@@ -129,6 +129,8 @@ export class AISystem {
   private tmpWalkSurfB = { y: 0, onBridge: false };
   public enemyShotsTotal = 0;
   public enemyShotsIntentionalMiss = 0;
+  public enemyMissilesTotal = 0;
+  public enemyMissilesMissed = 0;
   public active = true;
   private cachedHitTargets: HitTargetSoldier[] = [];
   private activeOnBotKilled:
@@ -162,6 +164,30 @@ export class AISystem {
     aimDir.z += rz * side * Math.sin(missYaw);
     aimDir.y += missPitch;
     aimDir.normalize();
+  }
+
+  /**
+   * Forces 100% of enemy AI missiles & rockets to miss dramatically wide/overhead so incoming
+   * enemy ordnance creates cinematic near-miss flybys & distant blasts without ever hitting.
+   * Returns true when the missile belongs to an enemy bot (`alwaysMiss`).
+   */
+  private applyEnemyMissileMiss(botTeam: Team, playerTeam: Team, aimDir: Vector3, countAsMissile = true): boolean {
+    if (botTeam === playerTeam) return false;
+    if (countAsMissile) {
+      this.enemyMissilesTotal++;
+      this.enemyMissilesMissed++;
+    }
+    const side = Math.random() < 0.5 ? 1 : -1;
+    const hLen = Math.hypot(aimDir.x, aimDir.z);
+    const rx = hLen > 0.001 ? -aimDir.z / hLen : 1;
+    const rz = hLen > 0.001 ? aimDir.x / hLen : 0;
+    const missYaw = 0.25 + Math.random() * 0.14;
+    const missPitch = 0.08 + Math.random() * 0.10;
+    aimDir.x += rx * side * Math.sin(missYaw);
+    aimDir.z += rz * side * Math.sin(missYaw);
+    aimDir.y += missPitch;
+    aimDir.normalize();
+    return true;
   }
 
   public readonly botShadowCasters: Mesh[] = [];
@@ -949,6 +975,10 @@ export class AISystem {
   }
 
   public reset(): void {
+    this.enemyShotsTotal = 0;
+    this.enemyShotsIntentionalMiss = 0;
+    this.enemyMissilesTotal = 0;
+    this.enemyMissilesMissed = 0;
     this.bots.forEach((bot, idx) => {
       bot.stats.kills = 0;
       bot.stats.deaths = 0;
@@ -1263,7 +1293,7 @@ export class AISystem {
                   this.tmpTargetEye.z - this.tmpEye.z
                 )
                 .normalize();
-              this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
+              const alwaysMissRpg = this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim);
               bot.yaw = Math.atan2(this.tmpAim.x, this.tmpAim.z);
               bot.rpgCooldown = 7.5 + Math.random() * 4.5;
               this.tmpOrigin.set(
@@ -1286,6 +1316,7 @@ export class AISystem {
                 splashDamage: 60,
                 vehicleDamageMult: 1.9,
                 isPlayerOwned: false,
+                alwaysMiss: alwaysMissRpg,
               });
               if (distToPlayer < 95) this.audio.playGunshot('rpg', distToPlayer);
               break;
@@ -1387,9 +1418,7 @@ export class AISystem {
                 .normalize();
               if (v.secondaryCooldown <= 0 && v.rocketsAmmo > 0 && realDist > 115) {
                 const useGuided = Boolean(jetTargetVehId && (isAirTarget || Math.random() < 0.5));
-                if (!useGuided) {
-                  this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
-                }
+                const alwaysMissJetMsl = this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim);
                 this.vehicles.fireVehicleSecondary(
                   v,
                   bot.id,
@@ -1397,11 +1426,20 @@ export class AISystem {
                   false,
                   this.tmpAim,
                   undefined,
-                  useGuided ? jetTargetVehId : undefined
+                  useGuided ? jetTargetVehId : undefined,
+                  alwaysMissJetMsl
                 );
               } else if (v.primaryCooldown <= 0) {
-                this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
-                this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
+                const alwaysMissJetGun = this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim, false);
+                this.vehicles.fireVehiclePrimary(
+                  v,
+                  bot.id,
+                  bot.stats.team,
+                  false,
+                  this.tmpAim,
+                  undefined,
+                  alwaysMissJetGun
+                );
               }
             }
           }
@@ -1460,7 +1498,17 @@ export class AISystem {
                 heliTargetVehPos.z - v.position.z
               )
               .normalize();
-            this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim, undefined, heliTargetVehId);
+            const alwaysMissHeliMsl = this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim);
+            this.vehicles.fireVehicleSecondary(
+              v,
+              bot.id,
+              bot.stats.team,
+              false,
+              this.tmpAim,
+              undefined,
+              heliTargetVehId,
+              alwaysMissHeliMsl
+            );
           } else if (hasNearestEnemy && nearestEnemyDist < 185 && Math.abs(diffH) < 0.45 && v.primaryCooldown <= 0) {
             this.tmpAim
               .set(
@@ -1585,8 +1633,22 @@ export class AISystem {
               this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
               this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
             } else if (v.secondaryCooldown <= 0 && targetDist < 140) {
-              this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
-              this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
+              if (v.type === 'submarine') {
+                const alwaysMissSubMsl = this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim);
+                this.vehicles.fireVehicleSecondary(
+                  v,
+                  bot.id,
+                  bot.stats.team,
+                  false,
+                  this.tmpAim,
+                  undefined,
+                  undefined,
+                  alwaysMissSubMsl
+                );
+              } else {
+                this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
+                this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
+              }
             }
           } else {
             v.turretYaw = v.yaw;

@@ -2699,7 +2699,8 @@ export class VehicleSystem {
     team: Team,
     isPlayer: boolean,
     aimDir?: Vector3,
-    aimTargetPoint?: Vector3
+    aimTargetPoint?: Vector3,
+    alwaysMiss = false
   ): boolean {
     if (!v.alive || v.primaryCooldown > 0) return false;
     const npcDmgScale = isPlayer || attackerId === 'remote_peer' ? 1.0 : 0.5;
@@ -2970,6 +2971,7 @@ export class VehicleSystem {
         splashDamage: (isJet ? 34 : 42) * npcDmgScale,
         vehicleDamageMult: isJet ? 0.72 : 0.65,
         isPlayerOwned: isPlayer,
+        alwaysMiss: alwaysMiss && !isPlayer,
       });
       this.audio.playGunshot('lmg', this.getWeaponAudioDist(v, isPlayer));
       return true;
@@ -2991,10 +2993,12 @@ export class VehicleSystem {
     isPlayer: boolean,
     aimDir?: Vector3,
     aimTargetPoint?: Vector3,
-    lockTargetVehicleId?: string
+    lockTargetVehicleId?: string,
+    alwaysMiss = false
   ): boolean {
     if (!v.alive || v.secondaryCooldown > 0) return false;
     const npcDmgScale = isPlayer || attackerId === 'remote_peer' ? 1.0 : 0.5;
+    const enemyMissileAlwaysMiss = alwaysMiss && !isPlayer;
 
     if (v.type === 'tank') {
       if (v.secondaryOverheated) return false;
@@ -3158,6 +3162,7 @@ export class VehicleSystem {
         splashDamage: 295 * npcDmgScale,
         vehicleDamageMult: 2.25,
         isPlayerOwned: isPlayer,
+        alwaysMiss: enemyMissileAlwaysMiss,
       });
       this.audio.playGunshot('rpg', this.getWeaponAudioDist(v, isPlayer));
       return true;
@@ -3220,6 +3225,7 @@ export class VehicleSystem {
           splashDamage: 105 * npcDmgScale,
           vehicleDamageMult: 2.1,
           isPlayerOwned: isPlayer,
+          alwaysMiss: enemyMissileAlwaysMiss,
         });
       } else {
         this.ballistics.spawn({
@@ -3243,6 +3249,7 @@ export class VehicleSystem {
           splashDamage: (isJet ? 235 : 185) * npcDmgScale,
           vehicleDamageMult: isJet ? 2.15 : 1.9,
           isPlayerOwned: isPlayer,
+          alwaysMiss: enemyMissileAlwaysMiss,
         });
       }
       this.audio.playGunshot('rpg', this.getWeaponAudioDist(v, isPlayer));
@@ -3533,7 +3540,8 @@ export class VehicleSystem {
     const wStern = this.terrain.getOceanWaveHeightAt(candX - sinY * sampleHalfL, candZ - cosY * sampleHalfL);
     const wRight = this.terrain.getOceanWaveHeightAt(candX + cosY * sampleHalfW, candZ - sinY * sampleHalfW);
     const wLeft = this.terrain.getOceanWaveHeightAt(candX - cosY * sampleHalfW, candZ + sinY * sampleHalfW);
-    const waveHeave = ((wC * 2 + wBow + wStern + wLeft + wRight) / 6) * surfFactor * (isBoat ? 1.15 : isSub ? 0.72 : 0.65);
+    const avgWaveDelta = (wC * 2 + wBow + wStern + wLeft + wRight) / 6 - this.terrain.waterLevel;
+    const waveHeave = avgWaveDelta * surfFactor * (isBoat ? 1.15 : isSub ? 0.72 : 0.65);
     v.position.y = waterlineY + waveHeave;
 
     // Realistic hull pitch (planing bow rise / sub trim / ocean wave slope) & rudder heel + roll wave slope
@@ -4931,8 +4939,8 @@ export class VehicleSystem {
           const wStern = this.terrain.getOceanWaveHeightAt(v.position.x - uSin * uHalfL, v.position.z - uCos * uHalfL);
           const wRight = this.terrain.getOceanWaveHeightAt(v.position.x + uCos * uHalfW, v.position.z - uSin * uHalfW);
           const wLeft = this.terrain.getOceanWaveHeightAt(v.position.x - uCos * uHalfW, v.position.z + uSin * uHalfW);
-          const waveHeave =
-            ((wC * 2 + wBow + wStern + wLeft + wRight) / 6) * surfFactor * (v.type === 'patrol_boat' ? 1.15 : 0.65);
+          const avgWaveDelta = (wC * 2 + wBow + wStern + wLeft + wRight) / 6 - this.terrain.waterLevel;
+          const waveHeave = avgWaveDelta * surfFactor * (v.type === 'patrol_boat' ? 1.15 : 0.65);
           v.position.y = this.terrain.waterLevel - v.subDepth + waveHeave;
           const targetPitch = -Math.atan2(wBow - wStern, uHalfL * 2) * surfFactor * (v.type === 'patrol_boat' ? 1.0 : 0.6);
           const targetRoll = Math.atan2(wLeft - wRight, uHalfW * 2) * surfFactor * (v.type === 'patrol_boat' ? 1.0 : 0.6);

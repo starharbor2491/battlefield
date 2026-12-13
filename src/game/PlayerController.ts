@@ -2934,17 +2934,17 @@ export class PlayerController {
         const sinH = Math.sin(v.yaw);
         const cosH = Math.cos(v.yaw);
         let eyeX = v.position.x + sinH * 1.6;
-        let eyeY = v.position.y + 3.4;
+        let eyeY = v.position.y + 4.15;
         let eyeZ = v.position.z + cosH * 1.6;
         if (v.type === 'warship') {
           eyeX = v.position.x + sinH * 5.2;
-          eyeY = v.position.y + 7.5;
+          eyeY = v.position.y + 8.1;
           eyeZ = v.position.z + cosH * 5.2;
         } else if (v.type === 'submarine') {
           if (v.subDepth <= 6.2) {
-            // Genuine Periscope Optic elevated just above ocean swells while hull hides beneath the waves!
+            // Genuine Periscope Optic elevated cleanly above both surfaced deck & ocean swells!
             eyeX = v.position.x + sinH * 4.2;
-            eyeY = this.terrain.waterLevel + 1.55;
+            eyeY = Math.max(this.terrain.waterLevel + 1.55, v.position.y + 4.6);
             eyeZ = v.position.z + cosH * 4.2;
           } else {
             // Deep-Dive Bow Sonar Viewport underwater

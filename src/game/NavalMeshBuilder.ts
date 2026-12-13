@@ -708,17 +708,16 @@ export class NavalMeshBuilder {
     });
     inst.root.parent = root;
 
-    // Position waterline draft using measured broad-hull deck height so keels sit authentically in the sea
+    // Position waterline draft cleanly at keel/chine depth so patrol boats, warships & surfaced subs float proudly above ocean swells!
+    // (Avoid using raw beamVerts.maxY, which hits patrol boat bridge rails & submarine sail diving planes and sinks the hull underwater!)
     const halfBeam = norm.size.x * 0.5;
     const halfLen = norm.size.z * 0.5;
-    const beamVerts = this.sampleAssetVertices(inst.root, (x) => Math.abs(x) > halfBeam * 0.62);
-    const measuredFreeboardY = beamVerts.count > 0 ? beamVerts.maxY : norm.size.y * 0.34;
     const draftOffset =
       type === 'submarine'
-        ? -(beamVerts.count > 0 ? (beamVerts.minY + beamVerts.maxY) * 0.52 + 0.45 : norm.size.y * 0.38)
+        ? -Math.min(2.15, norm.size.y * 0.22)
         : type === 'warship'
-        ? -Math.max(1.15, measuredFreeboardY - 2.35)
-        : -Math.max(0.55, measuredFreeboardY - 1.15);
+        ? -Math.min(1.10, norm.size.y * 0.11)
+        : -Math.min(0.58, norm.size.y * 0.11);
     inst.root.position.set(0, draftOffset, 0);
     this.assets.forceUpdateHierarchy(root);
 

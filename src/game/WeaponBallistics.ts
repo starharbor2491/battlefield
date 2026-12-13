@@ -103,6 +103,7 @@ export interface ProjectileSpawn {
   tracerLengthScale?: number;
   ricocheted?: boolean;
   maxAgeOverride?: number;
+  alwaysMiss?: boolean;
 }
 
 export interface HitTargetSoldier {
@@ -185,6 +186,8 @@ interface ActiveProjectile {
   topAttackPhase: 'soft' | 'climb' | 'dive';
   spoofed: boolean;
   ricocheted: boolean;
+  alwaysMiss: boolean;
+  missSide: number;
 }
 
 export interface ActiveC4Pack {
@@ -328,6 +331,8 @@ export class WeaponBallistics {
         topAttackPhase: 'soft',
         spoofed: false,
         ricocheted: false,
+        alwaysMiss: false,
+        missSide: 1,
       });
     }
 
@@ -845,6 +850,8 @@ export class WeaponBallistics {
     slot.topAttackPhase = spec.guidance === 'top_attack' ? 'soft' : 'dive';
     slot.spoofed = false;
     slot.ricocheted = spec.ricocheted ?? false;
+    slot.alwaysMiss = Boolean(spec.alwaysMiss);
+    slot.missSide = Math.random() < 0.5 ? 1 : -1;
   }
 
   public throwC4(origin: Vector3, dir: Vector3, ownerId: string, team: Team, vehicles: HitTargetVehicle[]): void {
@@ -961,7 +968,8 @@ export class WeaponBallistics {
     fxScaleOverride?: number,
     damageAllTeams = false,
     isWaterSurface = false,
-    onPlayerSuppressed?: (intensity: number) => void
+    onPlayerSuppressed?: (intensity: number) => void,
+    noEntityDamage = false
   ): void {
     const scale = fxScaleOverride ?? Math.max(1.25, radius / 6.0);
     const groundY = this.terrain.getGroundHeightOnly(center.x, center.z);
@@ -994,6 +1002,8 @@ export class WeaponBallistics {
         if (conc > 0.08) onPlayerSuppressed(conc);
       }
     }
+
+    if (noEntityDamage) return;
 
     // Damage destructible cover, explosive barrels & Comm Tower legs FIRST so shattered wooden crates pass shrapnel while surviving concrete buildings shield soldiers!
     this.destruction.applySplashDamage(center, radius * 1.15, maxDamage * 1.65);
@@ -1140,12 +1150,36 @@ export class WeaponBallistics {
           const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
           const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
           const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
-          this.tmpDesiredDir.set(
-            targetVeh.position.x + vx * leadT - p.pos.x,
-            targetVeh.position.y + targetVeh.height * 0.52 + vy * leadT - p.pos.y,
-            targetVeh.position.z + vz * leadT - p.pos.z
-          );
-          if (this.tmpDesiredDir.lengthSquared() > 1e-4) {
+          let handledAlwaysMiss = false;
+          if (p.alwaysMiss) {
+            const dxT = targetVeh.position.x - p.pos.x;
+            const dzT = targetVeh.position.z - p.pos.z;
+            const hLen = Math.hypot(dxT, dzT);
+            const rx = hLen > 0.01 ? -dzT / hLen : 1;
+            const rz = hLen > 0.01 ? dxT / hLen : 0;
+            const safeOffset = Math.max(24, p.splashRadius + targetVeh.radius + 10);
+            if (dist < safeOffset + 16) {
+              // Dramatic flyby breakaway so enemy seeker missiles shriek harmlessly past/overhead!
+              p.spoofed = true;
+              p.vel.x += rx * p.missSide * 42;
+              p.vel.y += 24;
+              p.vel.z += rz * p.missSide * 42;
+              handledAlwaysMiss = true;
+            } else {
+              this.tmpDesiredDir.set(
+                targetVeh.position.x + vx * leadT + rx * p.missSide * safeOffset - p.pos.x,
+                targetVeh.position.y + Math.max(12, targetVeh.height + 8) + vy * leadT - p.pos.y,
+                targetVeh.position.z + vz * leadT + rz * p.missSide * safeOffset - p.pos.z
+              );
+            }
+          } else {
+            this.tmpDesiredDir.set(
+              targetVeh.position.x + vx * leadT - p.pos.x,
+              targetVeh.position.y + targetVeh.height * 0.52 + vy * leadT - p.pos.y,
+              targetVeh.position.z + vz * leadT - p.pos.z
+            );
+          }
+          if (!handledAlwaysMiss && this.tmpDesiredDir.lengthSquared() > 1e-4) {
             this.tmpDesiredDir.normalize();
             const curDirLen = p.vel.length() || 1;
             this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
@@ -1181,45 +1215,63 @@ export class WeaponBallistics {
           }
         } else if (p.guidance === 'top_attack' && targetVeh) {
           // FGM-148 Javelin authentic 3-stage trajectory: Soft-Launch -> High-Arc Climb (+40m) -> Lead-Tracking Dive!
-          const tx0 = targetVeh.position.x;
-          const ty0 = targetVeh.position.y + targetVeh.height * 0.58;
-          const tz0 = targetVeh.position.z;
-          const horizDist = Math.hypot(tx0 - p.pos.x, tz0 - p.pos.z);
+          let spoofedTopAttack = false;
+          if (p.alwaysMiss) {
+            const distTop = Vector3.Distance(p.pos, targetVeh.position);
+            if (distTop < Math.max(36, p.splashRadius + targetVeh.radius + 16)) {
+              const dxT = targetVeh.position.x - p.pos.x;
+              const dzT = targetVeh.position.z - p.pos.z;
+              const hLen = Math.hypot(dxT, dzT);
+              const rx = hLen > 0.01 ? -dzT / hLen : 1;
+              const rz = hLen > 0.01 ? dxT / hLen : 0;
+              p.spoofed = true;
+              p.vel.x += rx * p.missSide * 42;
+              p.vel.y += 24;
+              p.vel.z += rz * p.missSide * 42;
+              spoofedTopAttack = true;
+            }
+          }
+          if (!spoofedTopAttack) {
+            const tx0 = targetVeh.position.x;
+            const ty0 = targetVeh.position.y + targetVeh.height * 0.58;
+            const tz0 = targetVeh.position.z;
+            const horizDist = Math.hypot(tx0 - p.pos.x, tz0 - p.pos.z);
 
-          if (p.topAttackPhase === 'soft') {
-            p.vel.y -= 4.5 * dt;
-            if (p.age >= 0.22) {
-              p.topAttackPhase = horizDist > 26 ? 'climb' : 'dive';
-            }
-          } else {
-            const apexY = Math.max(ty0 + 38, p.pos.y + 4);
-            if (p.topAttackPhase === 'climb' && (horizDist <= 34 || p.pos.y >= ty0 + 36 || p.age > 1.35)) {
-              p.topAttackPhase = 'dive';
-            }
-            const curSpd = Math.min(p.topAttackPhase === 'dive' ? 145 : 108, Math.max(p.vel.length(), 42) + 135 * dt);
-            if (p.topAttackPhase === 'climb') {
-              const climbFraction = Math.min(0.65, 22 / Math.max(25, horizDist));
-              const aimX = p.pos.x + (tx0 - p.pos.x) * Math.max(0.35, climbFraction);
-              const aimZ = p.pos.z + (tz0 - p.pos.z) * Math.max(0.35, climbFraction);
-              this.tmpDesiredDir.set(aimX - p.pos.x, apexY - p.pos.y, aimZ - p.pos.z).normalize();
+            if (p.topAttackPhase === 'soft') {
+              p.vel.y -= 4.5 * dt;
+              if (p.age >= 0.22) {
+                p.topAttackPhase = horizDist > 26 ? 'climb' : 'dive';
+              }
             } else {
-              const dist = Vector3.Distance(p.pos, targetVeh.position);
-              const leadT = Math.min(0.75, dist / Math.max(70, curSpd));
-              const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
-              const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
-              const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
-              this.tmpDesiredDir
-                .set(tx0 + vx * leadT - p.pos.x, ty0 + vy * leadT - p.pos.y, tz0 + vz * leadT - p.pos.z)
-                .normalize();
+              const apexY = Math.max(ty0 + 38, p.pos.y + 4);
+              if (p.topAttackPhase === 'climb' && (horizDist <= 34 || p.pos.y >= ty0 + 36 || p.age > 1.35)) {
+                p.topAttackPhase = 'dive';
+              }
+              const curSpd = Math.min(p.topAttackPhase === 'dive' ? 145 : 108, Math.max(p.vel.length(), 42) + 135 * dt);
+              if (p.topAttackPhase === 'climb') {
+                const climbFraction = Math.min(0.65, 22 / Math.max(25, horizDist));
+                const aimX = p.pos.x + (tx0 - p.pos.x) * Math.max(0.35, climbFraction);
+                const aimZ = p.pos.z + (tz0 - p.pos.z) * Math.max(0.35, climbFraction);
+                this.tmpDesiredDir.set(aimX - p.pos.x, apexY - p.pos.y, aimZ - p.pos.z).normalize();
+              } else {
+                const dist = Vector3.Distance(p.pos, targetVeh.position);
+                const leadT = Math.min(0.75, dist / Math.max(70, curSpd));
+                const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
+                const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
+                const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
+                this.tmpDesiredDir
+                  .set(tx0 + vx * leadT - p.pos.x, ty0 + vy * leadT - p.pos.y, tz0 + vz * leadT - p.pos.z)
+                  .normalize();
+              }
+              const curDirLen = p.vel.length() || 1;
+              const steerRate = 1 - Math.exp(-(p.topAttackPhase === 'dive' ? 15.5 : 8.5) * dt);
+              this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
+              this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
+              this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
+              this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
+              this.tmpDir.normalize();
+              p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
             }
-            const curDirLen = p.vel.length() || 1;
-            const steerRate = 1 - Math.exp(-(p.topAttackPhase === 'dive' ? 15.5 : 8.5) * dt);
-            this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
-            this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
-            this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
-            this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
-            this.tmpDir.normalize();
-            p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
           }
         } else {
           // Unguided direct-attack missile / spoofed burnout
@@ -1411,53 +1463,55 @@ export class WeaponBallistics {
       }
 
       // D. Multi-Part 3D Compound Vehicle Hitboxes (Hull + Rotating Turret + Weak Spots) + Stinger AA Proximity Fuse!
-      for (let vi = 0; vi < vehicles.length; vi++) {
-        const v = vehicles[vi];
-        if (!v.alive || (v.team !== null && v.team === p.team)) continue;
-        this.segmentIntersectsVehicleCompound(p.prevPos, p.pos, v, this.tmpVehHit);
-        if (this.tmpVehHit.hit && this.tmpVehHit.t < bestT) {
-          bestT = this.tmpVehHit.t;
-          bestCat = 'vehicle';
-          bestVehIdx = vi;
-          bestVehPart = this.tmpVehHit.part;
-          bestVehNX = this.tmpVehHit.normalX;
-          bestVehNY = this.tmpVehHit.normalY;
-          bestVehNZ = this.tmpVehHit.normalZ;
-        } else if (
-          (p.guidance === 'homing_air' || p.guidance === 'homing_all') &&
-          v.id === p.lockTargetVehicleId &&
-          !p.spoofed
-        ) {
-          // Multi-domain & Stinger proximity warhead fuse against fast moving targets
-          this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.5, v.position.z);
-          if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= Math.max(5.0, v.radius * 0.92)) {
-            bestT = 0.5;
+      if (!p.alwaysMiss) {
+        for (let vi = 0; vi < vehicles.length; vi++) {
+          const v = vehicles[vi];
+          if (!v.alive || (v.team !== null && v.team === p.team)) continue;
+          this.segmentIntersectsVehicleCompound(p.prevPos, p.pos, v, this.tmpVehHit);
+          if (this.tmpVehHit.hit && this.tmpVehHit.t < bestT) {
+            bestT = this.tmpVehHit.t;
             bestCat = 'vehicle';
             bestVehIdx = vi;
-            bestVehPart = null;
-            bestVehNX = 0;
-            bestVehNY = 1;
-            bestVehNZ = 0;
+            bestVehPart = this.tmpVehHit.part;
+            bestVehNX = this.tmpVehHit.normalX;
+            bestVehNY = this.tmpVehHit.normalY;
+            bestVehNZ = this.tmpVehHit.normalZ;
+          } else if (
+            (p.guidance === 'homing_air' || p.guidance === 'homing_all') &&
+            v.id === p.lockTargetVehicleId &&
+            !p.spoofed
+          ) {
+            // Multi-domain & Stinger proximity warhead fuse against fast moving targets
+            this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.5, v.position.z);
+            if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= Math.max(5.0, v.radius * 0.92)) {
+              bestT = 0.5;
+              bestCat = 'vehicle';
+              bestVehIdx = vi;
+              bestVehPart = null;
+              bestVehNX = 0;
+              bestVehNY = 1;
+              bestVehNZ = 0;
+            }
           }
         }
-      }
 
-      // E. 7-Part Anatomical Compound Soldier Hitbox (Head, Chest, Abdomen, Arms, Legs w/ true gaps) along CLAMPED segment!
-      const clampT = bestCat !== 'none' ? bestT : 1.0;
-      Vector3.LerpToRef(p.prevPos, p.pos, clampT, this.tmpClosest);
-      for (let si = 0; si < soldiers.length; si++) {
-        const s = soldiers[si];
-        if (!s.alive || s.id === p.ownerId || s.team === p.team) continue;
-        this.segmentIntersectsSoldierCompound(p.prevPos, this.tmpClosest, s, p.headshotMult, this.tmpSoldierHit);
-        if (this.tmpSoldierHit.hit) {
-          const tSol = this.tmpSoldierHit.t * clampT;
-          if (tSol < bestT) {
-            bestT = tSol;
-            bestCat = 'soldier';
-            bestSoldierIdx = si;
-            bestHeadshot = this.tmpSoldierHit.headshot;
-            bestSoldierZone = this.tmpSoldierHit.zone;
-            bestSoldierMult = this.tmpSoldierHit.dmgMult;
+        // E. 7-Part Anatomical Compound Soldier Hitbox (Head, Chest, Abdomen, Arms, Legs w/ true gaps) along CLAMPED segment!
+        const clampT = bestCat !== 'none' ? bestT : 1.0;
+        Vector3.LerpToRef(p.prevPos, p.pos, clampT, this.tmpClosest);
+        for (let si = 0; si < soldiers.length; si++) {
+          const s = soldiers[si];
+          if (!s.alive || s.id === p.ownerId || s.team === p.team) continue;
+          this.segmentIntersectsSoldierCompound(p.prevPos, this.tmpClosest, s, p.headshotMult, this.tmpSoldierHit);
+          if (this.tmpSoldierHit.hit) {
+            const tSol = this.tmpSoldierHit.t * clampT;
+            if (tSol < bestT) {
+              bestT = tSol;
+              bestCat = 'soldier';
+              bestSoldierIdx = si;
+              bestHeadshot = this.tmpSoldierHit.headshot;
+              bestSoldierZone = this.tmpSoldierHit.zone;
+              bestSoldierMult = this.tmpSoldierHit.dmgMult;
+            }
           }
         }
       }
@@ -1595,7 +1649,8 @@ export class WeaponBallistics {
             undefined,
             false,
             bestCat === 'water',
-            onPlayerSuppressed
+            onPlayerSuppressed,
+            p.alwaysMiss
           );
         }
         this.despawnAt(i);
@@ -2234,6 +2289,10 @@ export class WeaponBallistics {
     pos: [number, number, number];
     vel: [number, number, number];
     alignDot: number;
+    team: Team;
+    isPlayerOwned: boolean;
+    alwaysMiss: boolean;
+    spoofed: boolean;
   }[] {
     const out: {
       kind: ProjectileKind;
@@ -2243,6 +2302,10 @@ export class WeaponBallistics {
       pos: [number, number, number];
       vel: [number, number, number];
       alignDot: number;
+      team: Team;
+      isPlayerOwned: boolean;
+      alwaysMiss: boolean;
+      spoofed: boolean;
     }[] = [];
     for (let i = 0; i < this.activeCount; i++) {
       const p = this.pool[i];
@@ -2260,6 +2323,10 @@ export class WeaponBallistics {
         pos: [Number(p.pos.x.toFixed(2)), Number(p.pos.y.toFixed(2)), Number(p.pos.z.toFixed(2))],
         vel: [Number(p.vel.x.toFixed(2)), Number(p.vel.y.toFixed(2)), Number(p.vel.z.toFixed(2))],
         alignDot: Number(alignDot.toFixed(4)),
+        team: p.team,
+        isPlayerOwned: p.isPlayerOwned,
+        alwaysMiss: p.alwaysMiss,
+        spoofed: p.spoofed,
       });
     }
     return out;
