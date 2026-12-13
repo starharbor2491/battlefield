@@ -15,7 +15,7 @@ import {
   ShadowGenerator,
   Vector3,
 } from './babylon';
-import { AISystem } from './AISystem';
+import { AISystem, BotAgent } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
@@ -39,23 +39,23 @@ import {
   isNavalVehicle,
   setActiveMap,
 } from './Config';
-import { ConquestMode } from './ConquestMode';
+import { ConquestMode, ObjectiveState } from './ConquestMode';
 import { DestructionSystem } from './DestructionSystem';
+import { canTransitionPhase } from './GamePhaseMachine';
 import { HUDController } from './HUDController';
 import { P2PManager, P2PMessage, P2PStateMsg } from './P2PManager';
 import { PlayerController } from './PlayerController';
 import { RemotePlayer } from './RemotePlayer';
 import { TerrainSystem } from './TerrainSystem';
-import { VehicleSystem } from './VehicleSystem';
+import { VehicleInstance, VehicleSystem } from './VehicleSystem';
 import { VFXSystem } from './VFXSystem';
 import { ViewModelSystem } from './ViewModelSystem';
-import { WeaponBallistics } from './WeaponBallistics';
+import { HitTargetSoldier, WeaponBallistics } from './WeaponBallistics';
 import { WorldBuilder } from './WorldBuilder';
 
 /**
  * BATTLEFIELD: IRON HORIZON — Master Babylon.js Combined-Arms Engine
- * Optimized for hyperrealistic 60–240 FPS rendering on Apple Silicon MacBooks and desktop GPUs.
- * Purely skill-based, instant-deploy Conquest Large & 1v1 P2P across 3 unique 880m theatres (Land, Sea & Air).
+ * Conquest Large (48P) & 1v1 WebRTC P2P across 3 unique 1760m theatres (Land, Sea & Air).
  */
 export class BattlefieldGame {
   public engine: Engine;
@@ -117,6 +117,7 @@ export class BattlefieldGame {
   private lastShadowSnapX = 99999;
   private lastShadowSnapZ = 99999;
   private shadowListTimer = 0;
+  private readonly listenerAbort = new AbortController();
 
   constructor(private canvas: HTMLCanvasElement) {
     this.engine = this.createCompatibleEngine(canvas);
@@ -288,8 +289,9 @@ export class BattlefieldGame {
       },
     });
 
-    window.addEventListener('resize', () => this.engine.resize());
-    window.addEventListener('keydown', (e) => this.handleGlobalKeys(e));
+    const { signal } = this.listenerAbort;
+    window.addEventListener('resize', () => this.engine.resize(), { signal });
+    window.addEventListener('keydown', (e) => this.handleGlobalKeys(e), { signal });
     window.addEventListener('keyup', (e) => {
       if (e.code === 'Tab') {
         this.scoreboardOpen = false;
@@ -297,17 +299,31 @@ export class BattlefieldGame {
           this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai, false, this.remotePlayer, this.gameMode);
         }
       }
-    });
+    }, { signal });
     const closeScoreboardOnFocusLoss = () => {
       if (this.scoreboardOpen) {
         this.scoreboardOpen = false;
         this.hud.setScoreboardVisible(false, this.conquest, this.player, this.ai, false, this.remotePlayer, this.gameMode);
       }
     };
-    window.addEventListener('blur', closeScoreboardOnFocusLoss);
+    window.addEventListener('blur', closeScoreboardOnFocusLoss, { signal });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) closeScoreboardOnFocusLoss();
-    });
+    }, { signal });
+  }
+
+  public dispose(): void {
+    this.listenerAbort.abort();
+    for (const tid of this.matchTimers) window.clearTimeout(tid);
+    this.matchTimers.clear();
+    this.p2p.disconnect(true);
+    this.player?.dispose();
+    this.hud?.dispose();
+    this.audio.cancelPendingEffects();
+    this.world?.dispose();
+    this.engine.stopRenderLoop();
+    this.scene.dispose();
+    this.engine.dispose();
   }
 
   /**
@@ -559,7 +575,9 @@ export class BattlefieldGame {
         this.conquest.deductTicket(myTeam, 1);
       }
       this.deathRecapTimer = this.deathRecapDuration;
-      this.deathKillerPos = recap.killerPos ? recap.killerPos.clone() : null;
+      this.deathKillerPos = recap.killerPos
+        ? new Vector3(recap.killerPos.x, recap.killerPos.y, recap.killerPos.z)
+        : null;
       this.hud.showDeathRecap(recap, this.deathRecapDuration);
     };
     this.player.onCallAirstrike = (targetPos) => {
@@ -1128,7 +1146,7 @@ export class BattlefieldGame {
     }
 
     if (msg.type === 'hit') {
-      if (this.gameMode !== 'duel_1v1') return;
+      if (this.gameMode !== 'duel_1v1' || this.phase === 'GAMEOVER') return;
       const attPos = new Vector3(msg.ax, msg.ay, msg.az);
       if (msg.vehId && this.player.currentVehicle && this.player.currentVehicle.id === msg.vehId) {
         this.player.applyRemoteDamage(
@@ -1157,7 +1175,7 @@ export class BattlefieldGame {
     }
 
     if (msg.type === 'kill') {
-      if (this.gameMode !== 'duel_1v1') return;
+      if (this.gameMode !== 'duel_1v1' || this.phase === 'GAMEOVER') return;
       const myTeam = this.player.stats.team;
       this.player.stats.kills++;
       this.remotePlayer.stats.deaths++;
@@ -1377,6 +1395,10 @@ export class BattlefieldGame {
   }
 
   public setPhase(phase: GamePhase, preserveVehSelection = false): void {
+    if (!canTransitionPhase(this.phase, phase)) {
+      console.warn(`[Game] Ignored illegal GamePhase transition: ${this.phase} -> ${phase}`);
+      return;
+    }
     this.phase = phase;
     const myTeam = this.player?.stats.team ?? 'US';
     this.hud.setPhase(phase, preserveVehSelection, myTeam);
@@ -1669,9 +1691,9 @@ export class BattlefieldGame {
   }
 
   // Zero-GC cached combat target & combatant arrays + bound simulation callbacks!
-  private cachedAllSoldiers: any[] = [];
+  private cachedAllSoldiers: HitTargetSoldier[] = [];
   private cachedCombatants: { team: 'US' | 'RU'; position: Vector3; alive: boolean; isPlayer: boolean }[] = [];
-  private readonly onBotKilledCb = (victim: any, attackerId: string, weaponName: string, headshot: boolean) => {
+  private readonly onBotKilledCb = (victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => {
     const isPlayerKill = attackerId === 'player';
     const killerBot = this.ai.bots.find((b) => b.id === attackerId);
     const killerName = isPlayerKill ? this.player.stats.name : killerBot?.stats.name ?? 'FORCES';
@@ -1683,7 +1705,7 @@ export class BattlefieldGame {
       this.hud.pushScoreEvent(headshot ? 'HEADSHOT ELIMINATION' : 'ENEMY KILLED', headshot ? 125 : 100, true);
     }
   };
-  private readonly onPlayerHitBotCb = (_bot: any, _dmg: number, headshot: boolean, killed: boolean) => {
+  private readonly onPlayerHitBotCb = (_bot: BotAgent, _dmg: number, headshot: boolean, killed: boolean) => {
     this.hud.showHitmarker(headshot, killed);
     this.audio.playHitmarker(headshot, killed);
   };
@@ -1713,7 +1735,7 @@ export class BattlefieldGame {
     }
   };
   private readonly onVehicleDamagedCb = (
-    veh: any,
+    veh: VehicleInstance,
     dmg: number,
     attackerId: string,
     weaponName: string,
@@ -1764,7 +1786,7 @@ export class BattlefieldGame {
       this.hud.triggerConcussionFlash(Math.min(1, amt));
     }
   };
-  private readonly onObjectiveCapturedCb = (obj: any, newOwner: 'US' | 'RU', playerInside: boolean) => {
+  private readonly onObjectiveCapturedCb = (obj: ObjectiveState, newOwner: 'US' | 'RU', playerInside: boolean) => {
     const capRad = obj.def.radius + 5;
     for (let i = 0; i < this.ai.bots.length; i++) {
       const bot = this.ai.bots[i];
@@ -2337,8 +2359,7 @@ export class BattlefieldGame {
         if (this.phase !== 'PLAYING') this.setPhase('PLAYING');
       },
       setAds: (on: boolean) => {
-        (this.player as unknown as { mouseRight: boolean }).mouseRight = on;
-        this.player.isAds = on;
+        this.player.setDebugAds(on);
       },
       fireOnce: () => this.player.fireCurrentWeapon(),
       enterVehicleByType: (type: VehicleType, firstPerson = false, team: 'US' | 'RU' = 'US') => {
@@ -2886,6 +2907,11 @@ export class BattlefieldGame {
           isPlayerOwned: false,
           alwaysMiss: true,
         });
+        return true;
+      },
+      pushTestKillFeed: (weapon: string) => {
+        this.hud.pushKillFeed('RIVAL', 'RU', 'YOU', 'US', weapon, false);
+        this.hud.pushScoreEvent(weapon, 100);
         return true;
       },
       renderOnly: () => {

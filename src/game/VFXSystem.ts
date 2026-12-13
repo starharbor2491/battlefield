@@ -13,6 +13,7 @@ import {
   Scene,
   StandardMaterial,
   Vector3,
+  getCanvas2DContext,
 } from './babylon';
 
 interface PooledLightFlash {
@@ -426,7 +427,7 @@ export class VFXSystem {
     const S = 128;
     const tex = new DynamicTexture('vfx_shock_ring', S, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     const img = ctx.createImageData(S, S);
     const data = img.data;
     const hash = (x: number, y: number) => {
@@ -486,7 +487,7 @@ export class VFXSystem {
     const S = 128;
     const tex = new DynamicTexture('vfx_pyroclastic_fire', S, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     const img = ctx.createImageData(S, S);
     const data = img.data;
     const hash = (x: number, y: number) => {
@@ -601,7 +602,7 @@ export class VFXSystem {
   private createRubbleGrainTexture(): DynamicTexture {
     const S = 128;
     const tex = new DynamicTexture('vfx_rubble_grain', S, this.scene, false);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#c8c4be';
     ctx.fillRect(0, 0, S, S);
     let seed = 41927;
@@ -645,7 +646,7 @@ export class VFXSystem {
     const S = 128;
     const tex = new DynamicTexture('vfx_turbulent_cloud', S, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     const img = ctx.createImageData(S, S);
     const data = img.data;
 
@@ -712,7 +713,7 @@ export class VFXSystem {
     const H = 96;
     const tex = new DynamicTexture('vfx_spark_streak', { width: W, height: H }, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     const img = ctx.createImageData(W, H);
     const data = img.data;
     for (let y = 0; y < H; y++) {
@@ -1847,18 +1848,6 @@ export class VFXSystem {
       slot.smokeTimer = 0.03 + Math.random() * 0.04;
       slot.active = true;
     }
-  }
-
-  /** Backward-compatible debris burst helper */
-  public spawnDebrisBurst(
-    pos: Vector3,
-    count: number,
-    size: number,
-    speed: number,
-    kind: DebrisMaterialKind = 'concrete'
-  ): void {
-    const scaleFactor = Math.min(1.6, Math.max(0.55, size / 0.20));
-    this.spawnDirectionalDebrisBurst(pos, null, count, kind, speed, scaleFactor);
   }
 
   /**

@@ -14,6 +14,7 @@ import {
   Vector4,
   VertexBuffer,
   VertexData,
+  getCanvas2DContext,
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import {
@@ -23,7 +24,6 @@ import {
   ISLAND_DEFS,
   LEVOLUTION_TOWER_POS,
   MAP_HALF,
-  MAP_SIZE,
   NAVAL_BERTHS,
   OBJECTIVES,
 } from './Config';
@@ -44,13 +44,12 @@ export interface AmbientF15 {
 }
 
 /**
- * Constructs the full 880m x 880m combined-arms battlefield environment across all 3 theatres:
+ * Constructs the 1760m x 1760m combined-arms battlefield environment across all 3 theatres:
  * - Iron Archipelago (Temperate Volcanic Islands), Frostbite Fjord (Arctic Glacial Bay), Crimson Canyon (Red-Rock Desert Refinery)
- * - High-clearance Warren-Truss Armored Bridges connecting all 7 islands (merged into just 3 draw calls!)
+ * - High-clearance Warren-Truss Armored Bridges connecting all 11 landmasses per theatre
  * - US & RU Naval Base Concrete Piers / Harbor Quays for Patrol Boats, Warships & Submarines
- * - Merged Corrugated Airfield Hangar & 112m Runway on Objective D + RU Forward Fighter Strip
- * - Biome-specific signature setpieces (Glacial Icebergs & Polar Radomes / Oil Refinery Tanks & Red-Rock Mesas)
- * - 45m Levolution Steel Comm Tower on Objective E + Thin-Instanced Biome Foliage & Photoscanned Cover!
+ * - Merged Corrugated Airfield Hangar & Runway + Biome-specific signature setpieces
+ * - Levolution Steel Comm Tower + Thin-Instanced Biome Foliage & Photoscanned Cover.
  */
 export class WorldBuilder {
   public shadowCasters: Mesh[] = [];
@@ -233,7 +232,7 @@ export class WorldBuilder {
   private createSharedMaterials(): void {
     // Rich 512x512 weathered military poured-concrete albedo (shuttering seams, tie-rod dimples, rain-wash grime & spalling — matches Poly Haven Jersey barriers!)
     const concTex = new DynamicTexture('bf_weathered_concrete_tex', 512, this.scene, true);
-    const cctx = concTex.getContext() as unknown as CanvasRenderingContext2D;
+    const cctx = getCanvas2DContext(concTex);
     cctx.fillStyle = '#8b877d';
     cctx.fillRect(0, 0, 512, 512);
     let cSeed = 91823;
@@ -339,7 +338,7 @@ export class WorldBuilder {
 
     // Authentic dusty tan-khaki military woven burlap sandbag texture with dark stitched seam crevices & dirty edges!
     const sbTex = new DynamicTexture('sandbag_burlap_albedo', 256, this.scene, false);
-    const sctx = sbTex.getContext() as unknown as CanvasRenderingContext2D;
+    const sctx = getCanvas2DContext(sbTex);
     sctx.fillStyle = '#9b8866';
     sctx.fillRect(0, 0, 256, 256);
     for (let y = 0; y < 256; y += 3) {
@@ -400,7 +399,7 @@ export class WorldBuilder {
 
     // Photorealistic heavily-weathered rusty crimson steel fuel drum w/ oil grime & scuffed hazard band (zero toy-red plastic!)
     const barTex = new DynamicTexture('explosive_barrel_weathered_tex', 256, this.scene, false);
-    const bctx = barTex.getContext() as unknown as CanvasRenderingContext2D;
+    const bctx = getCanvas2DContext(barTex);
     bctx.fillStyle = '#5c1e16'; // Deep oxidized industrial rust-crimson base
     bctx.fillRect(0, 0, 256, 256);
     // Horizontal rolling-hoop shadows & scuffed bare-steel wear bands
@@ -456,7 +455,7 @@ export class WorldBuilder {
 
     // War-torn glazed architectural window glass (dark room depth, dusty diagonal reflections & shattered pane mullions!)
     const winTex = new DynamicTexture('bf_compound_win_tex', 256, this.scene, true);
-    const wctx = winTex.getContext() as unknown as CanvasRenderingContext2D;
+    const wctx = getCanvas2DContext(winTex);
     const wg = wctx.createLinearGradient(0, 0, 256, 256);
     wg.addColorStop(0.0, '#1c2a36');
     wg.addColorStop(0.45, '#101820');
@@ -860,7 +859,7 @@ export class WorldBuilder {
   private buildArchipelagoBridges(): void {
     // Weathered bridge highway asphalt texture with faded double-yellow centerline & white shoulder stripes!
     const brRoadTex = new DynamicTexture('bridge_road_lane_tex', 256, this.scene, true);
-    const brCtx = brRoadTex.getContext() as unknown as CanvasRenderingContext2D;
+    const brCtx = getCanvas2DContext(brRoadTex);
     brCtx.fillStyle = '#4c4e52';
     brCtx.fillRect(0, 0, 256, 256);
     let brS = 54321;
@@ -1647,7 +1646,7 @@ export class WorldBuilder {
     runway.position.set(obj.x + 12, baseY + 0.08, obj.z - 4);
     runway.rotation.y = dRot;
     const rwTex = new DynamicTexture('runway_tex', { width: 512, height: 1024 }, this.scene, true);
-    const ctx = rwTex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(rwTex);
     // Weathered sun-faded charcoal-grey military asphalt base (kills MS-Paint navy rectangle!)
     ctx.fillStyle = '#3c4044';
     ctx.fillRect(0, 0, 512, 1024);
@@ -1857,7 +1856,7 @@ export class WorldBuilder {
 
     // Soft warm amber light pools projected on the concrete floor directly beneath each sodium high-bay lamp
     const glowTex = new DynamicTexture('hangar_lamp_pool_tex', 128, this.scene, false);
-    const gctx = glowTex.getContext() as unknown as CanvasRenderingContext2D;
+    const gctx = getCanvas2DContext(glowTex);
     gctx.clearRect(0, 0, 128, 128);
     const radG = gctx.createRadialGradient(64, 64, 4, 64, 64, 62);
     radG.addColorStop(0, 'rgba(255, 198, 108, 0.34)');
@@ -1930,7 +1929,7 @@ export class WorldBuilder {
 
     // Feathered irregular dark aviation oil/grease stains on concrete hangar floor (zero flat geometric circles!)
     const oilTex = new DynamicTexture('hangar_oil_tex', 128, this.scene, false);
-    const octx = oilTex.getContext() as unknown as CanvasRenderingContext2D;
+    const octx = getCanvas2DContext(oilTex);
     octx.clearRect(0, 0, 128, 128);
     let oSeed = 19381;
     const oRnd = () => {
@@ -2934,7 +2933,7 @@ export class WorldBuilder {
       );
       pad.position.set(padX, padY + 0.04, padZ);
       const padTex = new DynamicTexture(`helipad_tex_${hq.team}`, 512, this.scene, true);
-      const ctx = padTex.getContext() as unknown as CanvasRenderingContext2D;
+      const ctx = getCanvas2DContext(padTex);
       ctx.fillStyle = '#383d42';
       ctx.fillRect(0, 0, 512, 512);
       // Weathered concrete grit, expansion seams & rotor-wash exhaust scorch ring
@@ -3154,7 +3153,7 @@ export class WorldBuilder {
 
     // Procedural geodesic triangular panel seam texture for Polar Radomes (kills untextured ping-pong ball look!)
     const domeTex = new DynamicTexture('bf_arctic_geodesic_tex', 256, this.scene, true);
-    const dctx = domeTex.getContext() as unknown as CanvasRenderingContext2D;
+    const dctx = getCanvas2DContext(domeTex);
     dctx.fillStyle = '#d4dde4';
     dctx.fillRect(0, 0, 256, 256);
     dctx.strokeStyle = '#6c7c89';
@@ -3512,7 +3511,7 @@ export class WorldBuilder {
   private createPineBoughTexture(): DynamicTexture {
     const tex = new DynamicTexture('caspian_pine_bough_tex', 512, this.scene, true);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 512, 512);
 
     const drawNeedleTwig = (cx: number, cy: number, angle: number, len: number, width: number, seedVal: number) => {
@@ -3621,7 +3620,7 @@ export class WorldBuilder {
   private createAutumnLeafClusterTexture(): DynamicTexture {
     const tex = new DynamicTexture('caspian_birch_leaves_tex', 512, this.scene, true);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 512, 512);
 
     let s = 314159;
@@ -3928,7 +3927,7 @@ export class WorldBuilder {
 
     // 1. Crisp 512x512 papery Russian Silver Birch bark (4x faster boot & VRAM than 1024x1024 with crisp lenticels!)
     const bTex = new DynamicTexture('caspian_birch_bark_tex', 512, this.scene, true);
-    const bctx = bTex.getContext() as unknown as CanvasRenderingContext2D;
+    const bctx = getCanvas2DContext(bTex);
     const baseGrad = bctx.createLinearGradient(0, 0, 512, 0);
     baseGrad.addColorStop(0.0, '#c6bfb2');
     baseGrad.addColorStop(0.32, '#cfc9bc');
@@ -4265,7 +4264,7 @@ export class WorldBuilder {
 
     const tex = new DynamicTexture('caspian_wild_grass_tex', 256, this.scene, true);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 256, 256);
 
     const biome = ACTIVE_MAP.biome;
@@ -4440,7 +4439,7 @@ export class WorldBuilder {
 
     const tex = new DynamicTexture('caspian_woodland_shrub_tex', 256, this.scene, true);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 256, 256);
     let s = 44819;
     const rnd = () => {
@@ -4925,7 +4924,7 @@ export class WorldBuilder {
     charredMat.emissiveColor = new Color3(0.012, 0.003, 0.0);
 
     const scorchTex = new DynamicTexture('bf_blast_scorch_tex', 128, this.scene, false);
-    const sctx = scorchTex.getContext() as unknown as CanvasRenderingContext2D;
+    const sctx = getCanvas2DContext(scorchTex);
     const sg = sctx.createRadialGradient(64, 64, 6, 64, 64, 60);
     sg.addColorStop(0.0, 'rgba(14, 12, 10, 0.92)');
     sg.addColorStop(0.55, 'rgba(26, 22, 18, 0.62)');
@@ -5036,7 +5035,7 @@ export class WorldBuilder {
     this.mergeStaticGroup(scorchParts, 'warzone_scorches_merged', false, false);
   }
 
-  /** Periodic F-16D/F-15E supersonic air-superiority flybys sweeping across the 880m Iron Archipelago! */
+  /** Periodic F-16D/F-15E supersonic air-superiority flybys sweeping across the 1760m theatre. */
   private setupAmbientF15(): void {
     const inst = this.assets.instantiate('jet_f15', 'flyby_f15', true);
     if (!inst) return;
@@ -5132,7 +5131,7 @@ export class WorldBuilder {
 
     // Soft gradient blue-white/amber additive jet plume (matches playable fighter jets; zero flat solid orange cone!)
     const abTex = new DynamicTexture('f15_ab_plume_tex', { width: 64, height: 128 }, this.scene, false);
-    const abCtx = abTex.getContext() as unknown as CanvasRenderingContext2D;
+    const abCtx = getCanvas2DContext(abTex);
     abCtx.clearRect(0, 0, 64, 128);
     const abGrad = abCtx.createLinearGradient(0, 0, 0, 128);
     abGrad.addColorStop(0.0, 'rgba(215, 240, 255, 0.92)');

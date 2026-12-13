@@ -1,0 +1,151 @@
+#!/usr/bin/env node
+/**
+ * Deterministic static architecture & hygiene guardrails for Battlefield: Iron Horizon.
+ * Exits non-zero with exact file:line diagnostics on any violation.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const violations = [];
+
+function walk(dir, extFilter) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walk(full, extFilter));
+    } else if (!extFilter || extFilter(full)) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+function rel(file) {
+  return path.relative(ROOT, file);
+}
+
+function fail(rule, file, line, detail) {
+  const loc = line ? `${rel(file)}:${line}` : rel(file);
+  violations.push(`[${rule}] ${loc} — ${detail}`);
+}
+
+const tsFiles = walk(path.join(ROOT, 'src'), (f) => f.endsWith('.ts'));
+const htmlPath = path.join(ROOT, 'index.html');
+const cssPath = path.join(ROOT, 'src/styles/main.css');
+const pkgPath = path.join(ROOT, 'package.json');
+
+const htmlText = fs.readFileSync(htmlPath, 'utf8');
+const cssText = fs.readFileSync(cssPath, 'utf8');
+const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+
+const htmlIds = new Set([...htmlText.matchAll(/id="([^"]+)"/g)].map((m) => m[1]));
+const allTsText = tsFiles.map((f) => fs.readFileSync(f, 'utf8')).join('\n');
+
+// 1. Scan every TypeScript source file
+for (const file of tsFiles) {
+  const text = fs.readFileSync(file, 'utf8');
+  const lines = text.split('\n');
+  const r = rel(file);
+
+  lines.forEach((ln, idx) => {
+    const lineNo = idx + 1;
+
+    // NO_ANY / NO_TS_SUPPRESS
+    if (/:\s*any\b|\bas\s+any\b|@ts-ignore|@ts-expect-error|@ts-nocheck/.test(ln)) {
+      fail('NO_ANY_OR_TS_SUPPRESS', file, lineNo, ln.trim());
+    }
+
+    // NO_RAW_CANVAS_CAST outside babylon.ts
+    if (r !== 'src/game/babylon.ts' && /as\s+unknown\s+as\s+CanvasRenderingContext2D/.test(ln)) {
+      fail('NO_RAW_CANVAS_CAST', file, lineNo, 'Use getCanvas2DContext(tex) from ./babylon');
+    }
+
+    // NO_BROWSER_STORAGE
+    if (/\b(localStorage|sessionStorage)\.(setItem|removeItem|clear)\b|\bdocument\.cookie\s*=/.test(ln)) {
+      fail('NO_BROWSER_STORAGE', file, lineNo, 'Game must remain 100% stateless with zero storage/cookie writes');
+    }
+
+    // NO_MISSING_DOM_IDS
+    for (const m of ln.matchAll(/document\.getElementById\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      if (!htmlIds.has(m[1])) {
+        fail('NO_MISSING_DOM_IDS', file, lineNo, `DOM ID #${m[1]} missing from index.html`);
+      }
+    }
+
+    // NO_STALE_CLAIMS
+    if (/^\s*(\/\/|\*)/.test(ln) && /\b(5 Physical Animated Flagpoles|5 objectives|32-Combatant|32P Battle)\b/.test(ln)) {
+      fail('NO_STALE_CLAIMS', file, lineNo, `Outdated comment claim: ${ln.trim()}`);
+    }
+  });
+}
+
+// 2. Pure domain modules must stay decoupled from Babylon WebGL runtime
+for (const pureRel of ['src/game/Config.ts', 'src/game/P2PProtocol.ts', 'src/game/GamePhaseMachine.ts']) {
+  const full = path.join(ROOT, pureRel);
+  const text = fs.readFileSync(full, 'utf8');
+  if (/from\s+['"](\.\/babylon|@babylonjs\/)/.test(text)) {
+    fail('PURE_MODULE_DECOUPLED', full, 1, 'Pure logic module must not import Babylon.js runtime');
+  }
+}
+
+// 3. XSS Regression Lock: pushKillFeed and pushScoreEvent must never assign innerHTML
+{
+  const hudPath = path.join(ROOT, 'src/game/HUDController.ts');
+  const hudText = fs.readFileSync(hudPath, 'utf8');
+  for (const methodName of ['pushScoreEvent', 'pushKillFeed']) {
+    const re = new RegExp(`public ${methodName}\\([\\s\\S]*?\\n  \\}`, 'm');
+    const match = hudText.match(re);
+    if (!match) {
+      fail('XSS_FEED_LOCK', hudPath, 1, `Expected method ${methodName} not found`);
+    } else if (/\.innerHTML\s*=/.test(match[0])) {
+      fail('XSS_FEED_LOCK', hudPath, 1, `${methodName} must use DOM nodes + textContent, never innerHTML`);
+    }
+  }
+}
+
+// 4. Dead CSS classes in src/styles/main.css
+{
+  const cssClasses = new Set([...cssText.matchAll(/\.([a-zA-Z][a-zA-Z0-9_-]+)/g)].map((m) => m[1]));
+  for (const cls of cssClasses) {
+    if (!htmlText.includes(cls) && !allTsText.includes(cls)) {
+      fail('NO_DEAD_CSS_CLASS', cssPath, 0, `CSS class .${cls} is not referenced in index.html or src/`);
+    }
+  }
+}
+
+// 5. Unused runtime dependencies in package.json
+for (const dep of Object.keys(pkg.dependencies ?? {})) {
+  if (!allTsText.includes(dep)) {
+    fail('NO_UNUSED_DEPS', pkgPath, 0, `Dependency "${dep}" is never imported in src/`);
+  }
+}
+
+// 6. Zero hardcoded ephemeral devbox / agent paths in tracked repo files
+const trackedScanFiles = [
+  htmlPath,
+  cssPath,
+  ...tsFiles,
+  ...walk(path.join(ROOT, 'scripts'), (f) => !f.endsWith('check_invariants.mjs')),
+  ...walk(path.join(ROOT, '.github')),
+];
+for (const file of trackedScanFiles) {
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  lines.forEach((ln, idx) => {
+    if (/\/home\/antigravity\/|\.gemini\/jetski/.test(ln)) {
+      fail('NO_EPHEMERAL_PATHS', file, idx + 1, 'Hardcoded ephemeral devbox path committed in repo');
+    }
+  });
+}
+
+if (violations.length > 0) {
+  console.error(`INVARIANT GUARD FAILED (${violations.length} violation${violations.length === 1 ? '' : 's'}):`);
+  for (const v of violations) console.error('  ✗', v);
+  process.exit(1);
+}
+
+console.log(
+  `INVARIANT GUARD PASSED (${tsFiles.length} TS files, ${htmlIds.size} HTML IDs, ${Object.keys(pkg.dependencies ?? {}).length} deps checked)`
+);

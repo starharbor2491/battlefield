@@ -12,6 +12,7 @@ import {
   TransformNode,
   Vector3,
   VertexData,
+  getCanvas2DContext,
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import { WEAPONS, WeaponDef } from './Config';
@@ -96,7 +97,7 @@ export class ViewModelSystem {
   private createSniperReticleMaterial(): StandardMaterial {
     const tex = new DynamicTexture('fp_sniper_mil_reticle_tex', 512, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 512, 512);
     const cx = 256;
     const cy = 256;
@@ -172,7 +173,7 @@ export class ViewModelSystem {
   private createHoloReticleMaterial(): StandardMaterial {
     const tex = new DynamicTexture('fp_eotech_reticle_tex', 256, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 256, 256);
     const cx = 128;
     const cy = 128;
@@ -259,7 +260,7 @@ export class ViewModelSystem {
 
   private createMulticamTexture(): DynamicTexture {
     const tex = new DynamicTexture('fp_multicam_tex', 512, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#363b2b';
     ctx.fillRect(0, 0, 512, 512);
     // Authentic Crye Multicam organic layered blotches + fabric crease shading (512x512 crisp close-up detail!)
@@ -299,7 +300,7 @@ export class ViewModelSystem {
   private createMuzzleFlashTexture(): DynamicTexture {
     const tex = new DynamicTexture('fp_muzzle_star_tex', 256, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 256, 256);
     const cx = 128;
     const cy = 128;
@@ -396,7 +397,7 @@ export class ViewModelSystem {
   /** Creates a detailed charcoal-coyote Mechanix Nomex suede + double-stitching texture (zero Vantablack crush!) */
   private createGloveTexture(): DynamicTexture {
     const tex = new DynamicTexture('fp_mechanix_glove_tex', 256, this.scene, false);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#5a5247'; // Readable warm charcoal-coyote Nomex suede base (properly exposed in linear PBR!)
     ctx.fillRect(0, 0, 256, 256);
     // Reinforced suede grip panels & fine Nomex fabric weave grain
@@ -759,7 +760,7 @@ export class ViewModelSystem {
   /** Procedural weathered NATO military olive-drab & stenciled ordnance tube texture for Bazooka / Stinger / Javelin */
   private createLauncherTubeTexture(id: string): DynamicTexture {
     const tex = new DynamicTexture(`fp_${id}_stencil_tex`, 512, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = id === 'javelin' ? '#4f553c' : id === 'stinger' ? '#3d4a34' : '#3a4630';
     ctx.fillRect(0, 0, 512, 512);
 

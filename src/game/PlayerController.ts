@@ -1,7 +1,6 @@
 import {
   Color3,
   FreeCamera,
-  InstancedMesh,
   Mesh,
   MeshBuilder,
   Quaternion,
@@ -201,8 +200,11 @@ export class PlayerController {
   private tmpCamPivot = new Vector3();
   private tmpAimEnd = new Vector3();
   private tmpAimTarget = new Vector3();
+  private tmpFireOrigin = new Vector3();
+  private tmpSplashPos = new Vector3();
   private tmpCamQuat = new Quaternion();
   private readonly tmpRay = new Ray(Vector3.Zero(), Vector3.Forward(), 1);
+  private readonly listenerAbort = new AbortController();
   private readonly gadgetLedMats: Partial<Record<'medkit' | 'ammo' | 'beacon', StandardMaterial>> = {};
   private readonly gadgetBoxMats: Partial<Record<'medkit' | 'ammo' | 'beacon', StandardMaterial>> = {};
 
@@ -485,7 +487,19 @@ export class PlayerController {
     }
   }
 
+  public setDebugAds(on: boolean): void {
+    this.mouseRight = on;
+    this.isAds = on;
+  }
+
+  public dispose(): void {
+    this.listenerAbort.abort();
+    this.clearInputs();
+    this.releasePointerLock();
+  }
+
   private bindInputs(): void {
+    const { signal } = this.listenerAbort;
     window.addEventListener('keydown', (e) => {
       if (!this.alive || !this.canAcceptInput()) return;
 
@@ -620,14 +634,14 @@ export class PlayerController {
           }
         }
       }
-    });
+    }, { signal });
 
     window.addEventListener('keyup', (e) => {
       this.keys.delete(e.code);
       if (e.code === 'AltLeft' || e.code === 'AltRight') {
         this.isFreeLooking = Boolean(this.currentVehicle && (this.keys.has('AltLeft') || this.keys.has('AltRight')));
       }
-    });
+    }, { signal });
 
     const isInteractiveUi = (target: EventTarget | null): boolean => {
       if (this.pointerLocked) return false;
@@ -648,7 +662,7 @@ export class PlayerController {
         e.preventDefault();
         this.adjustScrollZoom(e.deltaY);
       },
-      { passive: false }
+      { passive: false, signal }
     );
 
     let lastFireDownTs = -1;
@@ -713,10 +727,10 @@ export class PlayerController {
 
     // Capture-phase window listeners for BOTH pointerdown and mousedown guarantee clicks ALWAYS fire
     // across macOS Trackpad, Magic Mouse, Safari, Chrome, Arc, and Firefox (in guns & every vehicle)!
-    window.addEventListener('pointerdown', handleFireDown, true);
-    window.addEventListener('mousedown', handleFireDown, true);
-    window.addEventListener('pointerup', handleFireUp, true);
-    window.addEventListener('mouseup', handleFireUp, true);
+    window.addEventListener('pointerdown', handleFireDown, { capture: true, signal });
+    window.addEventListener('mousedown', handleFireDown, { capture: true, signal });
+    window.addEventListener('pointerup', handleFireUp, { capture: true, signal });
+    window.addEventListener('mouseup', handleFireUp, { capture: true, signal });
     window.addEventListener(
       'pointercancel',
       () => {
@@ -724,10 +738,10 @@ export class PlayerController {
         this.mouseRight = false;
         this.semiAutoLock = false;
       },
-      true
+      { capture: true, signal }
     );
 
-    window.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('contextmenu', (e) => e.preventDefault(), { signal });
 
     window.addEventListener('mousemove', (e) => {
       if (!this.alive || !this.canAcceptInput()) return;
@@ -836,7 +850,7 @@ export class PlayerController {
         this.pitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.pitch + dy));
         this.viewModel.addLookSway(rawDx, rawDy);
       }
-    });
+    }, { signal });
 
     const onPointerLockChange = () => {
       const docAny = document as Document & {
@@ -874,16 +888,16 @@ export class PlayerController {
       this.pointerLocked = false;
       this.dropInitialLockWarp = false;
     };
-    document.addEventListener('pointerlockchange', onPointerLockChange);
-    document.addEventListener('webkitpointerlockchange', onPointerLockChange);
-    document.addEventListener('mozpointerlockchange', onPointerLockChange);
-    document.addEventListener('pointerlockerror', onPointerLockError);
-    document.addEventListener('webkitpointerlockerror', onPointerLockError);
+    document.addEventListener('pointerlockchange', onPointerLockChange, { signal });
+    document.addEventListener('webkitpointerlockchange', onPointerLockChange, { signal });
+    document.addEventListener('mozpointerlockchange', onPointerLockChange, { signal });
+    document.addEventListener('pointerlockerror', onPointerLockError, { signal });
+    document.addEventListener('webkitpointerlockerror', onPointerLockError, { signal });
 
-    window.addEventListener('blur', () => this.clearInputs());
+    window.addEventListener('blur', () => this.clearInputs(), { signal });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.clearInputs();
-    });
+    }, { signal });
   }
 
   public requestPointerLock(): void {
@@ -2404,7 +2418,8 @@ export class PlayerController {
                 this.lockTargetVehicleId
               );
               if (firedSec) {
-                this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimToLocked, v.name, v.type, true);
+                this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
+                this.onLocalFire?.(this.tmpFireOrigin, aimToLocked, v.name, v.type, true);
               }
             } else if (this.prevMouseRightInAir && !rmbNow && this.lockState === 'locking' && this.lockTargetVehicleId) {
               // Early release while acquiring lock cancels safely without wasting ammo
@@ -2413,7 +2428,8 @@ export class PlayerController {
               const aimDir = this.tmpRay.direction;
               const firedSec = this.vehicles.fireVehicleSecondary(v, 'player', this.stats.team, true, aimDir, targetPt);
               if (firedSec) {
-                this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimDir, v.name, v.type, true);
+                this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
+                this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, true);
               }
             }
           }
@@ -2436,7 +2452,8 @@ export class PlayerController {
         if (wantPrimary) {
           const fired = this.vehicles.fireVehiclePrimary(v, 'player', this.stats.team, true, aimDir, targetPt);
           if (fired) {
-            this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimDir, v.name, v.type, false);
+            this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
+            this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, false);
             if (v.type === 'tank' || v.type === 'warship') this.addScreenShake(0.52);
             else if (v.type === 'submarine') this.addScreenShake(0.28);
           }
@@ -2444,7 +2461,8 @@ export class PlayerController {
         if (wantSecondary) {
           const firedSec = this.vehicles.fireVehicleSecondary(v, 'player', this.stats.team, true, aimDir, targetPt);
           if (firedSec) {
-            this.onLocalFire?.(v.position.add(new Vector3(0, 2.4, 0)), aimDir, v.name, v.type, true);
+            this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
+            this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, true);
           }
         }
       }
@@ -2649,8 +2667,9 @@ export class PlayerController {
     if (inWater) {
       if (!this.isSwimming) {
         if (this.velocity.y < -8.0) {
+          this.tmpSplashPos.set(this.position.x, this.terrain.waterLevel, this.position.z);
           this.vfx.spawnWaterSplash(
-            new Vector3(this.position.x, this.terrain.waterLevel, this.position.z),
+            this.tmpSplashPos,
             Math.min(2.2, Math.abs(this.velocity.y) / 14)
           );
           this.audio.playWaterSplash(0);
@@ -2672,15 +2691,15 @@ export class PlayerController {
       this.coyoteTimer = 0;
       this.jumpBufferTimer = 0;
 
-      const waveH = this.terrain.getOceanWaveHeightAt(this.position.x, this.position.z);
+      const waveDelta = this.terrain.getOceanWaveHeightAt(this.position.x, this.position.z) - this.terrain.waterLevel;
       const shallowRise = waterDepth < 1.45 && this.keys.has('Space');
-      const targetSwimY = this.terrain.waterLevel + waveH - 1.10 + (shallowRise ? 0.85 : this.keys.has('Space') ? 0.38 : 0);
+      const targetSwimY = this.terrain.waterLevel + waveDelta - 1.10 + (shallowRise ? 0.85 : this.keys.has('Space') ? 0.38 : 0);
       const deepSub = this.position.y < this.terrain.waterLevel - 2.2;
       this.velocity.y += (targetSwimY - this.position.y) * (deepSub ? 10.0 : 14.0) * dt;
       this.velocity.y *= Math.pow(deepSub ? 0.14 : 0.03, dt);
       this.velocity.y = Math.max(-4.5, Math.min(deepSub ? 9.5 : 4.6, this.velocity.y));
       this.position.y += this.velocity.y * dt;
-      const maxSwimY = (shallowRise ? this.terrain.waterLevel + 0.25 : this.terrain.waterLevel - 0.35) + waveH;
+      const maxSwimY = (shallowRise ? this.terrain.waterLevel + 0.25 : this.terrain.waterLevel - 0.35) + waveDelta;
       if (this.position.y > maxSwimY && this.velocity.y > 0) {
         this.position.y = maxSwimY;
         this.velocity.y = 0;
@@ -2712,8 +2731,9 @@ export class PlayerController {
       // Smoothly transition into swimming on splashdown over open ocean without snapping below surface
       if (waterDepth > 0.95 && !walkSurf.onBridge && this.position.y <= this.terrain.waterLevel - 0.55) {
         if (preImpactVy < -8.0) {
+          this.tmpSplashPos.set(this.position.x, this.terrain.waterLevel, this.position.z);
           this.vfx.spawnWaterSplash(
-            new Vector3(this.position.x, this.terrain.waterLevel, this.position.z),
+            this.tmpSplashPos,
             Math.min(2.2, Math.abs(preImpactVy) / 14)
           );
           this.audio.playWaterSplash(0);

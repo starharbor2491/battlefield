@@ -11,6 +11,7 @@ import {
   TransformNode,
   Vector3,
   VertexData,
+  getCanvas2DContext,
 } from './babylon';
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { Team } from './Config';
@@ -60,7 +61,7 @@ export class NavalMeshBuilder {
     const key = `hull_${team}`;
     if (this.sharedHullTex[key]) return this.sharedHullTex[key]!;
     const tex = new DynamicTexture(`naval_plate_tex_${team}`, 512, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
 
     // Authentic sunlit military naval paint (slightly cooler deeper slate for RU Steregushchiy)
     ctx.fillStyle = team === 'US' ? '#7b8792' : '#5e6b78';
@@ -146,7 +147,7 @@ export class NavalMeshBuilder {
   private getNonSkidDeckTexture(): DynamicTexture {
     if (this.sharedDeckTex) return this.sharedDeckTex;
     const tex = new DynamicTexture('naval_nonskid_deck_tex', 256, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#313840';
     ctx.fillRect(0, 0, 256, 256);
 
@@ -192,7 +193,7 @@ export class NavalMeshBuilder {
   private getAntiFoulingLowerTexture(): DynamicTexture {
     if (this.sharedLowerTex) return this.sharedLowerTex;
     const tex = new DynamicTexture('naval_antifoul_tex', 256, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     // Upper 34% = black waterline boot-top band, lower 66% = weathered red-oxide anti-fouling paint
     ctx.fillStyle = '#1b2026';
     ctx.fillRect(0, 0, 256, 86);
@@ -223,7 +224,7 @@ export class NavalMeshBuilder {
   private getVlsHatchTexture(): DynamicTexture {
     if (this.sharedVlsTex) return this.sharedVlsTex;
     const tex = new DynamicTexture('naval_vls_cells_tex', 256, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#38404a';
     ctx.fillRect(0, 0, 256, 256);
     // Outer yellow blast-hazard border
@@ -266,7 +267,7 @@ export class NavalMeshBuilder {
     if (this.sharedPennantTex[key]) return this.sharedPennantTex[key]!;
     const tex = new DynamicTexture(`naval_pennant_${key}`, { width: 256, height: 128 }, this.scene, true);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 256, 128);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -284,7 +285,7 @@ export class NavalMeshBuilder {
   private getHelipadDeckTexture(): DynamicTexture {
     if (this.sharedHelipadTex) return this.sharedHelipadTex;
     const tex = new DynamicTexture('naval_helipad_tex', 256, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#2d343d';
     ctx.fillRect(0, 0, 256, 256);
     for (let i = 0; i < 600; i++) {
@@ -321,7 +322,7 @@ export class NavalMeshBuilder {
   private getSubmarineAnechoicTexture(): DynamicTexture {
     if (this.sharedSubTex) return this.sharedSubTex;
     const tex = new DynamicTexture('naval_sub_anechoic_tex', 512, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#242b32';
     ctx.fillRect(0, 0, 512, 512);
     let s = 31337;

@@ -44,6 +44,7 @@ export { PBRMaterial } from '@babylonjs/core/Materials/PBR/pbrMaterial';
 export { ShaderMaterial } from '@babylonjs/core/Materials/shaderMaterial';
 export { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
 export { DynamicTexture } from '@babylonjs/core/Materials/Textures/dynamicTexture';
+import type { DynamicTexture as DynamicTextureType } from '@babylonjs/core/Materials/Textures/dynamicTexture';
 export { HDRCubeTexture } from '@babylonjs/core/Materials/Textures/hdrCubeTexture';
 export { RawTexture } from '@babylonjs/core/Materials/Textures/rawTexture';
 export { Texture } from '@babylonjs/core/Materials/Textures/texture';
@@ -61,3 +62,8 @@ export { Node } from '@babylonjs/core/node';
 export { ParticleSystem } from '@babylonjs/core/Particles/particleSystem';
 export { DefaultRenderingPipeline } from '@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline';
 export { Scene } from '@babylonjs/core/scene';
+
+/** Narrowed 2D canvas context accessor for Babylon DynamicTexture (single typed boundary instead of scattered casts). */
+export function getCanvas2DContext(tex: DynamicTextureType): CanvasRenderingContext2D {
+  return tex.getContext() as unknown as CanvasRenderingContext2D;
+}

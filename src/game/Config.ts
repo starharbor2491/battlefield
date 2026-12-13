@@ -1,5 +1,3 @@
-import { Vector3 } from './babylon';
-
 export type Team = 'US' | 'RU';
 export type ClassId = 'assault' | 'engineer' | 'support' | 'recon';
 export type VehicleType = 'tank' | 'jeep' | 'helicopter' | 'jet' | 'patrol_boat' | 'warship' | 'submarine';
@@ -101,6 +99,12 @@ export interface GameSettings {
   invertFlightY: boolean;
 }
 
+export interface Vec3Like {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+}
+
 export interface DeathRecapInfo {
   killerName: string;
   killerTeam: Team;
@@ -111,7 +115,7 @@ export interface DeathRecapInfo {
   headshot: boolean;
   isVehicleKill: boolean;
   isSelfKill: boolean;
-  killerPos: Vector3 | null;
+  killerPos: Vec3Like | null;
 }
 
 export interface WeaponDef {
@@ -726,15 +730,15 @@ export const NAVAL_BERTHS: Record<
 
 export const OBJECTIVES: ObjectiveDef[] = MAPS.iron_archipelago.objectives.map((o) => ({ ...o }));
 
-export const LEVOLUTION_TOWER_POS = new Vector3(
-  MAPS.iron_archipelago.objectives[MAPS.iron_archipelago.levolutionObjIdx].x,
-  0,
-  MAPS.iron_archipelago.objectives[MAPS.iron_archipelago.levolutionObjIdx].z
-);
+export const LEVOLUTION_TOWER_POS: { x: number; y: number; z: number } = {
+  x: MAPS.iron_archipelago.objectives[MAPS.iron_archipelago.levolutionObjIdx].x,
+  y: 0,
+  z: MAPS.iron_archipelago.objectives[MAPS.iron_archipelago.levolutionObjIdx].z,
+};
 
 /**
  * Switches the active theatre in-place so every system reading ISLAND_DEFS, ARCHIPELAGO_BRIDGES,
- * HQ_SPAWNS, NAVAL_BERTHS, OBJECTIVES, LEVOLUTION_TOWER_POS, or ACTIVE_MAP sees the new map immediately!
+ * HQ_SPAWNS, NAVAL_BERTHS, OBJECTIVES, LEVOLUTION_TOWER_POS, or ACTIVE_MAP sees the new map immediately.
  */
 export function setActiveMap(mapId: MapId): MapDef {
   const def = MAPS[mapId] ?? MAPS.iron_archipelago;
@@ -767,7 +771,9 @@ export function setActiveMap(mapId: MapId): MapDef {
   for (const obj of def.objectives) OBJECTIVES.push({ ...obj });
 
   const levObj = def.objectives[def.levolutionObjIdx] ?? def.objectives[4];
-  LEVOLUTION_TOWER_POS.set(levObj.x, 0, levObj.z);
+  LEVOLUTION_TOWER_POS.x = levObj.x;
+  LEVOLUTION_TOWER_POS.y = 0;
+  LEVOLUTION_TOWER_POS.z = levObj.z;
   return def;
 }
 

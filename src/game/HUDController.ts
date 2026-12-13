@@ -815,9 +815,11 @@ export class HUDController {
       const flash = (label: string) => {
         if (btn) {
           btn.textContent = label;
-          window.setTimeout(() => {
+          const tid = window.setTimeout(() => {
+            this.feedTimers.delete(tid);
             if (btn.textContent === label) btn.textContent = orig;
           }, 1200);
+          this.feedTimers.add(tid);
         }
       };
       const execFallback = (): boolean => {
@@ -1412,7 +1414,12 @@ export class HUDController {
     const feed = this.el.scoreFeed;
     const row = document.createElement('div');
     row.className = `sf-row ${isKill ? 'sf-kill' : ''}`;
-    row.innerHTML = `<span>${label}</span><span class="sf-pts">+${points}</span>`;
+    const labelSpan = document.createElement('span');
+    labelSpan.textContent = label;
+    const ptsSpan = document.createElement('span');
+    ptsSpan.className = 'sf-pts';
+    ptsSpan.textContent = `+${points}`;
+    row.append(labelSpan, ptsSpan);
     feed.appendChild(row);
     while (feed.children.length > 5) feed.removeChild(feed.firstChild!);
     const tid = window.setTimeout(() => {
@@ -1428,11 +1435,23 @@ export class HUDController {
     const isSelfDeath = victim.startsWith('YOU');
     const isSelfKill = !isSelfDeath && killer.startsWith('YOU');
     row.className = `kf-entry${isSelfKill ? ' kf-self-kill' : isSelfDeath ? ' kf-self-death' : ''}`;
-    row.innerHTML = `
-      <span class="${killerTeam === 'US' ? 'kf-us' : 'kf-ru'}">${killer}</span>
-      <span class="kf-weapon">${weapon}${headshot ? ' <b class="kf-hs">⌖HS</b>' : ''}</span>
-      <span class="${victimTeam === 'US' ? 'kf-us' : 'kf-ru'}">${victim}</span>
-    `;
+    const killerSpan = document.createElement('span');
+    killerSpan.className = killerTeam === 'US' ? 'kf-us' : 'kf-ru';
+    killerSpan.textContent = killer;
+    const wpnSpan = document.createElement('span');
+    wpnSpan.className = 'kf-weapon';
+    wpnSpan.textContent = weapon;
+    if (headshot) {
+      wpnSpan.append(' ');
+      const hsEl = document.createElement('b');
+      hsEl.className = 'kf-hs';
+      hsEl.textContent = '⌖HS';
+      wpnSpan.appendChild(hsEl);
+    }
+    const victimSpan = document.createElement('span');
+    victimSpan.className = victimTeam === 'US' ? 'kf-us' : 'kf-ru';
+    victimSpan.textContent = victim;
+    row.append(killerSpan, wpnSpan, victimSpan);
     kf.prepend(row);
     while (kf.children.length > 5) kf.removeChild(kf.lastChild!);
     const tid = window.setTimeout(() => {
@@ -1451,6 +1470,13 @@ export class HUDController {
     if (alert) this.el.centerBanner.classList.add('alert');
     this.bannerTimer = priority ? 3.2 : 2.2;
     this.bannerPriorityActive = priority;
+  }
+
+  public dispose(): void {
+    for (const tid of this.feedTimers) {
+      window.clearTimeout(tid);
+    }
+    this.feedTimers.clear();
   }
 
   /** Clears all live Match 1 HUD banners, kill feed, score rows, and resets default deploy spawn to team HQ! */
@@ -1693,7 +1719,7 @@ export class HUDController {
     const H = this.deployRadarCanvas.height;
     ctx.clearRect(0, 0, W, H);
 
-    // Draw real 880m bathymetric + island + bridge topographic map (true 1:1 aspect ratio!)
+    // Draw real 1760m bathymetric + island + bridge topographic map (true 1:1 aspect ratio)
     const topo = this.ensureTopoCanvas(terrain);
     ctx.globalAlpha = 0.94;
     ctx.drawImage(topo, 0, 0, W, H);
@@ -3489,7 +3515,7 @@ export class HUDController {
       }
     }
 
-    // Live 1v1 P2P Rival radar contact (clamped to radar edge if farther away so 1v1 duels across 880m always have bearing!)
+    // Live 1v1 P2P Rival radar contact (clamped to radar edge if farther away so 1v1 duels across 1760m always have bearing)
     if (isDuel && remotePlayer && remotePlayer.active && remotePlayer.alive && !remotePlayer.vehicle) {
       let rx = (remotePlayer.position.x - player.position.x) * scale;
       let ry = -(remotePlayer.position.z - player.position.z) * scale;

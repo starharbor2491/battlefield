@@ -10,6 +10,7 @@ import {
   StandardMaterial,
   TransformNode,
   Vector3,
+  getCanvas2DContext,
 } from './babylon';
 import { AudioManager } from './AudioManager';
 import { MAP_HALF, MAP_SIZE } from './Config';
@@ -1220,7 +1221,7 @@ export class DestructionSystem {
     charredSteel.roughness = 0.72;
 
     const concTex = new DynamicTexture('tower_foot_conc_tex', 256, this.scene, false);
-    const cctx = concTex.getContext() as unknown as CanvasRenderingContext2D;
+    const cctx = getCanvas2DContext(concTex);
     cctx.fillStyle = '#8b867e';
     cctx.fillRect(0, 0, 256, 256);
     for (let i = 0; i < 640; i++) {

@@ -1,4 +1,5 @@
 import {
+  AbstractMesh,
   AnimationGroup,
   Color3,
   DynamicTexture,
@@ -11,7 +12,7 @@ import {
   Texture,
   TransformNode,
   Vector3,
-  VertexData,
+  getCanvas2DContext,
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
@@ -42,7 +43,7 @@ export interface BotAgent {
   squadId: number;
   stats: CombatantStats;
   root: TransformNode;
-  meshes: any[];
+  meshes: AbstractMesh[];
   idleAnim: AnimationGroup | null;
   walkAnim: AnimationGroup | null;
   runAnim: AnimationGroup | null;
@@ -207,7 +208,7 @@ export class AISystem {
     // Crisp additive feathered star-flash texture (replaces yellow sphere chest blob!)
     const mfTex = new DynamicTexture('bot_muzzle_star_tex', 64, this.scene, false);
     mfTex.hasAlpha = true;
-    const mctx = mfTex.getContext() as unknown as CanvasRenderingContext2D;
+    const mctx = getCanvas2DContext(mfTex);
     mctx.clearRect(0, 0, 64, 64);
     const rg = mctx.createRadialGradient(32, 32, 1, 32, 32, 30);
     rg.addColorStop(0.0, 'rgba(255,252,225,1.0)');
@@ -388,7 +389,7 @@ export class AISystem {
   private createTacticalCamoTexture(team: Team): DynamicTexture {
     const S = 256;
     const tex = new DynamicTexture(`bot_camo_${team}`, S, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     let s = team === 'US' ? 88421 : 31957;
     const rnd = () => {
       s = (s * 1664525 + 1013904223) >>> 0;
@@ -579,7 +580,7 @@ export class AISystem {
     let idleAnim: AnimationGroup | null = null;
     let walkAnim: AnimationGroup | null = null;
     let runAnim: AnimationGroup | null = null;
-    let meshes: any[] = [];
+    let meshes: AbstractMesh[] = [];
     let visorMesh: { setEnabled: (v: boolean) => void; isEnabled: () => boolean } | null = null;
 
     if (inst) {

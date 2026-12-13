@@ -16,6 +16,7 @@ import {
   Vector3,
   VertexBuffer,
   VertexData,
+  getCanvas2DContext,
 } from './babylon';
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
@@ -240,7 +241,7 @@ export class VehicleSystem {
   private createAfterburnerMaterial(isCore: boolean): StandardMaterial {
     const tex = new DynamicTexture(isCore ? 'veh_ab_core_tex' : 'veh_ab_outer_tex', { width: 64, height: 256 }, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 64, 256);
     // In Babylon CreateCylinder + rotation.x = +PI/2, y=0 (v=1, top) sits at nozzle lip and y=256 (v=0, bottom) is rear tip!
     const grad = ctx.createLinearGradient(0, 0, 0, 256);
@@ -289,7 +290,7 @@ export class VehicleSystem {
   private createNavalWakeMaterial(): StandardMaterial {
     const tex = new DynamicTexture('naval_wake_tex', 256, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 256, 256);
 
     // Build feathered wake row-by-row with Gaussian cross-section across twin Kelvin V-arms + turbulent center wash!
@@ -369,7 +370,7 @@ export class VehicleSystem {
   private createRotorBlurMaterial(): StandardMaterial {
     const tex = new DynamicTexture('heli_rotor_blur_tex', 256, this.scene, false);
     tex.hasAlpha = true;
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.clearRect(0, 0, 256, 256);
     const cx = 128;
     const cy = 128;
@@ -1310,7 +1311,7 @@ export class VehicleSystem {
       // so body.1/body.2/body.3/cft/cock.0/extra collapse into 1 single GPU draw call (zero USAF roundels!)
       if (homeTeam === 'RU') {
         const camoTex = new DynamicTexture(`veh_su35_camo_${id}`, 256, this.scene, true);
-        const cctx = camoTex.getContext() as unknown as CanvasRenderingContext2D;
+        const cctx = getCanvas2DContext(camoTex);
         cctx.fillStyle = '#5e768c';
         cctx.fillRect(0, 0, 256, 256);
         const patches: [string, [number, number][]][] = [
@@ -1420,7 +1421,7 @@ export class VehicleSystem {
       if (homeTeam === 'RU') {
         // Tail fin texture with crisp Russian Air Force red-star insignia
         const finTex = new DynamicTexture(`veh_su35_fin_${id}`, 256, this.scene, true);
-        const fctx = finTex.getContext() as unknown as CanvasRenderingContext2D;
+        const fctx = getCanvas2DContext(finTex);
         fctx.fillStyle = '#4c637a';
         fctx.fillRect(0, 0, 256, 256);
         fctx.fillStyle = '#33465a';

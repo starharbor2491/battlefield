@@ -7,9 +7,11 @@ import {
   Scene,
   StandardMaterial,
   Vector3,
+  getCanvas2DContext,
 } from './babylon';
 import { MATCH_DURATION_SEC, OBJECTIVES, ObjectiveDef, STARTING_TICKETS, Team } from './Config';
 import { DestructionSystem } from './DestructionSystem';
+import { stepObjectiveCapture, stepTicketBleed } from './GamePhaseMachine';
 import { TerrainSystem } from './TerrainSystem';
 
 export interface ObjectiveState {
@@ -35,10 +37,9 @@ export interface CombatantPosition {
 }
 
 /**
- * Authentic Battlefield Conquest Large Mode:
- * - 5 Physical Animated Flagpoles (grounded concrete/steel pedestals, PBR woven cloth faction banners, zero floating hoops!)
- * - Ticket Bleed when one faction holds majority of flags (3+, 4+, or 5-cap bleed!)
- * - Capture / Neutralization score rewards & Victory/Defeat triggers.
+ * Battlefield Conquest Large Mode:
+ * - Physical animated flagpoles across all map objectives (A–G)
+ * - Majority ticket bleed, capture/neutralization scoring, and victory/defeat resolution.
  */
 export class ConquestMode {
   public objectives: ObjectiveState[] = [];
@@ -65,7 +66,7 @@ export class ConquestMode {
     this.buildObjectiveFlagpoles(shadowCasters);
   }
 
-  /** Disposes prior flagpoles/banners and rebuilds them on the active map's 5 objectives with zero leaks! */
+  /** Disposes prior flagpoles/banners and rebuilds them on the active map's objectives. */
   public rebuildForActiveMap(shadowCasters: Mesh[]): void {
     for (const m of this.ownedMeshes) {
       if (m && !m.isDisposed()) m.dispose(false, false);
@@ -87,12 +88,11 @@ export class ConquestMode {
     this.buildObjectiveFlagpoles(shadowCasters);
   }
 
-  /** Paints weathered ripstop nylon military faction flags with fabric folds & crisp emblem insignia */
   private createClothBannerTexture(faction: 'US' | 'RU' | 'NEUTRAL'): DynamicTexture {
     const W = 256;
     const H = 160;
     const tex = new DynamicTexture(`flag_cloth_tex_${faction}`, { width: W, height: H }, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
 
     if (faction === 'US') {
       // Tactical US Coalition Navy/Slate Blue banner with crisp stripes & white military star
@@ -389,25 +389,14 @@ export class ConquestMode {
 
       obj.usCount = us;
       obj.ruCount = ru;
-      obj.contested = us > 0 && ru > 0;
       if (playerInside) playerObjective = obj;
 
-      const diff = us - ru;
-      if (diff !== 0) {
-        // Authentic Conquest capture speed scaled by troop advantage (max 3x cap rate)
-        const rate = Math.sign(diff) * (10 + Math.min(3, Math.abs(diff) - 1) * 5.5);
-        const prevOwner = obj.owner;
-        obj.progress = Math.max(-100, Math.min(100, obj.progress + rate * dt));
-
-        if (obj.progress >= 100 && prevOwner !== 'US') {
-          obj.owner = 'US';
-          onCaptured(obj, 'US', playerInside);
-        } else if (obj.progress <= -100 && prevOwner !== 'RU') {
-          obj.owner = 'RU';
-          onCaptured(obj, 'RU', playerInside);
-        } else if (Math.abs(obj.progress) < 8 && prevOwner !== null) {
-          obj.owner = null;
-        }
+      const cap = stepObjectiveCapture(obj.progress, obj.owner, us, ru, dt);
+      obj.contested = cap.contested;
+      obj.progress = cap.progress;
+      obj.owner = cap.owner;
+      if (cap.capturedBy) {
+        onCaptured(obj, cap.capturedBy, playerInside);
       }
 
       if (obj.owner === 'US') usFlags++;
@@ -416,15 +405,10 @@ export class ConquestMode {
       this.syncFlagVisual(obj, elapsedSec);
     }
 
-    // Majority Ticket Bleed (Classic Battlefield Conquest!)
-    const flagDiff = usFlags - ruFlags;
-    if (flagDiff !== 0) {
-      this.bleedTimer += dt * Math.abs(flagDiff) * 0.30;
-      if (this.bleedTimer >= 1.0) {
-        const drop = Math.floor(this.bleedTimer);
-        this.bleedTimer -= drop;
-        this.deductTicket(flagDiff > 0 ? 'RU' : 'US', drop);
-      }
+    const bleed = stepTicketBleed(this.bleedTimer, usFlags, ruFlags, dt);
+    this.bleedTimer = bleed.bleedTimer;
+    if (bleed.loserTeam && bleed.ticketsLost > 0) {
+      this.deductTicket(bleed.loserTeam, bleed.ticketsLost);
     }
 
     return playerObjective;

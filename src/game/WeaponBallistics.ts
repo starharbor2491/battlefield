@@ -980,7 +980,8 @@ export class WeaponBallistics {
     if (inOpenWater) {
       // Open-water explosive impact: tall frothy white water geyser + clean mist flash (ZERO dirt clods or metal cubes!)
       const geyserScale = Math.min(4.8, Math.max(1.35, radius / 4.2));
-      this.vfx.spawnWaterSplash(new Vector3(center.x, this.terrain.waterLevel, center.z), geyserScale);
+      this.tmpBlastOrigin.set(center.x, this.terrain.waterLevel, center.z);
+      this.vfx.spawnWaterSplash(this.tmpBlastOrigin, geyserScale);
       if (scale >= 2.0 || radius >= 10.0) {
         this.vfx.spawnExplosion(center, Math.min(3.8, scale * 0.78), true);
       }
@@ -1606,7 +1607,8 @@ export class WeaponBallistics {
           }
 
           if (p.kind === 'torpedo') {
-            this.vfx.spawnWaterSplash(new Vector3(p.pos.x, this.terrain.waterLevel, p.pos.z), 2.4);
+            this.tmpBlastOrigin.set(p.pos.x, this.terrain.waterLevel, p.pos.z);
+            this.vfx.spawnWaterSplash(this.tmpBlastOrigin, 2.4);
           }
         } else if (bestCat === 'destructible' && bestDestId) {
           this.destruction.applyDamage(

@@ -5,13 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "guard": "node scripts/check_invariants.mjs",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
     "build": "tsc --noEmit && vite build",
+    "check": "npm run typecheck && npm run guard && npm test && vite build",
     "preview": "vite preview --port 4173 --host 127.0.0.1"
   },
   "dependencies": {
     "@babylonjs/core": "^7.46.0",
-    "@babylonjs/loaders": "^7.46.0",
-    "@babylonjs/materials": "^7.46.0"
+    "@babylonjs/loaders": "^7.46.0"
   },
   "devDependencies": {
     "typescript": "^5.7.2",

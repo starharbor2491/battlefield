@@ -1,117 +1,39 @@
-import { MapId, Team, VehicleType } from './Config';
+import {
+  MQTT_MAX_RX_BUFFER_BYTES,
+  P2PConnState,
+  P2PFireMsg,
+  P2PHitMsg,
+  P2PKillMsg,
+  P2PLeaveMsg,
+  P2PLobbyMsg,
+  P2PMessage,
+  P2PPingMsg,
+  P2PRematchMsg,
+  P2PRole,
+  P2PStartMsg,
+  P2PStateMsg,
+  P2PTransport,
+  SignalFrame,
+  parseMqttFrames,
+  parseP2PMessage,
+  parseSignalFrame,
+} from './P2PProtocol';
 
-export type P2PRole = 'none' | 'host' | 'guest';
-export type P2PConnState = 'idle' | 'creating' | 'waiting' | 'connecting' | 'connected' | 'disconnected' | 'error';
-export type P2PTransport = 'none' | 'webrtc' | 'relay';
-
-export interface P2PLobbyMsg {
-  type: 'lobby';
-  mapId: MapId;
-  killLimit: number;
-  hostName: string;
-  guestName: string;
-}
-
-export interface P2PStartMsg {
-  type: 'start';
-  mapId: MapId;
-  killLimit: number;
-}
-
-export interface P2PStateMsg {
-  type: 'state';
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  pitch: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  hp: number;
-  alive: boolean;
-  crouch: boolean;
-  swim: boolean;
-  chute: boolean;
-  wpn: string;
-  vehId: string | null;
-  vehYaw: number;
-  vehPitch: number;
-  vehRoll: number;
-  turYaw: number;
-  turPitch: number;
-  subDepth: number;
-  thr: number;
-}
-
-export interface P2PFireMsg {
-  type: 'fire';
-  ox: number;
-  oy: number;
-  oz: number;
-  dx: number;
-  dy: number;
-  dz: number;
-  wpnId: string;
-  vehType?: VehicleType;
-  isSec?: boolean;
-}
-
-export interface P2PHitMsg {
-  type: 'hit';
-  dmg: number;
-  wpn: string;
-  hs: boolean;
-  dist: number;
-  vehId?: string | null;
-  ax: number;
-  ay: number;
-  az: number;
-}
-
-export interface P2PKillMsg {
-  type: 'kill';
-  killerTeam: Team;
-  weapon: string;
-  hs: boolean;
-  dist: number;
-  isSelfKill?: boolean;
-}
-
-export interface P2PRematchMsg {
-  type: 'rematch';
-  mapId: MapId;
-  killLimit: number;
-}
-
-export interface P2PPingMsg {
-  type: 'ping' | 'pong';
-  t: number;
-}
-
-export interface P2PLeaveMsg {
-  type: 'leave';
-}
-
-export type P2PMessage =
-  | P2PLobbyMsg
-  | P2PStartMsg
-  | P2PStateMsg
-  | P2PFireMsg
-  | P2PHitMsg
-  | P2PKillMsg
-  | P2PRematchMsg
-  | P2PPingMsg
-  | P2PLeaveMsg;
-
-interface SignalFrame {
-  sig: 'hello' | 'offer' | 'answer' | 'ice' | 'relay';
-  from: string;
-  role: P2PRole;
-  sdp?: RTCSessionDescriptionInit;
-  candidate?: RTCIceCandidateInit;
-  payload?: P2PMessage;
-}
+export type {
+  P2PConnState,
+  P2PFireMsg,
+  P2PHitMsg,
+  P2PKillMsg,
+  P2PLeaveMsg,
+  P2PLobbyMsg,
+  P2PMessage,
+  P2PPingMsg,
+  P2PRematchMsg,
+  P2PRole,
+  P2PStartMsg,
+  P2PStateMsg,
+  P2PTransport,
+};
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ICE_SERVERS: RTCIceServer[] = [
@@ -188,7 +110,7 @@ async function decompressCode(code: string): Promise<{ prefix: string; text: str
  */
 class MiniMqttSignaler {
   private ws: WebSocket | null = null;
-  private rxBuf = new Uint8Array(0);
+  private rxBuf: Uint8Array = new Uint8Array(0);
   private pingTimer: number | null = null;
   private packetId = 1;
   private closed = false;
@@ -224,6 +146,12 @@ class MiniMqttSignaler {
       ws.onmessage = (ev) => {
         if (this.closed) return;
         const chunk = new Uint8Array(ev.data as ArrayBuffer);
+        if (this.rxBuf.length + chunk.length > MQTT_MAX_RX_BUFFER_BYTES) {
+          window.clearTimeout(connectTimeout);
+          this.close();
+          this.onFail();
+          return;
+        }
         const merged = new Uint8Array(this.rxBuf.length + chunk.length);
         merged.set(this.rxBuf, 0);
         merged.set(chunk, this.rxBuf.length);
@@ -303,26 +231,15 @@ class MiniMqttSignaler {
   }
 
   private parsePackets(connectTimeout: number): void {
-    while (this.rxBuf.length >= 2) {
-      const hdr = this.rxBuf[0];
-      const pktType = hdr >> 4;
-      let mult = 1;
-      let remLen = 0;
-      let idx = 1;
-      let complete = false;
-      while (idx < this.rxBuf.length && idx <= 4) {
-        const enc = this.rxBuf[idx++];
-        remLen += (enc & 0x7f) * mult;
-        mult *= 128;
-        if ((enc & 0x80) === 0) {
-          complete = true;
-          break;
-        }
-      }
-      if (!complete || this.rxBuf.length < idx + remLen) break;
-      const body = this.rxBuf.subarray(idx, idx + remLen);
-      this.rxBuf = this.rxBuf.subarray(idx + remLen);
-
+    const parsed = parseMqttFrames(this.rxBuf);
+    this.rxBuf = parsed.rest;
+    if (parsed.protocolError) {
+      window.clearTimeout(connectTimeout);
+      this.close();
+      this.onFail();
+      return;
+    }
+    for (const { pktType, hdr, body } of parsed.packets) {
       if (pktType === 2) {
         // CONNACK
         window.clearTimeout(connectTimeout);
@@ -338,6 +255,7 @@ class MiniMqttSignaler {
         } else {
           this.close();
           this.onFail();
+          return;
         }
       } else if (pktType === 3) {
         // PUBLISH
@@ -641,10 +559,10 @@ export class P2PManager {
     };
 
     ch.onmessage = (ev) => {
-      if (typeof ev.data !== 'string') return;
+      if (typeof ev.data !== 'string' || ev.data.length > 16384) return;
       try {
-        const msg = JSON.parse(ev.data) as P2PMessage;
-        this.handleIncomingGameMsg(msg);
+        const msg = parseP2PMessage(JSON.parse(ev.data));
+        if (msg) this.handleIncomingGameMsg(msg);
       } catch {
         // ignore malformed packets
       }
@@ -688,9 +606,8 @@ export class P2PManager {
     if (typeof BroadcastChannel !== 'undefined') {
       const bc = new BroadcastChannel(`bf_1v1_sig_${code}`);
       bc.onmessage = (ev) => {
-        if (ev.data && typeof ev.data === 'object') {
-          void this.handleSignalFrame(ev.data as SignalFrame);
-        }
+        const frame = parseSignalFrame(ev.data);
+        if (frame) void this.handleSignalFrame(frame);
       };
       this.bc = bc;
     }
@@ -706,8 +623,8 @@ export class P2PManager {
           `${this.peerId}_${idx}`,
           (txt) => {
             try {
-              const frame = JSON.parse(txt) as SignalFrame;
-              void this.handleSignalFrame(frame);
+              const frame = parseSignalFrame(JSON.parse(txt));
+              if (frame) void this.handleSignalFrame(frame);
             } catch {
               // ignore non-JSON
             }
@@ -799,7 +716,7 @@ export class P2PManager {
       } else if (frame.sig === 'ice' && frame.candidate) {
         if (pc.remoteDescription && pc.remoteDescription.type) {
           await pc.addIceCandidate(frame.candidate);
-        } else {
+        } else if (this.pendingIce.length < 64) {
           this.pendingIce.push(frame.candidate);
         }
       }

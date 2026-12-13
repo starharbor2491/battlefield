@@ -165,16 +165,6 @@ html, body {
   filter: drop-shadow(0 0 4px rgba(255, 90, 54, 0.9));
 }
 
-.wm-spot-label {
-  font-family: var(--font-mono);
-  font-size: 9px;
-  color: #ffd5c8;
-  background: rgba(80, 18, 10, 0.75);
-  padding: 1px 4px;
-  margin-bottom: 2px;
-  letter-spacing: 0.05em;
-}
-
 .wm-friendly {
   position: absolute;
   left: 0;
@@ -2207,19 +2197,6 @@ html, body {
   width: 208px;
   height: 208px;
   background: #0c141d;
-}
-
-.minimap-compass-n {
-  position: absolute;
-  top: 6px;
-  left: 50%;
-  transform: translateX(-50%);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--amber-bright);
-  background: rgba(7, 12, 18, 0.8);
-  padding: 0 4px;
 }
 
 .minimap-footer {

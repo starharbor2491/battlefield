@@ -17,6 +17,7 @@ import {
   TransformNode,
   Vector3,
   VertexBuffer,
+  getCanvas2DContext,
 } from './babylon';
 import '@babylonjs/loaders/glTF';
 
@@ -116,7 +117,7 @@ export class AssetManager {
   private getGraniteRockTexture(): DynamicTexture {
     if (this.graniteRockTex) return this.graniteRockTex;
     const tex = new DynamicTexture('bf_caucasus_granite_diff', 256, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     ctx.fillStyle = '#6f7370';
     ctx.fillRect(0, 0, 256, 256);
     let s = 88421;

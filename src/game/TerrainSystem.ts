@@ -13,6 +13,7 @@ import {
   UniformBuffer,
   Vector3,
   VertexData,
+  getCanvas2DContext,
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import {
@@ -380,7 +381,6 @@ export class TerrainSystem {
   public oceanTime = 0;
   private readonly gridRes = 320;
   private heightGrid: Float32Array;
-  private splatCanvas!: HTMLCanvasElement;
   private splatTex: DynamicTexture | null = null;
   private causticsTex: DynamicTexture | null = null;
   private rippleNorTex: RawTexture | null = null;
@@ -1076,8 +1076,7 @@ export class TerrainSystem {
     this.splatTex = splatTex;
     splatTex.wrapU = Texture.CLAMP_ADDRESSMODE;
     splatTex.wrapV = Texture.CLAMP_ADDRESSMODE;
-    const ctx = splatTex.getContext() as unknown as CanvasRenderingContext2D;
-    this.splatCanvas = ctx.canvas;
+    const ctx = getCanvas2DContext(splatTex);
     const img = ctx.createImageData(512, 512);
     const ruAf = ACTIVE_MAP.ruAirfield;
     const cosRu = Math.cos(ruAf.rotY);
@@ -1156,7 +1155,7 @@ export class TerrainSystem {
   private createCausticsTexture(): DynamicTexture {
     const S = 128;
     const tex = new DynamicTexture('bf_caustics_tex', S, this.scene, true);
-    const ctx = tex.getContext() as unknown as CanvasRenderingContext2D;
+    const ctx = getCanvas2DContext(tex);
     const img = ctx.createImageData(S, S);
     const data = img.data;
 
@@ -1919,10 +1918,6 @@ export class TerrainSystem {
     this.waterMat.setFloat('time', elapsedSec);
     this.waterMat.setFloat('uFogDensity', fogDensity);
     this.waterMat.setVector3('cameraPos', cameraPos);
-  }
-
-  public getSplatCanvas(): HTMLCanvasElement {
-    return this.splatCanvas;
   }
 
   public getRoadMaskData(): Uint8Array {
