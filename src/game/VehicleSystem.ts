@@ -3269,10 +3269,14 @@ export class VehicleSystem {
             ? v.homeTeam === 'RU'
               ? 'KH-29 MISSILES'
               : 'AGM-65 MISSILES'
+            : isPlayer
+            ? v.homeTeam === 'RU'
+              ? '9M120 ATAKA MISSILE'
+              : 'AGM-114 HELLFIRE'
             : v.homeTeam === 'RU'
             ? 'S-8 ROCKETS'
             : 'HYDRA ROCKETS',
-          kind: isJet ? 'missile' : 'rocket',
+          kind: isJet || isPlayer ? 'missile' : 'rocket',
           splashRadius: isJet ? 16.0 : 13.0,
           splashDamage: (isJet ? 235 : 185) * npcDmgScale,
           vehicleDamageMult: isJet ? 2.15 : 1.9,
@@ -4100,10 +4104,10 @@ export class VehicleSystem {
       v.flightThrottle += (Math.max(0.18, Math.min(0.82, trim)) - v.flightThrottle) * (1 - Math.exp(-5.0 * dt));
     }
 
-    // Smooth cursor yaw heading tracking (utg AIRCRAFT_ROTATION_GAIN feel!)
+    // Crisp cursor yaw heading tracking so helicopter stays aligned with where the cursor is facing
     if (targetYaw !== undefined) {
-      const maxYawStep = 3.2 * dt;
-      const yawStep = wrapAnglePi(targetYaw - v.yaw) * (1 - Math.exp(-4.2 * dt));
+      const maxYawStep = 4.6 * dt;
+      const yawStep = wrapAnglePi(targetYaw - v.yaw) * (1 - Math.exp(-6.8 * dt));
       v.yaw = wrapAnglePi(v.yaw + Math.max(-maxYawStep, Math.min(maxYawStep, yawStep)));
     }
     v.turretYaw = v.yaw;
@@ -4151,13 +4155,25 @@ export class VehicleSystem {
     const horizSpd = Math.hypot(fwdSpeed, sideSpeed);
     const etl = 1.0 + 0.14 * Math.min(1.0, Math.max(0, (horizSpd - 6.0) / 18.0));
     const effectiveCollective = collective * groundEffect * etl;
-    const dragF = fwdSpeed * (0.09 + Math.abs(fwdSpeed) * (fwdSpeed < 0 ? 0.006 : 0.0018));
-    const dragS = sideSpeed * (0.16 + Math.abs(sideSpeed) * 0.004);
+    const activelyStrafing = Math.abs(cyclicRollInput) > 0.05 || Math.abs(v.roll) > 0.14;
+    const dragF = fwdSpeed * ((fwdSpeed < 0 && cyclicPitchInput >= -0.05 ? 1.6 : 0.11) + Math.abs(fwdSpeed) * (fwdSpeed < 0 ? 0.012 : 0.002));
+    const dragS = sideSpeed * ((activelyStrafing ? 0.95 : 2.8) + Math.abs(sideSpeed) * 0.015);
     const accF = rotorZ * effectiveCollective - dragF;
     const accS = rotorX * effectiveCollective - dragS;
 
-    v.velocity.x += (accF * sinY + accS * cosY) * dt;
-    v.velocity.z += (accF * cosY - accS * sinY) * dt;
+    let nextFwd = fwdSpeed + accF * dt;
+    let nextSide = sideSpeed + accS * dt;
+    // Strong weathercock / keel alignment: when not explicitly strafing, bleed off-facing sideways drift quickly!
+    if (!activelyStrafing) {
+      const sideDamp = Math.exp(-5.2 * dt);
+      const bledSide = Math.abs(nextSide) * (1 - sideDamp);
+      nextSide *= sideDamp;
+      if (nextFwd > 1.5 && rotorZ > 0.04) {
+        nextFwd += bledSide * 0.45;
+      }
+    }
+    v.velocity.x = nextFwd * sinY + nextSide * cosY;
+    v.velocity.z = nextFwd * cosY - nextSide * sinY;
     v.velocity.y += (rotorY * effectiveCollective - gravity - v.velocity.y * 0.17) * dt;
 
     if (grounded && v.velocity.y <= 0) {
@@ -4450,29 +4466,29 @@ export class VehicleSystem {
     v.highAlphaActive = highAlpha;
     const onRunwayRollout = v.position.y <= groundY + 0.18 && v.flightThrottle < 0.25;
 
-    // 1. Nose Orientation: 360° cursor aim + A/D roll + Arrow pitch + Shift High-Alpha 2.5x authority!
+    // 1. Nose Orientation: crisp 360° cursor aim + A/D roll + Arrow pitch + Shift High-Alpha authority
     const preAirSpd = v.velocity.length();
     const aeroAuth = !v.hasLiftedOff
       ? 1.0
       : highAlpha
-      ? Math.max(0.32, v.flightThrottle)
-      : Math.max(0.2, Math.min(1.0, preAirSpd / 26));
-    const yawRateCap = (highAlpha ? 3.8 : 1.85) * aeroAuth;
-    const pitchRateCap = (highAlpha ? 4.4 : 2.25) * aeroAuth;
-    const rollRateCap = (highAlpha ? 5.0 : 3.8) * aeroAuth;
+      ? Math.max(0.38, v.flightThrottle)
+      : Math.max(0.28, Math.min(1.0, preAirSpd / 22));
+    const yawRateCap = (highAlpha ? 4.8 : 3.2) * aeroAuth;
+    const pitchRateCap = (highAlpha ? 5.2 : 3.4) * aeroAuth;
+    const rollRateCap = (highAlpha ? 5.4 : 4.2) * aeroAuth;
 
     const hasManualRoll = Math.abs(kbRoll) > 0.05 || Math.abs(flightRollDelta) > 0.0005;
 
     if (targetYaw !== undefined) {
       const yawErr = wrapAnglePi(targetYaw - v.yaw);
-      const yawResp = highAlpha ? 6.8 : 3.4;
+      const yawResp = highAlpha ? 9.0 : 6.2;
       const yawDelta = Math.max(-yawRateCap * dt, Math.min(yawRateCap * dt, yawErr * (1 - Math.exp(-yawResp * dt))));
       v.yaw = wrapAnglePi(v.yaw + yawDelta);
       // Coordinated auto-bank into cursor turns when airborne (yields to explicit A/D roll and runway rollout)
       if (v.hasLiftedOff && !onRunwayRollout && !hasManualRoll) {
         const targetBank = Math.max(-1.18, Math.min(1.18, -yawErr * (highAlpha ? 1.1 : 1.55)));
         const bankErr = wrapAnglePi(targetBank - v.roll);
-        v.roll = wrapAnglePi(v.roll + Math.max(-rollRateCap * dt, Math.min(rollRateCap * dt, bankErr * (1 - Math.exp(-5.5 * dt)))));
+        v.roll = wrapAnglePi(v.roll + Math.max(-rollRateCap * dt, Math.min(rollRateCap * dt, bankErr * (1 - Math.exp(-6.5 * dt)))));
       }
     }
 
@@ -4505,7 +4521,7 @@ export class VehicleSystem {
         ? wrapAnglePi(targetPitch)
         : Math.max(-0.32, Math.min(0.02, targetPitch)); // On runway: pull nose up for takeoff, never dig into tarmac!
       const pErr = wrapAnglePi(desiredPitch - v.pitch);
-      const pResp = highAlpha ? 7.5 : 4.2;
+      const pResp = highAlpha ? 9.5 : 6.8;
       v.pitch = wrapAnglePi(v.pitch + Math.max(-pitchRateCap * dt, Math.min(pitchRateCap * dt, pErr * (1 - Math.exp(-pResp * dt)))));
     }
     v.turretYaw = v.yaw;
@@ -4555,44 +4571,55 @@ export class VehicleSystem {
       v.velocity.y += noseY * thrustAcc * dt;
       v.velocity.z += noseZ * thrustAcc * dt;
 
-      // (c) Dynamic-pressure aerodynamic wing lift along wingUp (balanced to local gravity so level flight stays smooth!)
+      // (c) Dynamic-pressure aerodynamic wing lift (strongly suppress lateral bank shove so flight stays on cursor!)
       const qDyn = Math.max(0, Math.min(1.25, (vFwd / 32) * (vFwd / 32)));
       const rawLift = localGrav * qDyn * Math.max(-0.3, Math.min(1.0, upY));
       const liftAcc =
         upY > 0.05 && v.velocity.y > noseY * vFwd - 0.5
           ? Math.min(rawLift, localGrav * Math.max(0, Math.min(1, upY)))
           : rawLift;
-      v.velocity.x += upX * liftAcc * dt;
+      v.velocity.x += upX * liftAcc * 0.18 * dt;
       v.velocity.y += upY * liftAcc * dt;
-      v.velocity.z += upZ * liftAcc * dt;
+      v.velocity.z += upZ * liftAcc * 0.18 * dt;
 
       if (upY > 0.85 && Math.abs(noseY) < 0.18 && vFwd > 32) {
-        v.velocity.y += (noseY * vFwd - v.velocity.y) * (1 - Math.exp(-2.4 * dt));
+        v.velocity.y += (noseY * vFwd - v.velocity.y) * (1 - Math.exp(-3.6 * dt));
       }
 
       // (d) Parasitic + high-AoA + hard-turn G-bleed induced drag + airbrake
       const spdPost = v.velocity.length();
       if (spdPost > 0.05) {
         const parasiticDrag = 0.00128 * spdPost * spdPost;
-        const turnGLoad = Math.max(0, (1 - cosAoA) * 5.2 + Math.abs(v.roll) * 0.18);
+        const turnGLoad = Math.max(0, (1 - cosAoA) * 4.2 + Math.abs(v.roll) * 0.14);
         const inducedDrag =
-          sinAoASq * (highAlpha ? 26 : 14) * Math.max(0.2, Math.min(1.5, spdPost / 25)) + turnGLoad * 3.8;
+          sinAoASq * (highAlpha ? 20 : 10) * Math.max(0.2, Math.min(1.5, spdPost / 25)) + turnGLoad * 2.8;
         const airbrakeDrag = airbrake ? 9.5 : 0;
         const nextSpd = Math.max(0, spdPost - (parasiticDrag + inducedDrag + airbrakeDrag) * dt);
         v.velocity.scaleInPlace(nextSpd / spdPost);
       }
 
-      // (e) Aerodynamic velocity-to-nose alignment (preserving speed; loose during High-Alpha Cobra maneuvers!)
+      // (e) Tight aerodynamic nose-vector alignment: aggressively damp velocity perpendicular to nose/cursor!
       const curSpd = v.velocity.length();
-      const postDotNose = v.velocity.x * noseX + v.velocity.y * noseY + v.velocity.z * noseZ;
-      if (curSpd > 6 && postDotNose > 2) {
-        const alignRate = (highAlpha ? 0.85 : 4.2) * Math.max(0.15, Math.min(1.0, vFwd / 38));
-        const alignT = 1 - Math.exp(-alignRate * dt);
-        v.velocity.x += (noseX * curSpd - v.velocity.x) * alignT;
-        v.velocity.y += (noseY * curSpd - v.velocity.y) * alignT;
-        v.velocity.z += (noseZ * curSpd - v.velocity.z) * alignT;
+      if (curSpd > 3.5) {
+        const vAlong = v.velocity.x * noseX + v.velocity.y * noseY + v.velocity.z * noseZ;
+        const perpX = v.velocity.x - noseX * vAlong;
+        const perpY = v.velocity.y - noseY * vAlong;
+        const perpZ = v.velocity.z - noseZ * vAlong;
+        const perpKeep = Math.exp(-(highAlpha ? 3.5 : 16.0) * dt);
+        // Channel damped off-axis momentum cleanly forward along nose so turns stay razor-sharp along cursor!
+        const nextAlong =
+          !highAlpha && vAlong > -4
+            ? Math.max(vAlong, curSpd * (1 - perpKeep * 0.35))
+            : vAlong;
+        v.velocity.set(
+          noseX * nextAlong + perpX * perpKeep,
+          noseY * nextAlong + perpY * perpKeep,
+          noseZ * nextAlong + perpZ * perpKeep
+        );
         const alignedLen = v.velocity.length();
-        if (alignedLen > 0.001) v.velocity.scaleInPlace(curSpd / alignedLen);
+        if (alignedLen > curSpd && curSpd > 0.1) {
+          v.velocity.scaleInPlace(curSpd / alignedLen);
+        }
       }
 
       // (f) Stall droop at low airspeed (< 23 m/s above ground effect)
@@ -4853,14 +4880,24 @@ export class VehicleSystem {
       }
     }
 
-    // 1. Guaranteed 5-Second UNCONDITIONAL Base Pad Respawner:
-    // Whenever ANY spawn pad has no vehicle in the way for 5.0s, spawn a fresh replacement NO MATTER WHAT —
-    // even if the previous vehicle was taken/driven away or is still alive!
+    // 1. 5-Second Base Pad Respawner with hard air/sea caps (max 3 planes, max 3 helis, max 6 naval hulls)
+    // so ground combat stays lively without ever creating an aircraft or boat swarm!
     let totalAliveCount = 0;
+    let liveJetCount = 0;
+    let liveHeliCount = 0;
+    let liveNavalCount = 0;
     for (let i = 0; i < this.vehicles.length; i++) {
-      if (this.vehicles[i].alive) totalAliveCount++;
+      const v = this.vehicles[i];
+      if (!v.alive) continue;
+      totalAliveCount++;
+      if (v.type === 'jet') liveJetCount++;
+      else if (v.type === 'helicopter') liveHeliCount++;
+      else if (isNavalVehicle(v.type)) liveNavalCount++;
     }
-    const HIGH_WATER_VEHICLES = 56;
+    const HIGH_WATER_VEHICLES = 44;
+    const MAX_LIVE_JETS = 3;
+    const MAX_LIVE_HELIS = 3;
+    const MAX_LIVE_NAVAL = 6;
 
     for (let pi = 0; pi < this.spawnPads.length; pi++) {
       const pad = this.spawnPads[pi];
@@ -4889,9 +4926,56 @@ export class VehicleSystem {
 
       pad.respawnTimer += dt;
       if (pad.respawnTimer >= 5.0) {
+        const padType = pad.template.type;
+        const isJetPad = padType === 'jet';
+        const isHeliPad = padType === 'helicopter';
+        const isNavalPad = isNavalVehicle(padType);
+        const atDomainCap =
+          (isJetPad && liveJetCount >= MAX_LIVE_JETS) ||
+          (isHeliPad && liveHeliCount >= MAX_LIVE_HELIS) ||
+          (isNavalPad && liveNavalCount >= MAX_LIVE_NAVAL);
+
+        if (atDomainCap) {
+          // Try recycling an oldest abandoned unmanned extra clone in the same domain; if none, hold at cap!
+          let domainRecycle: VehicleInstance | null = null;
+          let bestScore = -1;
+          for (let vi = 0; vi < this.vehicles.length; vi++) {
+            const cand = this.vehicles[vi];
+            if (!cand.alive || !cand.isExtraClone || cand.driverId) continue;
+            if (cand.lastPilotId === 'player' && cand.pilotLingerTimer > 0) continue;
+            const sameDomain = isJetPad
+              ? cand.type === 'jet'
+              : isHeliPad
+              ? cand.type === 'helicopter'
+              : isNavalPad
+              ? isNavalVehicle(cand.type)
+              : false;
+            if (!sameDomain) continue;
+            const dist = camPos ? Vector3.Distance(cand.position, camPos) : 0;
+            const score = cand.abandonedTimer * 6 + dist;
+            if (score > bestScore) {
+              bestScore = score;
+              domainRecycle = cand;
+            }
+          }
+          if (!domainRecycle) {
+            pad.respawnTimer = 5.0;
+            continue;
+          }
+          domainRecycle.alive = false;
+          domainRecycle.root.setEnabled(false);
+          totalAliveCount--;
+          if (isJetPad) liveJetCount--;
+          else if (isHeliPad) liveHeliCount--;
+          else if (isNavalPad) liveNavalCount--;
+        }
+
         if (deadPoolVeh) {
           this.respawnVehicleNow(deadPoolVeh);
           totalAliveCount++;
+          if (isJetPad) liveJetCount++;
+          else if (isHeliPad) liveHeliCount++;
+          else if (isNavalPad) liveNavalCount++;
           pad.respawnTimer = 0;
         } else {
           // If total live hulls reach high-water mark, recycle the oldest distant abandoned unmanned clone
@@ -4914,10 +4998,16 @@ export class VehicleSystem {
               recycleCandidate.alive = false;
               recycleCandidate.root.setEnabled(false);
               totalAliveCount--;
+              if (recycleCandidate.type === 'jet') liveJetCount--;
+              else if (recycleCandidate.type === 'helicopter') liveHeliCount--;
+              else if (isNavalVehicle(recycleCandidate.type)) liveNavalCount--;
             }
           }
           this.cloneVehicleFromTemplate(pad);
           totalAliveCount++;
+          if (isJetPad) liveJetCount++;
+          else if (isHeliPad) liveHeliCount++;
+          else if (isNavalPad) liveNavalCount++;
           pad.respawnTimer = 0;
         }
       }

@@ -2560,7 +2560,12 @@ export class PlayerController {
           this.updateAircraftMissileLock(dt, v);
         } else {
           if (!this.isFreeLooking && v.secondaryCooldown <= 0 && v.rocketsAmmo > 0) {
-            if (this.prevMouseRightInAir && !rmbNow && this.lockState === 'locked' && this.lockTargetVehicleId) {
+            if (
+              this.prevMouseRightInAir &&
+              !rmbNow &&
+              (this.lockState === 'locked' || this.lockState === 'locking') &&
+              this.lockTargetVehicleId
+            ) {
               const aimToLocked = this.lockTargetPos.subtract(v.position);
               if (aimToLocked.lengthSquared() > 1e-4) aimToLocked.normalize();
               const firedSec = this.vehicles.fireVehicleSecondary(
@@ -2576,8 +2581,6 @@ export class PlayerController {
                 this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
                 this.onLocalFire?.(this.tmpFireOrigin, aimToLocked, v.name, v.type, true);
               }
-            } else if (this.prevMouseRightInAir && !rmbNow && this.lockState === 'locking' && this.lockTargetVehicleId) {
-              // Early release while acquiring lock cancels safely without wasting ammo
             } else if (!rmbNow && ((this.prevMouseRightInAir && !this.lockTargetVehicleId) || (!this.prevMouseRightInAir && this.mouseRightQueued))) {
               const targetPt = this.computeCrosshairTargetPoint(320);
               const aimDir = this.tmpRay.direction;

@@ -1206,27 +1206,38 @@ export class AISystem {
     const submergedCam = cullOrigin.y < -3.5;
     const botCullDist = submergedCam ? 36 : isOverview ? 75 : isZoomed ? 205 : 108;
 
-    // Count live enemy vehicle crews once per tick so most enemies fight on the ground (infantry + tanks/jeeps),
-    // keeping at most 1 enemy aircraft and 1 enemy naval vessel active at a time.
+    // Count live AI vehicle crews per team once per tick so BOTH teams stay ground-focused
+    // and never swarm aircraft or boats (at most 1 AI aircraft & 1 AI naval vessel per team!).
     let enemyAliveCount = 0;
+    let friendlyAliveCount = 0;
     let enemyAirCrewed = 0;
     let enemySeaCrewed = 0;
     let enemyGroundVehCrewed = 0;
+    let friendlyAirCrewed = 0;
+    let friendlySeaCrewed = 0;
+    let friendlyGroundVehCrewed = 0;
     for (let bi = 0; bi < this.bots.length; bi++) {
       const b = this.bots[bi];
-      if (!b.alive || b.stats.team !== enemyTeam) continue;
-      enemyAliveCount++;
+      if (!b.alive) continue;
+      const isEn = b.stats.team === enemyTeam;
+      if (isEn) enemyAliveCount++;
+      else friendlyAliveCount++;
       if (b.vehicle && b.vehicle.alive) {
-        if (b.vehicle.type === 'jet' || b.vehicle.type === 'helicopter') {
-          enemyAirCrewed++;
-        } else if (isNavalVehicle(b.vehicle.type)) {
-          enemySeaCrewed++;
+        const isAir = b.vehicle.type === 'jet' || b.vehicle.type === 'helicopter';
+        const isSea = isNavalVehicle(b.vehicle.type);
+        if (isEn) {
+          if (isAir) enemyAirCrewed++;
+          else if (isSea) enemySeaCrewed++;
+          else enemyGroundVehCrewed++;
         } else {
-          enemyGroundVehCrewed++;
+          if (isAir) friendlyAirCrewed++;
+          else if (isSea) friendlySeaCrewed++;
+          else friendlyGroundVehCrewed++;
         }
       }
     }
     const maxEnemyGroundVehs = Math.max(4, Math.floor(enemyAliveCount * 0.28));
+    const maxFriendlyGroundVehs = Math.max(3, Math.floor(friendlyAliveCount * 0.25));
 
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
@@ -1290,14 +1301,20 @@ export class AISystem {
       if (bot.fireCooldown > 0) bot.fireCooldown -= dt;
       if (bot.rpgCooldown > 0) bot.rpgCooldown -= dt;
 
-      // Continuous AI vehicle boarding loop: bots board unmanned team vehicles and drive off pads,
-      // triggering the 5s pad respawn while keeping the vast majority of enemies on the ground!
+      // Continuous AI vehicle boarding loop: bots board unmanned ground vehicles and drive off pads,
+      // while strictly capping air (<=1/team) and naval (<=1/team) crews on BOTH teams so no swarms ever form!
       const isEnemyBot = bot.stats.team === enemyTeam;
-      const boardChance = isEnemyBot ? dt * 0.85 : dt * 0.65;
+      const boardChance = isEnemyBot ? dt * 0.85 : dt * 0.55;
       if (!bot.vehicle && Math.random() < boardChance) {
         const vehs = this.vehicles.vehicles;
         let bestVeh: VehicleInstance | null = null;
         let bestScore = Infinity;
+        const teamAirCrewed = isEnemyBot ? enemyAirCrewed : friendlyAirCrewed;
+        const teamSeaCrewed = isEnemyBot ? enemySeaCrewed : friendlySeaCrewed;
+        const teamGroundCrewed = isEnemyBot ? enemyGroundVehCrewed : friendlyGroundVehCrewed;
+        const teamMaxGround = isEnemyBot ? maxEnemyGroundVehs : maxFriendlyGroundVehs;
+        const teamAlive = isEnemyBot ? enemyAliveCount : friendlyAliveCount;
+
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
           if (!v.alive || v.homeTeam !== bot.stats.team || v.driverId) continue;
@@ -1308,31 +1325,20 @@ export class AISystem {
 
           const isAir = v.type === 'jet' || v.type === 'helicopter';
           const isSea = isNavalVehicle(v.type);
-          if (isEnemyBot) {
-            if (isAir) {
-              // At most 1 enemy aircraft in flight at a time, and only rare boarding so enemies stay ground-focused
-              if (enemyAirCrewed >= 1 || enemyAliveCount < 10 || Math.random() > 0.12) continue;
-            } else if (isSea) {
-              // At most 1 enemy naval vessel crewed at a time, and only rare boarding
-              if (enemySeaCrewed >= 1 || enemyAliveCount < 10 || Math.random() > 0.12) continue;
-            } else {
-              // Cap ground vehicle drivers so ~70%+ of enemies remain ground infantry alongside ground armor
-              if (enemyGroundVehCrewed >= maxEnemyGroundVehs) continue;
-            }
+          if (isAir) {
+            // Hard cap: max 1 AI aircraft per team, rare boarding
+            if (teamAirCrewed >= 1 || teamAlive < 8 || Math.random() > 0.10) continue;
+          } else if (isSea) {
+            // Hard cap: max 1 AI naval vessel per team, rare boarding
+            if (teamSeaCrewed >= 1 || teamAlive < 8 || Math.random() > 0.10) continue;
+          } else {
+            if (teamGroundCrewed >= teamMaxGround) continue;
           }
 
           const dist = Vector3.Distance(bot.position, v.position);
-          const maxBoardRange = isEnemyBot
-            ? isAir || isSea
-              ? 105
-              : 88
-            : isAir
-            ? 160
-            : isSea
-            ? 185
-            : 72;
-          // Strongly prefer ground armor/jeeps over air/sea for enemy bots
-          const score = isEnemyBot && (isAir || isSea) ? dist + 140 : dist;
+          const maxBoardRange = isAir || isSea ? 105 : 88;
+          // Strongly prefer ground armor/jeeps over air/sea on both teams
+          const score = isAir || isSea ? dist + 140 : dist;
           if (dist < maxBoardRange && score < bestScore) {
             bestScore = score;
             bestVeh = v;
@@ -1343,16 +1349,18 @@ export class AISystem {
           bestVeh.team = bot.stats.team;
           bot.vehicle = bestVeh;
           bot.root.setEnabled(false);
+          const isAir = bestVeh.type === 'jet' || bestVeh.type === 'helicopter';
+          const isSea = isNavalVehicle(bestVeh.type);
           if (isEnemyBot) {
-            if (bestVeh.type === 'jet' || bestVeh.type === 'helicopter') {
-              enemyAirCrewed++;
-            } else if (isNavalVehicle(bestVeh.type)) {
-              enemySeaCrewed++;
-            } else {
-              enemyGroundVehCrewed++;
-            }
+            if (isAir) enemyAirCrewed++;
+            else if (isSea) enemySeaCrewed++;
+            else enemyGroundVehCrewed++;
+          } else {
+            if (isAir) friendlyAirCrewed++;
+            else if (isSea) friendlySeaCrewed++;
+            else friendlyGroundVehCrewed++;
           }
-          if (isNavalVehicle(bestVeh.type)) {
+          if (isSea) {
             bot.navalWaypointIdx = bestVeh.homeTeam === 'RU' ? 2 : 0;
           }
         }
