@@ -150,10 +150,14 @@ export class AudioManager {
   }
 
   public playGunshot(
-    type: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'rpg',
+    type: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'rpg' | 'melee',
     distance = 0,
     pan = 0
   ): void {
+    if (type === 'melee') {
+      if (distance < 12) this.playKnifeSwing(false);
+      return;
+    }
     const isPlayer = distance <= 2;
     if (!this.canEmitVoice(isPlayer ? `p_gun_${type}` : 'ai_gun', isPlayer ? 22 : 55, isPlayer)) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
@@ -948,6 +952,134 @@ export class AudioManager {
       osc.start(t0);
       osc.stop(t0 + dur + 0.01);
     }
+  }
+
+  /** Tactical blade air-slice whoosh + subtle carbon-steel ring */
+  public playKnifeSwing(heavy = false): void {
+    if (!this.canEmitVoice('knife_swing', 90, true)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const dur = heavy ? 0.22 : 0.15;
+
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(heavy ? 1850 : 2500, now);
+    bp.frequency.exponentialRampToValueAtTime(heavy ? 520 : 780, now + dur);
+    bp.Q.value = 1.8;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(heavy ? 0.34 : 0.24, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.masterGain);
+    this.trackVoice(src, g);
+    src.start(now);
+    src.stop(now + dur + 0.02);
+
+    // Subtle brushed-steel shimmer overtone
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(heavy ? 2480 : 3120, now);
+    osc.frequency.exponentialRampToValueAtTime(1180, now + 0.11);
+    og.gain.setValueAtTime(0.045, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    this.trackVoice(osc, og);
+    osc.start(now);
+    osc.stop(now + 0.12);
+  }
+
+  /** Visceral combat knife strike audio (flesh/backstab takedown, metallic clang, or world chip) */
+  public playKnifeHit(target: 'flesh' | 'metal' | 'world', backstab = false): void {
+    if (!this.canEmitVoice('knife_hit', 75, true)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+
+    if (target === 'metal') {
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(2250, now);
+      osc.frequency.exponentialRampToValueAtTime(840, now + 0.16);
+      g.gain.setValueAtTime(0.20, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      this.trackVoice(osc, g);
+      osc.start(now);
+      osc.stop(now + 0.20);
+      return;
+    }
+
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(target === 'flesh' ? (backstab ? 190 : 155) : 260, now);
+    osc.frequency.exponentialRampToValueAtTime(38, now + (backstab ? 0.22 : 0.14));
+    og.gain.setValueAtTime(target === 'flesh' ? (backstab ? 0.56 : 0.42) : 0.22, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + (backstab ? 0.24 : 0.16));
+    osc.connect(og);
+    og.connect(this.masterGain);
+    this.trackVoice(osc, og);
+    osc.start(now);
+    osc.stop(now + 0.25);
+
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(target === 'flesh' ? 1450 : 2100, now);
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(target === 'flesh' ? (backstab ? 0.42 : 0.30) : 0.22, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    n.connect(lp);
+    lp.connect(ng);
+    ng.connect(this.masterGain);
+    this.trackVoice(n, ng);
+    n.start(now);
+    n.stop(now + 0.15);
+  }
+
+  /** Heavy vehicle bumper impact + metallic chassis thud for roadkills! */
+  public playRoadkillImpact(speed = 18): void {
+    if (!this.canEmitVoice('roadkill', 110, true)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const gainScale = Math.min(1.0, Math.max(0.45, speed / 26));
+
+    const osc = this.ctx.createOscillator();
+    const og = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(135, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + 0.26);
+    og.gain.setValueAtTime(0.68 * gainScale, now);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.28);
+    osc.connect(og);
+    og.connect(this.masterGain);
+    this.trackVoice(osc, og);
+    osc.start(now);
+    osc.stop(now + 0.30);
+
+    const n = this.ctx.createBufferSource();
+    n.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(640, now);
+    bp.Q.value = 0.9;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.46 * gainScale, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+    n.connect(bp);
+    bp.connect(ng);
+    ng.connect(this.masterGain);
+    this.trackVoice(n, ng);
+    n.start(now);
+    n.stop(now + 0.21);
   }
 
   private startAmbientWarzone(): void {

@@ -160,6 +160,10 @@ export class PlayerController {
   private jumpBufferTimer = 0;
   private exitGraceVehicleId: string | null = null;
   private exitVehicleGraceTimer = 0;
+  private vehicleExitInvulnTimer = 0;
+  private knifeCooldown = 0;
+  public resolveMeleeTargets?: () => HitTargetSoldier[];
+  private tmpMeleeHit: { t: number; destructibleId: string | null } = { t: -1, destructibleId: null };
   private shakeClock = 0;
   private eyeHeight = 1.68;
   private recoilPitchAccum = 0;
@@ -239,7 +243,7 @@ export class PlayerController {
     killerTeam: Team,
     killerHp: number
   ): void {
-    if (!this.alive) return;
+    if (!this.alive || this.vehicleExitInvulnTimer > 0) return;
     if (this.currentVehicle && this.currentVehicle.alive) {
       this.currentVehicle.hp -= damage;
       this.damageFlash = 0.55;
@@ -342,7 +346,7 @@ export class PlayerController {
       alive: false,
       isPlayer: true,
       onHit: (damage, hs, attackerId, weaponName, hitDir) => {
-        if (!this.alive) return;
+        if (!this.alive || this.vehicleExitInvulnTimer > 0) return;
         this.hp -= damage;
         this.damageFlash = 0.85;
         this.outOfCombatTimer = 0;
@@ -538,10 +542,13 @@ export class PlayerController {
       if (e.code === 'Digit1') this.switchSlot(0);
       else if (e.code === 'Digit2') this.switchSlot(1);
       else if (e.code === 'Digit3') {
-        if (this.slots.length > 2) this.switchSlot(2);
+        const lIdx = this.slots.findIndex((s) => s.def.category === 'launcher');
+        if (lIdx >= 0) this.switchSlot(lIdx);
         else this.useClassGadget();
       } else if (e.code === 'Digit4') {
         this.useClassGadget();
+      } else if (e.code === 'Digit6' || e.code === 'KeyK') {
+        this.equipKnife();
       } else if (e.code === 'KeyR' && !this.currentVehicle) this.startReload();
       else if (e.code === 'KeyG') this.throwFragGrenade();
       else if (e.code === 'KeyQ') this.trySpotTarget();
@@ -587,14 +594,19 @@ export class PlayerController {
           this.currentVehicle.isThermalOptic = !this.currentVehicle.isThermalOptic;
         }
         this.audio.playSpotChirp();
-      } else if (e.code === 'KeyF' && !this.currentVehicle && this.ballistics.c4Packs.length > 0) {
-        this.detonateC4();
+      } else if (e.code === 'KeyF' && !this.currentVehicle) {
+        if (this.ballistics.c4Packs.length > 0) {
+          this.detonateC4();
+        } else {
+          this.performKnifeAttack(false, true);
+        }
       } else if (e.code === 'KeyX' && this.currentVehicle) {
         this.vehicles.triggerCountermeasure(this.currentVehicle);
       } else if (e.code === 'KeyH' && this.currentVehicle?.type === 'helicopter') {
         this.currentVehicle.hoverAssist = !this.currentVehicle.hoverAssist;
-      } else if (e.code === 'Digit5' && this.airstrikeReady) {
-        this.triggerAirstrike();
+      } else if (e.code === 'Digit5') {
+        if (this.airstrikeReady) this.triggerAirstrike();
+        else this.equipKnife();
       } else if (e.code === 'Space') {
         if (!this.currentVehicle) {
           if (this.isSwimming) {
@@ -998,6 +1010,8 @@ export class PlayerController {
     this.prevMouseRightInAir = false;
     this.exitGraceVehicleId = null;
     this.exitVehicleGraceTimer = 0;
+    this.vehicleExitInvulnTimer = 0;
+    this.knifeCooldown = 0;
     this.isReloading = false;
     this.reloadTimer = 0;
     this.fireCooldown = 0;
@@ -1037,6 +1051,8 @@ export class PlayerController {
       const lDef = WEAPONS[resolved.launcherWeaponId];
       this.slots.push({ def: lDef, mag: lDef.magSize, reserve: lDef.reserveAmmo });
     }
+    // Every soldier always carries the M9 Bayonet Tactical Combat Knife ([6]/[K]/scroll or instant [F] quick-knife!)
+    this.slots.push({ def: WEAPONS.knife, mag: 1, reserve: 0 });
     this.activeSlot = 0;
     this.scopeZoom = pri.scopeDefaultZoom ?? 6.0;
     this.grenades = cdef.grenades;
@@ -1076,9 +1092,124 @@ export class PlayerController {
     this.viewModel.equip(def);
   }
 
+  public equipKnife(): void {
+    if (this.currentVehicle) return;
+    const kIdx = this.slots.findIndex((s) => s.def.category === 'melee');
+    if (kIdx >= 0) this.switchSlot(kIdx);
+  }
+
+  /**
+   * Executes a tactical combat knife slash, heavy lunge stab, or instant Battlefield Quick-Knife ([F]):
+   * - Smart forward melee lunge when an enemy soldier is in front cone (<= 3.5m)
+   * - Instant lethal frontal slash (100 HP) and backstab takedown (+50 bonus, 150 HP)
+   * - Breaks destructible crates/barrels & sparks on metal/vehicles!
+   */
+  public performKnifeAttack(heavy = false, quickKnife = false): boolean {
+    if (!this.alive || this.currentVehicle || this.knifeCooldown > 0) return false;
+    this.knifeCooldown = heavy ? 0.56 : quickKnife ? 0.44 : 0.36;
+    this.isReloading = false;
+    this.isAds = false;
+    this.isAdsToggled = false;
+    this.outOfCombatTimer = 0;
+    this.viewModel.triggerKnifeSwing(heavy, quickKnife);
+    this.audio.playKnifeSwing(heavy);
+    this.addScreenShake(heavy ? 0.12 : 0.06);
+
+    const aimDir = this.getAimDirection();
+    const eye = this.camera.position;
+    const reach = heavy ? 3.55 : 3.15;
+    const soldiers = this.resolveMeleeTargets ? this.resolveMeleeTargets() : [];
+
+    let bestTarget: HitTargetSoldier | null = null;
+    let bestScore = Infinity;
+    for (let i = 0; i < soldiers.length; i++) {
+      const s = soldiers[i];
+      if (!s.alive || s.isPlayer || s.team === this.stats.team) continue;
+      const dx = s.position.x - eye.x;
+      const dy = s.position.y + 1.15 - eye.y;
+      const dz = s.position.z - eye.z;
+      const dist = Math.hypot(dx, dy, dz);
+      if (dist > reach || dist < 0.05) continue;
+      const invD = 1 / dist;
+      const dot = (dx * aimDir.x + dy * aimDir.y + dz * aimDir.z) * invD;
+      if (dot < 0.54) continue;
+      const score = dist * (1.35 - dot);
+      if (score < bestScore) {
+        bestScore = score;
+        bestTarget = s;
+      }
+    }
+
+    if (bestTarget) {
+      // Tactical forward melee lunge impulse
+      const toX = bestTarget.position.x - this.position.x;
+      const toZ = bestTarget.position.z - this.position.z;
+      const toLen = Math.hypot(toX, toZ);
+      if (toLen > 0.75 && (this.grounded || this.isSwimming)) {
+        const lunge = Math.min(5.8, (toLen - 0.6) * 3.2);
+        this.velocity.x += (toX / toLen) * lunge;
+        this.velocity.z += (toZ / toLen) * lunge;
+      }
+
+      // Detect backstab when striking from behind target's facing direction
+      const targetYaw = bestTarget.yaw ?? 0;
+      const tFwdX = Math.sin(targetYaw);
+      const tFwdZ = Math.cos(targetYaw);
+      const aimPlanarLen = Math.max(0.001, Math.hypot(aimDir.x, aimDir.z));
+      const facingDot = (aimDir.x * tFwdX + aimDir.z * tFwdZ) / aimPlanarLen;
+      const isBackstab = facingDot > 0.35;
+      const dmg = isBackstab || heavy ? 150 : 100;
+      const wpnLabel = isBackstab ? 'M9 BAYONET [BACKSTAB]' : 'M9 BAYONET';
+
+      this.tmpSplashPos.set(bestTarget.position.x, bestTarget.position.y + 1.25, bestTarget.position.z);
+      this.vfx.spawnImpact(this.tmpSplashPos, aimDir.scale(-1), 'blood');
+      this.audio.playKnifeHit('flesh', isBackstab);
+      this.addScreenShake(isBackstab ? 0.24 : 0.15);
+      bestTarget.onHit(dmg, isBackstab, 'player', wpnLabel, aimDir);
+      if (isBackstab) {
+        this.onScoreEvent?.('BACKSTAB TAKEDOWN', 50, true);
+      }
+      return true;
+    }
+
+    // Check close-range world / destructible prop / vehicle slash
+    this.tmpFireOrigin.set(eye.x + aimDir.x * 2.65, eye.y + aimDir.y * 2.65, eye.z + aimDir.z * 2.65);
+    const hitT = this.destruction.raycastCollidersToRef(eye, this.tmpFireOrigin, this.tmpMeleeHit, true, false);
+    if (hitT >= 0 && hitT <= 1.0) {
+      this.tmpSplashPos.set(
+        eye.x + aimDir.x * 2.65 * hitT,
+        eye.y + aimDir.y * 2.65 * hitT,
+        eye.z + aimDir.z * 2.65 * hitT
+      );
+      if (this.tmpMeleeHit.destructibleId) {
+        this.destruction.applyDamage(this.tmpMeleeHit.destructibleId, heavy ? 85 : 55, this.tmpSplashPos, aimDir);
+      }
+      this.vfx.spawnImpact(this.tmpSplashPos, aimDir.scale(-1), 'concrete');
+      this.audio.playKnifeHit('world', false);
+      return true;
+    }
+
+    // Metallic clang when slashing adjacent vehicles
+    const vehs = this.vehicles.vehicles;
+    for (let vi = 0; vi < vehs.length; vi++) {
+      const v = vehs[vi];
+      if (!v.alive) continue;
+      const d = Vector3.Distance(eye, v.position);
+      if (d < v.radius + 2.2) {
+        this.tmpSplashPos.set(eye.x + aimDir.x * 1.4, eye.y + aimDir.y * 1.4, eye.z + aimDir.z * 1.4);
+        this.vfx.spawnImpact(this.tmpSplashPos, aimDir.scale(-1), 'metal');
+        this.audio.playKnifeHit('metal', false);
+        return true;
+      }
+    }
+
+    return true;
+  }
+
   public startReload(): void {
     if (this.currentVehicle || this.isReloading) return;
     const slot = this.getActiveSlot();
+    if (slot.def.category === 'melee') return;
     if (slot.mag >= slot.def.magSize || slot.reserve <= 0) return;
     this.isReloading = true;
     this.reloadTimer = slot.def.reloadTime;
@@ -1092,7 +1223,7 @@ export class PlayerController {
     if (this.currentVehicle) return;
     const gid = this.activeLoadout.gadgetId;
     const gdef = GADGET_DEFS[gid];
-    const gadgetKeyLabel = this.slots.length > 2 ? '[4]' : '[3]';
+    const gadgetKeyLabel = this.slots.some((s) => s.def.category === 'launcher') ? '[4]' : '[3]';
 
     if (gid === 'c4') {
       if (this.ballistics.c4Packs.length >= 2 || (this.ballistics.c4Packs.length > 0 && this.gadgetCharges <= 0)) {
@@ -1554,6 +1685,7 @@ export class PlayerController {
         this.exitGraceVehicleId = v.id;
         this.exitVehicleGraceTimer = 0.45;
       }
+      this.vehicleExitInvulnTimer = 3.0;
 
       if (highAirborne && v.type === 'jet') {
         this.yaw = v.yaw;
@@ -1838,8 +1970,13 @@ export class PlayerController {
   }
 
   public fireCurrentWeapon(): void {
-    if (this.currentVehicle || this.isReloading || this.fireCooldown > 0) return;
+    if (this.currentVehicle || this.isReloading) return;
     const slot = this.getActiveSlot();
+    if (slot.def.category === 'melee') {
+      this.performKnifeAttack(false, false);
+      return;
+    }
+    if (this.fireCooldown > 0) return;
     if (slot.mag <= 0) {
       this.startReload();
       return;
@@ -2184,6 +2321,12 @@ export class PlayerController {
       this.exitVehicleGraceTimer = Math.max(0, this.exitVehicleGraceTimer - dt);
       if (this.exitVehicleGraceTimer <= 0) this.exitGraceVehicleId = null;
     }
+    if (this.vehicleExitInvulnTimer > 0) {
+      this.vehicleExitInvulnTimer = Math.max(0, this.vehicleExitInvulnTimer - dt);
+    }
+    if (this.knifeCooldown > 0) {
+      this.knifeCooldown = Math.max(0, this.knifeCooldown - dt);
+    }
     if (this.damageFlash > 0) this.damageFlash = Math.max(0, this.damageFlash - dt * 1.9);
     if (this.lastDamageTimer > 0) this.lastDamageTimer = Math.max(0, this.lastDamageTimer - dt);
     for (let di = 0; di < this.damageIndicators.length; di++) {
@@ -2479,7 +2622,7 @@ export class PlayerController {
     const waterDepthNow = this.terrain.getWaterDepthAt(this.position.x, this.position.y, this.position.z);
     const wading = waterDepthNow > 0.35 && waterDepthNow <= 1.15;
 
-    this.isAds = (this.mouseRight || this.isAdsToggled) && !this.isReloading;
+    this.isAds = (this.mouseRight || this.isAdsToggled) && !this.isReloading && this.getActiveWeapon().category !== 'melee';
     this.isSprinting =
       this.keys.has('ShiftLeft') && moveFwd > 0 && !this.isAds && !this.isCrouching && !this.isSwimming && this.grounded;
     this.isHoldingBreath = this.isAds && Boolean(this.getActiveWeapon().isScoped) && this.keys.has('ShiftLeft');
@@ -2498,6 +2641,8 @@ export class PlayerController {
       : 5.8;
     if (wading && !this.isSwimming) {
       baseSpeed *= 0.78;
+    } else if (this.getActiveWeapon().category === 'melee') {
+      baseSpeed *= 1.14;
     }
 
     const sinY = Math.sin(this.yaw);
@@ -2810,9 +2955,11 @@ export class PlayerController {
 
     // Firing input (works on dry land, freefall, AND while swimming; honors single-frame tap-click buffer!)
     const wantFire = this.mouseLeft || this.mouseLeftQueued;
-    if (wantFire && !this.isReloading) {
-      const def = this.getActiveWeapon();
-      if (def.fireMode === 'AUTO') {
+    const activeDef = this.getActiveWeapon();
+    if (activeDef.category === 'melee' && (this.mouseRight || this.mouseRightQueued)) {
+      this.performKnifeAttack(true, false);
+    } else if (wantFire && !this.isReloading) {
+      if (activeDef.fireMode === 'AUTO') {
         this.fireCurrentWeapon();
       } else if (!this.semiAutoLock) {
         this.fireCurrentWeapon();

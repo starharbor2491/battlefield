@@ -132,7 +132,12 @@ export class AISystem {
   public enemyShotsIntentionalMiss = 0;
   public enemyMissilesTotal = 0;
   public enemyMissilesMissed = 0;
+  public enemyRespawnsTotal = 0;
+  public enemyReinforcementsSpawned = 0;
   public active = true;
+  private lastPlayerTeam: Team = 'US';
+  private initialBotCount = 0;
+  private enemyReinforceTimer = 6.5;
   private cachedHitTargets: HitTargetSoldier[] = [];
   private activeOnBotKilled:
     | ((victim: BotAgent, attackerId: string, weaponName: string, headshot: boolean) => void)
@@ -563,14 +568,15 @@ export class AISystem {
   private spawnAllBots(): void {
     const classCycle: ClassId[] = ['assault', 'engineer', 'support', 'recon'];
 
-    // 15 US Coalition AI teammates (+ Player = 16 US)
+    // 15 US Coalition AI teammates (+ Player = 16 US) — finite lives (no respawn once killed)
     US_CALLSIGNS.forEach((name, idx) => {
       this.createBot(`us_bot_${idx}`, name, 'US', classCycle[idx % 4], idx);
     });
-    // 16 RU Opposition AI enemies
+    // 32 RU Opposition AI enemies — infinite respawns + continuous reinforcement waves!
     RU_CALLSIGNS.forEach((name, idx) => {
       this.createBot(`ru_bot_${idx}`, name, 'RU', classCycle[idx % 4], idx);
     });
+    this.initialBotCount = this.bots.length;
   }
 
   private createBot(id: string, name: string, team: Team, classId: ClassId, idx: number): void {
@@ -955,7 +961,9 @@ export class AISystem {
     bot.alive = false;
     bot.stats.alive = false;
     bot.stats.deaths++;
-    bot.respawnTimer = 5.5 + Math.random() * 2.5;
+    // Enemies respawn infinitely & rapidly; friendly AI teammates do NOT respawn once killed!
+    const isEnemy = bot.stats.team !== this.lastPlayerTeam;
+    bot.respawnTimer = isEnemy ? 2.4 + Math.random() * 1.8 : Infinity;
     bot.isCrouching = false;
     bot.hasCachedEnemy = false;
     if (bot.vehicle) {
@@ -975,11 +983,87 @@ export class AISystem {
     onBotKilled(bot, attackerId, weaponName, headshot);
   }
 
+  /** Spawns a fresh enemy reinforcement soldier at enemy HQ or an enemy-held flag for endless enemy pressure! */
+  private spawnEnemyReinforcement(enemyTeam: Team): void {
+    const classCycle: ClassId[] = ['assault', 'engineer', 'support', 'recon'];
+    const idx = this.bots.length;
+    const waveNum = this.enemyReinforcementsSpawned + 1;
+    const callsigns = enemyTeam === 'RU' ? RU_CALLSIGNS : US_CALLSIGNS;
+    const baseName = callsigns[idx % callsigns.length] ?? 'REINF';
+    const id = `${enemyTeam.toLowerCase()}_reinf_${waveNum}`;
+    const name = `${baseName}-${waveNum}`;
+    this.createBot(id, name, enemyTeam, classCycle[idx % 4], idx);
+    const created = this.bots[this.bots.length - 1];
+    if (created) {
+      // Stage reinforcement directly at enemy HQ / enemy-owned objective (near fresh vehicles!)
+      const spawn = this.pickSpawnPos(enemyTeam, waveNum * 1.37);
+      created.position.copyFrom(spawn);
+      created.lastProgressPos.copyFrom(spawn);
+      created.root.position.copyFrom(spawn);
+      this.pickNextObjective(created);
+    }
+    this.enemyReinforcementsSpawned++;
+  }
+
+  /** Returns live friendly vs enemy infantry counts & respawn telemetry. */
+  public getInfantrySpawnStats(playerTeam: Team = this.lastPlayerTeam): {
+    friendlyAlive: number;
+    friendlyDead: number;
+    enemyAlive: number;
+    enemyTotal: number;
+    enemyRespawnsTotal: number;
+    enemyReinforcementsSpawned: number;
+  } {
+    let friendlyAlive = 0;
+    let friendlyDead = 0;
+    let enemyAlive = 0;
+    let enemyTotal = 0;
+    for (let i = 0; i < this.bots.length; i++) {
+      const b = this.bots[i];
+      if (b.stats.team === playerTeam) {
+        if (b.alive) friendlyAlive++;
+        else friendlyDead++;
+      } else {
+        enemyTotal++;
+        if (b.alive) enemyAlive++;
+      }
+    }
+    return {
+      friendlyAlive,
+      friendlyDead,
+      enemyAlive,
+      enemyTotal,
+      enemyRespawnsTotal: this.enemyRespawnsTotal,
+      enemyReinforcementsSpawned: this.enemyReinforcementsSpawned,
+    };
+  }
+
   public reset(): void {
     this.enemyShotsTotal = 0;
     this.enemyShotsIntentionalMiss = 0;
     this.enemyMissilesTotal = 0;
     this.enemyMissilesMissed = 0;
+    this.enemyRespawnsTotal = 0;
+    this.enemyReinforcementsSpawned = 0;
+    this.enemyReinforceTimer = 6.5;
+
+    // Cleanly dispose any dynamically added extra enemy reinforcement bots back to the base match roster
+    if (this.initialBotCount > 0 && this.bots.length > this.initialBotCount) {
+      for (let i = this.initialBotCount; i < this.bots.length; i++) {
+        const extra = this.bots[i];
+        if (extra.vehicle) {
+          extra.vehicle.driverId = null;
+          extra.vehicle = null;
+        }
+        extra.idleAnim?.dispose();
+        extra.walkAnim?.dispose();
+        extra.runAnim?.dispose();
+        extra.root.dispose(false, false);
+      }
+      this.bots.length = this.initialBotCount;
+      this.cachedHitTargets = [];
+    }
+
     this.bots.forEach((bot, idx) => {
       bot.stats.kills = 0;
       bot.stats.deaths = 0;
@@ -988,6 +1072,7 @@ export class AISystem {
       bot.stats.alive = true;
       bot.alive = true;
       bot.hp = bot.maxHp;
+      bot.respawnTimer = 0;
       bot.isCrouching = false;
       bot.spottedUntil = 0;
       bot.scanTimer = (idx % 7) * 0.032;
@@ -1024,6 +1109,21 @@ export class AISystem {
     isOverview = false
   ): void {
     if (!this.active) return;
+    this.lastPlayerTeam = playerTeam;
+
+    // Continuous infinite enemy reinforcement waves (never spawns extra friendlies!)
+    const enemyTeam: Team = playerTeam === 'US' ? 'RU' : 'US';
+    this.enemyReinforceTimer -= dt;
+    if (this.enemyReinforceTimer <= 0) {
+      this.enemyReinforceTimer = 6.5;
+      let totalEnemies = 0;
+      for (let bi = 0; bi < this.bots.length; bi++) {
+        if (this.bots[bi].stats.team === enemyTeam) totalEnemies++;
+      }
+      if (totalEnemies < 56) {
+        this.spawnEnemyReinforcement(enemyTeam);
+      }
+    }
 
     // Rotate shared squad objectives every ~5s so squadmates assault/defend together naturally
     this.squadReassignTimer -= dt;
@@ -1091,6 +1191,10 @@ export class AISystem {
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {
+        // Only ENEMY bots respawn infinitely; dead friendly AI bots remain fallen for the match!
+        if (bot.stats.team === playerTeam || !Number.isFinite(bot.respawnTimer)) {
+          continue;
+        }
         bot.respawnTimer -= dt;
         if (bot.respawnTimer <= 0) {
           bot.alive = true;
@@ -1108,6 +1212,7 @@ export class AISystem {
           bot.wallHitFrames = 0;
           bot.root.position.copyFrom(bot.position);
           bot.root.setEnabled(true);
+          this.enemyRespawnsTotal++;
           this.pickNextObjective(bot);
         }
         continue;
@@ -1145,81 +1250,40 @@ export class AISystem {
       if (bot.fireCooldown > 0) bot.fireCooldown -= dt;
       if (bot.rpgCooldown > 0) bot.rpgCooldown -= dt;
 
-      // AI bots crew unmanned team Tanks, Jeeps, Attack Helicopters, AND Naval Fleet (Patrol Boats, Warships, Submarines)!
-      if (!bot.vehicle && Math.random() < dt * 0.28) {
+      // Continuous AI vehicle boarding loop: bots board any unmanned team vehicle, drive/fly/sail off the pad,
+      // triggering the 5s pad respawn so more bots board newly spawned vehicles in an endless combined-arms wave!
+      const boardChance = bot.stats.team === 'RU' ? dt * 1.15 : dt * 0.65;
+      if (!bot.vehicle && Math.random() < boardChance) {
         const vehs = this.vehicles.vehicles;
+        let bestVeh: VehicleInstance | null = null;
+        let bestDist = Infinity;
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
           if (!v.alive || v.homeTeam !== bot.stats.team || v.driverId) continue;
           // Never hijack an unmanned vehicle the player just bailed out of (preserves Rendezooks!)
           if (v.lastPilotId === 'player' && v.pilotLingerTimer > 0) continue;
-          // Cap AI to at most 1 crewed hull per spawn pad AND never strip extra pad clones so fresh pad respawns stay open for the player!
-          let padAlreadyAiCrewed = false;
-          let liveForPad = 0;
-          for (let oi = 0; oi < vehs.length; oi++) {
-            const ov = vehs[oi];
-            if (ov.alive && ov.padId === v.padId) {
-              liveForPad++;
-              if (ov.driverId && ov.driverId !== 'player') {
-                padAlreadyAiCrewed = true;
-                break;
-              }
-            }
-          }
-          if (padAlreadyAiCrewed) continue;
-          if (v.isExtraClone && liveForPad >= 2) continue;
+          // Brief 18s opening window on US HQ so player gets first pick at match start; RU deploys immediately!
+          if (v.homeTeam === 'US' && elapsedSec < 18) continue;
 
-          if (v.type === 'jet') {
-            const canPilotJet =
-              (v.homeTeam === 'RU' && bot.id === 'ru_bot_5' && elapsedSec > 2.5) ||
-              (v.homeTeam === 'US' && bot.id === 'us_bot_5' && elapsedSec > 55);
-            if (canPilotJet) {
-              v.driverId = bot.id;
-              v.team = bot.stats.team;
-              bot.vehicle = v;
-              bot.root.setEnabled(false);
-              break;
-            }
-          } else if (v.type === 'helicopter') {
-            const canPilotHeli =
-              (v.homeTeam === 'RU' && bot.id === 'ru_bot_1') ||
-              (v.homeTeam === 'US' && bot.id === 'us_bot_1' && elapsedSec > 45);
-            if (canPilotHeli) {
-              v.driverId = bot.id;
-              v.team = bot.stats.team;
-              bot.vehicle = v;
-              bot.root.setEnabled(false);
-              break;
-            }
-          } else if (isNavalVehicle(v.type)) {
-            // RU naval fleet deploys across the archipelago right away; US fleet stays reserved for player during opening 75s!
-            const canCaptainNaval =
-              (v.homeTeam === 'RU' &&
-                ((v.type === 'patrol_boat' && bot.id === 'ru_bot_2') ||
-                  (v.type === 'warship' && bot.id === 'ru_bot_3') ||
-                  (v.type === 'submarine' && bot.id === 'ru_bot_4'))) ||
-              (v.homeTeam === 'US' &&
-                elapsedSec > 75 &&
-                ((v.type === 'patrol_boat' && bot.id === 'us_bot_2') ||
-                  (v.type === 'warship' && bot.id === 'us_bot_3') ||
-                  (v.type === 'submarine' && bot.id === 'us_bot_4')));
-            if (canCaptainNaval) {
-              v.driverId = bot.id;
-              v.team = bot.stats.team;
-              bot.vehicle = v;
-              bot.root.setEnabled(false);
-              bot.navalWaypointIdx = v.homeTeam === 'RU' ? 2 : 0;
-              break;
-            }
-          } else if (v.type === 'tank' || v.type === 'jeep') {
-            if (v.padId === 'us_tank_1' && elapsedSec < 45) continue;
-            if (Vector3.Distance(bot.position, v.position) < 28) {
-              v.driverId = bot.id;
-              v.team = bot.stats.team;
-              bot.vehicle = v;
-              bot.root.setEnabled(false);
-              break;
-            }
+          const dist = Vector3.Distance(bot.position, v.position);
+          const maxBoardRange =
+            v.type === 'jet' || v.type === 'helicopter'
+              ? 160
+              : isNavalVehicle(v.type)
+              ? 185
+              : 72;
+          if (dist < maxBoardRange && dist < bestDist) {
+            bestDist = dist;
+            bestVeh = v;
+          }
+        }
+        if (bestVeh) {
+          bestVeh.driverId = bot.id;
+          bestVeh.team = bot.stats.team;
+          bot.vehicle = bestVeh;
+          bot.root.setEnabled(false);
+          if (isNavalVehicle(bestVeh.type)) {
+            bot.navalWaypointIdx = bestVeh.homeTeam === 'RU' ? 2 : 0;
           }
         }
       }

@@ -3148,14 +3148,19 @@ export class HUDController {
     } else {
       const slot = player.getActiveSlot();
       const gDef = GADGET_DEFS[player.activeLoadout.gadgetId] ?? CLASSES[player.stats.classId].gadget;
-      const hasLauncher = player.slots.length > 2;
+      const isMelee = slot.def.category === 'melee';
+      const hasLauncher = player.slots.some((s) => s.def.category === 'launcher');
       this.setText(e.weaponName, slot.def.name);
-      const fireTag = player.isAdsToggled ? `${slot.def.fireMode} • ADS LOCK [V]` : slot.def.fireMode;
+      const fireTag = isMelee
+        ? 'SLASH [LMB] • STAB [RMB]'
+        : player.isAdsToggled
+        ? `${slot.def.fireMode} • ADS LOCK [V]`
+        : slot.def.fireMode;
       this.setText(e.fireMode, fireTag);
 
       // Live Reload Progress Bar + Remaining Seconds
-      this.setToggle(e.hudReloadWrap, 'hidden', !player.isReloading);
-      if (player.isReloading) {
+      this.setToggle(e.hudReloadWrap, 'hidden', !player.isReloading || isMelee);
+      if (player.isReloading && !isMelee) {
         const relPct = Math.max(0, Math.min(100, (1 - player.reloadTimer / Math.max(0.1, slot.def.reloadTime)) * 100));
         const relW = `${Math.round(relPct)}%`;
         if (relW !== this.lastReloadW) {
@@ -3165,10 +3170,16 @@ export class HUDController {
         this.setText(e.hudReloadTime, `${Math.max(0, player.reloadTimer).toFixed(1)}s`);
       }
 
-      this.setText(e.ammoMag, String(slot.mag));
-      const isLowAmmo = slot.def.magSize <= 1 ? slot.mag === 0 : slot.mag <= Math.ceil(slot.def.magSize * 0.25);
-      this.setToggle(e.ammoMag, 'low', isLowAmmo);
-      this.setText(e.ammoReserve, String(slot.reserve));
+      if (isMelee) {
+        this.setText(e.ammoMag, '∞');
+        this.setToggle(e.ammoMag, 'low', false);
+        this.setText(e.ammoReserve, 'BLADE');
+      } else {
+        this.setText(e.ammoMag, String(slot.mag));
+        const isLowAmmo = slot.def.magSize <= 1 ? slot.mag === 0 : slot.mag <= Math.ceil(slot.def.magSize * 0.25);
+        this.setToggle(e.ammoMag, 'low', isLowAmmo);
+        this.setText(e.ammoReserve, String(slot.reserve));
+      }
 
       // Gadget Cooldown Sweep & Loadout Slot Strip
       this.setToggle(e.hudSlots, 'has-launcher', hasLauncher);

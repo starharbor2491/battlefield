@@ -15,6 +15,7 @@ import {
   Vector3,
   getCanvas2DContext,
 } from './babylon';
+import { VolumetricExplosionSystem } from './VolumetricExplosionSystem';
 
 interface PooledLightFlash {
   light: PointLight;
@@ -177,11 +178,17 @@ export class VFXSystem {
   private rocketTrailPS: ParticleSystem;
   private waterSplashPS: ParticleSystem;
 
+  // True 3D raymarched volumetric fireball / mushroom plume / Wilson shockwave / crater scorch engine
+  public volumetric: VolumetricExplosionSystem;
+  public onBlastFlash?: (pos: Vector3, scale: number) => void;
+  private lastGroundQuery: ((x: number, z: number) => number) | null = null;
+
   // Scratch vectors to avoid per-impact allocations
   private tmpDir1 = new Vector3();
   private tmpDir2 = new Vector3();
 
   constructor(private scene: Scene) {
+    this.volumetric = new VolumetricExplosionSystem(this.scene, 6, 12);
     this.cloudTex = this.createTurbulentCloudTexture();
     this.pyroTex = this.createPyroclasticTexture();
     this.sparkTex = this.createSparkStreakTexture();
@@ -1230,8 +1237,17 @@ export class VFXSystem {
     this.rubbleMaster.setEnabled(false);
   }
 
+  public setEnvironmentLighting(sunDirection: Vector3, dustColor: Color3): void {
+    this.volumetric.setEnvironmentLighting(sunDirection, dustColor);
+  }
+
+  public getWarmupMeshes(): Mesh[] {
+    return this.volumetric.getWarmupMeshes();
+  }
+
   /** Full match-reset cleanup: kills all active blast sequences, shockwaves, pooled lights, burst queues & debris (ZERO cross-match leaks!) */
   public reset(): void {
+    this.volumetric.reset();
     this.clearActiveDebris();
     this.clearRubble();
     for (let i = 0; i < this.blastSeqs.length; i++) {
@@ -1312,97 +1328,87 @@ export class VFXSystem {
    * - Stage 3 (T=0.42–1.55s, vehicle/mega blasts): Staggered ammo-rack & fuel-tank secondary cook-off eruptions!
    */
   public spawnExplosion(pos: Vector3, scale = 1.0, isWaterSurface = false): void {
-    const s = Math.max(0.65, scale);
-    const isMega = s >= 2.0;
+    // Boost real-world detonation footprint across all munitions & catastrophic vehicle blasts
+    const s = Math.max(0.95, scale * 1.48);
+    const isMega = s >= 2.25;
+    const groundY = isWaterSurface
+      ? pos.y
+      : this.lastGroundQuery
+      ? this.lastGroundQuery(pos.x, pos.z)
+      : pos.y;
 
-    // 1. Trigger subtle hyper-brief Mach vapor flash dome (<=0.14 alpha, 0.11–0.14s!) + turbulent dusty blast skirt!
-    if (s >= 0.95) {
+    // 1. Primary 3D Raymarched Volumetric Fireball + Rayleigh-Taylor Mushroom Plume + Wilson Shockwave + Molten Crater!
+    this.volumetric.spawn(pos, s, isWaterSurface, groundY);
+    this.onBlastFlash?.(pos, s);
+
+    // 2. Crisp ground/water surface ring on water impacts
+    if (isWaterSurface && s >= 0.95) {
       const sw = this.shockPool[this.shockCursor % this.shockPool.length];
       this.shockCursor++;
       sw.age = 0;
-      sw.maxAge = isMega ? 0.14 : 0.11;
-      sw.maxRadius = Math.min(34, (isMega ? 7.4 : 6.0) * s);
-      sw.isWater = isWaterSurface;
-      sw.dome.position.set(pos.x, pos.y + (isMega ? 1.0 : 0.5), pos.z);
-      sw.dome.scaling.set(0.35, 0.35, 0.35);
-      sw.domeMat.emissiveColor.set(isWaterSurface ? 0.82 : 0.96, isWaterSurface ? 0.92 : 0.84, isWaterSurface ? 0.98 : 0.66);
-      sw.domeMat.alpha = isMega ? 0.14 : 0.11;
-      sw.dome.setEnabled(true);
-
-      if (isWaterSurface) {
-        sw.ring.position.set(pos.x, pos.y + 0.18, pos.z);
-        sw.ring.rotation.y = Math.random() * Math.PI * 2;
-        sw.ring.scaling.set(0.5, 1.0, 0.5);
-        sw.ringMat.emissiveColor.set(0.78, 0.88, 0.94);
-        sw.ringMat.alpha = isMega ? 0.30 : 0.24;
-        sw.ring.setEnabled(true);
-      } else {
-        sw.ringMat.alpha = 0;
-        sw.ring.setEnabled(false);
-      }
+      sw.maxAge = isMega ? 0.34 : 0.24;
+      sw.maxRadius = Math.min(54, (isMega ? 11.5 : 8.5) * s);
+      sw.isWater = true;
+      sw.dome.setEnabled(false);
+      sw.ring.position.set(pos.x, pos.y + 0.18, pos.z);
+      sw.ring.rotation.y = Math.random() * Math.PI * 2;
+      sw.ring.scaling.set(0.8, 1.0, 0.8);
+      sw.ringMat.emissiveColor.set(0.84, 0.92, 0.98);
+      sw.ringMat.alpha = isMega ? 0.42 : 0.32;
+      sw.ring.setEnabled(true);
       sw.active = true;
     }
 
-    // 2. Stage 0 initial detonation flash, core fireball, blast smoke & embers
-    if (isMega) {
-      const megaMul = Math.min(1.45, 0.72 + (s - 2.0) * 0.24);
-      if (!isWaterSurface) {
-        this.emitBurstAt(this.megaShockDustPS, pos.x, pos.y + 0.55, pos.z, Math.round(18 * megaMul), 2.8, 1.4, 2.8);
-      }
-      this.emitBurstAt(this.megaSmokePS, pos.x, pos.y + 1.8, pos.z, Math.round((isWaterSurface ? 14 : 22) * megaMul), 3.6, 4.6, 3.6);
-      this.emitBurstAt(this.megaFirePS, pos.x, pos.y + 0.8, pos.z, Math.round((isWaterSurface ? 14 : 22) * megaMul), 3.0, 4.4, 3.0);
-      this.emitBurstAt(this.megaCorePS, pos.x, pos.y + 0.8, pos.z, Math.round(11 * megaMul), 1.4, 2.2, 1.4);
-      if (!isWaterSurface) {
-        this.emitBurstAt(this.expEmbersPS, pos.x, pos.y + 1.2, pos.z, Math.round(34 * megaMul), 2.6, 2.4, 2.6);
-      }
+    // 3. Complementary ballistic micro-detail (glowing embers, supersonic sparks, outer dust wisps — never covering the volumetric shader!)
+    if (isWaterSurface) {
+      this.spawnWaterSplash(pos, Math.min(2.6, s * 0.95));
     } else {
-      this.emitBurstAt(this.expSmokePS, pos.x, pos.y + 0.9 * s, pos.z, Math.round((isWaterSurface ? 10 : 18) * s), 2.0, 2.4, 2.0);
-      this.emitBurstAt(this.expFirePS, pos.x, pos.y + 0.2, pos.z, Math.round((isWaterSurface ? 10 : 16) * s), 1.0, 1.4, 1.0);
-      if (!isWaterSurface) {
-        this.emitBurstAt(this.expDustPS, pos.x, pos.y + 0.35, pos.z, Math.round(12 * s), 1.2, 0.6, 1.2);
-        this.emitBurstAt(this.expEmbersPS, pos.x, pos.y + 0.6, pos.z, Math.min(28, Math.round(14 * s)), 1.2, 1.2, 1.2);
+      const dustScale = Math.min(2.2, s * 0.72);
+      if (isMega) {
+        this.emitBurstAt(this.megaShockDustPS, pos.x, groundY + 0.65, pos.z, Math.round(14 * dustScale), 4.2, 1.5, 4.2);
+        this.emitBurstAt(this.expEmbersPS, pos.x, groundY + 1.8, pos.z, Math.round(48 * dustScale), 4.2, 4.5, 4.2);
+      } else {
+        this.emitBurstAt(this.expDustPS, pos.x, groundY + 0.45, pos.z, Math.round(10 * dustScale), 2.2, 0.9, 2.2);
+        this.emitBurstAt(this.expEmbersPS, pos.x, groundY + 1.1, pos.z, Math.min(44, Math.round(22 * dustScale)), 2.0, 2.2, 2.0);
       }
+      this.emitBurstAt(this.levoSparksPS, pos.x, groundY + 0.85, pos.z, Math.min(72, Math.round(24 * s)), 2.2, 2.6, 2.2);
     }
 
-    if (!isWaterSurface) {
-      this.emitBurstAt(this.levoSparksPS, pos.x, pos.y + 0.65, pos.z, Math.min(52, Math.round(16 * s)), 1.6, 1.9, 1.6);
-    }
-
-    // 3. Queue timed multi-stage evolution (Mach dust follow-up, mushroom cap curl & secondary ammo cook-offs!)
-    if (s >= 1.05) {
+    // 4. Queue timed multi-stage ballistic follow-ups & ammo-rack cook-off eruptions!
+    if (s >= 1.1) {
       const seq = this.blastSeqs[this.blastSeqCursor % this.blastSeqs.length];
       this.blastSeqCursor++;
       seq.x = pos.x;
-      seq.y = pos.y;
+      seq.y = groundY;
       seq.z = pos.z;
       seq.scale = s;
       seq.isWater = isWaterSurface;
       seq.isMega = isMega;
       seq.age = 0;
       seq.stageMask = 0;
-      seq.cookOffTimes[0] = 0.36 + Math.random() * 0.22;
-      seq.cookOffTimes[1] = 0.78 + Math.random() * 0.32;
-      seq.cookOffTimes[2] = 1.28 + Math.random() * 0.42;
+      seq.cookOffTimes[0] = 0.38 + Math.random() * 0.24;
+      seq.cookOffTimes[1] = 0.84 + Math.random() * 0.36;
+      seq.cookOffTimes[2] = 1.42 + Math.random() * 0.48;
       seq.active = true;
     }
 
-    // 4. Activate pooled PointLight with realistic combustion flicker (ZERO shader recompile!)
+    // 5. High-intensity dynamic PointLight illuminating nearby ground, terrain ridges, smoke & armor!
     const slot = this.lightPool[this.lightCursor % this.lightPool.length];
     this.lightCursor++;
-    slot.light.position.set(pos.x, pos.y + (isMega ? 4.4 : 1.9), pos.z);
-    slot.light.range = Math.min(190, (isMega ? 46 : 36) * s);
-    slot.initialIntensity = Math.min(26, (isMega ? 7.2 : 6.0) * s);
+    slot.light.position.set(pos.x, groundY + (isMega ? 7.5 : 3.4), pos.z);
+    slot.light.range = Math.min(260, (isMega ? 62 : 44) * s);
+    slot.initialIntensity = Math.min(34, (isMega ? 9.5 : 7.4) * s);
     slot.light.intensity = slot.initialIntensity;
     slot.age = 0;
-    slot.maxAge = isMega ? 0.78 : 0.42;
+    slot.maxAge = isMega ? 1.18 : 0.62;
     slot.active = true;
 
-    // 5. Eject directional dirt slabs + SMOKING flaming steel shrapnel arcs!
+    // 6. High-velocity arcing dirt clods + SMOKING flaming steel shrapnel streaks!
     if (!isWaterSurface) {
-      const dirtCount = Math.min(22, Math.round((isMega ? 6 : 8) * s));
-      const metalCount = Math.min(20, Math.round((isMega ? 5 : 4) * s));
-      this.spawnDirectionalDebrisBurst(pos, null, dirtCount, 'dirt', Math.min(34, 13 * s), isMega ? 1.45 : 1.05, 0.75, false);
-      this.spawnDirectionalDebrisBurst(pos, null, metalCount, 'metal', Math.min(40, 16 * s), isMega ? 1.38 : 0.96, 0.85, s >= 1.25);
+      const dirtCount = Math.min(28, Math.round((isMega ? 8 : 9) * s));
+      const metalCount = Math.min(26, Math.round((isMega ? 7 : 5) * s));
+      this.spawnDirectionalDebrisBurst(pos, null, dirtCount, 'dirt', Math.min(44, 17 * s), isMega ? 1.55 : 1.15, 1.15, false);
+      this.spawnDirectionalDebrisBurst(pos, null, metalCount, 'metal', Math.min(54, 21 * s), isMega ? 1.48 : 1.05, 1.25, true);
     }
   }
 
@@ -1892,6 +1898,9 @@ export class VFXSystem {
   }
 
   public update(dt: number, getTerrainHeight: (x: number, z: number) => number): void {
+    this.lastGroundQuery = getTerrainHeight;
+    this.volumetric.update(dt);
+
     // 1. Pooled explosion PointLights with turbulent combustion flicker
     for (let i = 0; i < this.lightPool.length; i++) {
       const f = this.lightPool[i];
@@ -1907,7 +1916,7 @@ export class VFXSystem {
       }
     }
 
-    // 2. Pooled Sedov-Taylor supersonic blast shockwave domes & ground Mach-stem pressure rings
+    // 2. Pooled water surface shockwave rings
     for (let i = 0; i < this.shockPool.length; i++) {
       const sw = this.shockPool[i];
       if (!sw.active) continue;
@@ -1919,52 +1928,47 @@ export class VFXSystem {
         continue;
       }
       const p = sw.age / sw.maxAge;
-      // Realistic decelerating Sedov-Taylor blast front: R(t) ~ t^0.42
       const r = Math.max(0.5, sw.maxRadius * Math.pow(p, 0.42));
-      const domeAlpha = Math.pow(1 - p, 2.4) * (sw.isWater ? 0.11 : 0.14);
-      sw.dome.scaling.set(r * 0.78, r * 0.62, r * 0.78);
-      sw.domeMat.alpha = domeAlpha;
       if (sw.isWater) {
-        const ringAlpha = Math.pow(1 - p, 1.75) * 0.30;
+        const ringAlpha = Math.pow(1 - p, 1.75) * 0.40;
         sw.ring.scaling.set(r, 1.0, r);
         sw.ringMat.alpha = ringAlpha;
       }
     }
 
-    // 3. Timed Multi-Stage Detonation Sequencer (fireball roll -> toroidal mushroom cap -> secondary ammo cook-offs!)
+    // 3. Timed Multi-Stage Detonation Sequencer (embers, dust scour & volumetric ammo-rack cook-offs!)
     for (let i = 0; i < this.blastSeqs.length; i++) {
       const seq = this.blastSeqs[i];
       if (!seq.active) continue;
       seq.age += dt;
       const s = seq.scale;
 
-      // Stage 1 (T = 0.09s): Ground Mach dust skirt follow-up + rolling mid-height fire
-      if ((seq.stageMask & 1) === 0 && seq.age >= 0.09) {
+      if ((seq.stageMask & 1) === 0 && seq.age >= 0.11) {
         seq.stageMask |= 1;
         if (seq.isWater) {
           this.tmpSeqPos.set(seq.x, seq.y + 0.2, seq.z);
-          this.spawnWaterSplash(this.tmpSeqPos, Math.min(2.6, s * 0.72));
+          this.spawnWaterSplash(this.tmpSeqPos, Math.min(2.6, s * 0.8));
         } else if (seq.isMega) {
-          this.emitBurstAt(this.megaShockDustPS, seq.x, seq.y + 0.45, seq.z, 14, 4.4, 1.2, 4.4);
-          this.emitBurstAt(this.megaFirePS, seq.x, seq.y + 2.6, seq.z, 14, 3.6, 4.2, 3.6);
+          this.emitBurstAt(this.megaShockDustPS, seq.x, seq.y + 0.5, seq.z, 12, 6.2, 1.6, 6.2);
+          this.emitBurstAt(this.expEmbersPS, seq.x, seq.y + 3.2, seq.z, 34, 4.8, 4.2, 4.8);
         } else {
-          this.emitBurstAt(this.expDustPS, seq.x, seq.y + 0.3, seq.z, Math.round(8 * s), 2.2, 0.6, 2.2);
-          this.emitBurstAt(this.expFirePS, seq.x, seq.y + 1.2, seq.z, Math.round(10 * s), 1.4, 1.8, 1.4);
+          this.emitBurstAt(this.expDustPS, seq.x, seq.y + 0.35, seq.z, Math.round(7 * s), 3.0, 0.8, 3.0);
         }
       }
 
-      // Stage 2 (T = 0.24s): Buoyant thermal convective stem + horizontally spreading mushroom cap + glowing embers
-      if ((seq.stageMask & 2) === 0 && seq.age >= 0.24) {
+      if ((seq.stageMask & 2) === 0 && seq.age >= 0.28) {
         seq.stageMask |= 2;
         if (!seq.isWater) {
-          if (seq.isMega) {
-            this.emitBurstAt(this.megaSmokePS, seq.x, seq.y + 5.8, seq.z, 20, 5.2, 3.8, 5.2);
-            this.emitBurstAt(this.megaFirePS, seq.x, seq.y + 4.4, seq.z, 10, 3.8, 2.8, 3.8);
-            this.emitBurstAt(this.expEmbersPS, seq.x, seq.y + 3.6, seq.z, 26, 3.8, 3.2, 3.8);
-          } else {
-            this.emitBurstAt(this.expSmokePS, seq.x, seq.y + 2.4 * s, seq.z, Math.round(12 * s), 2.8, 2.2, 2.8);
-            this.emitBurstAt(this.expEmbersPS, seq.x, seq.y + 1.6, seq.z, Math.round(10 * s), 1.8, 1.6, 1.8);
-          }
+          this.emitBurstAt(
+            this.expEmbersPS,
+            seq.x,
+            seq.y + (seq.isMega ? 6.5 : 2.5),
+            seq.z,
+            seq.isMega ? 36 : Math.round(12 * s),
+            seq.isMega ? 5.8 : 2.4,
+            seq.isMega ? 4.8 : 2.0,
+            seq.isMega ? 5.8 : 2.4
+          );
         }
       }
 
@@ -1974,22 +1978,21 @@ export class VFXSystem {
           const bit = 4 << k;
           if ((seq.stageMask & bit) === 0 && seq.age >= seq.cookOffTimes[k]) {
             seq.stageMask |= bit;
-            const ox = (Math.random() - 0.5) * 4.2;
-            const oz = (Math.random() - 0.5) * 4.2;
+            this.volumetric.pulseCookoffNear(seq.x, seq.z);
+            const ox = (Math.random() - 0.5) * 5.2;
+            const oz = (Math.random() - 0.5) * 5.2;
             const cx = seq.x + ox;
-            const cy = seq.y + 0.8 + k * 0.45;
+            const cy = seq.y + 1.0 + k * 0.55;
             const cz = seq.z + oz;
-            this.emitBurstAt(this.expFirePS, cx, cy, cz, 12, 1.2, 2.0, 1.2);
-            this.emitBurstAt(this.expSmokePS, cx, cy + 1.4, cz, 10, 1.8, 2.2, 1.8);
-            this.emitBurstAt(this.levoSparksPS, cx, cy + 0.5, cz, 22, 0.8, 1.4, 0.8);
-            this.emitBurstAt(this.expEmbersPS, cx, cy + 0.8, cz, 16, 1.4, 1.8, 1.4);
+            this.emitBurstAt(this.levoSparksPS, cx, cy + 0.7, cz, 34, 1.2, 2.2, 1.2);
+            this.emitBurstAt(this.expEmbersPS, cx, cy + 1.2, cz, 26, 2.0, 2.6, 2.0);
             this.tmpSeqPos.set(cx, cy, cz);
-            this.spawnDirectionalDebrisBurst(this.tmpSeqPos, null, 4, 'metal', 18 + Math.random() * 10, 0.85, 0.6, true);
+            this.spawnDirectionalDebrisBurst(this.tmpSeqPos, null, 6, 'metal', 24 + Math.random() * 14, 1.0, 0.8, true);
           }
         }
       }
 
-      if (seq.age >= (seq.isMega ? 1.85 : 0.45)) {
+      if (seq.age >= (seq.isMega ? 2.0 : 0.45)) {
         seq.active = false;
       }
     }

@@ -124,8 +124,8 @@ export interface WeaponDef {
   shortName: string;
   modelKey: string;
   opticModelKey?: string;
-  category: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'launcher';
-  fireMode: 'AUTO' | 'SEMI' | 'BOLT' | 'ROCKET' | 'LOCK-AA' | 'TOP-ATK';
+  category: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'launcher' | 'melee';
+  fireMode: 'AUTO' | 'SEMI' | 'BOLT' | 'ROCKET' | 'LOCK-AA' | 'TOP-ATK' | 'MELEE';
   launcherKind?: 'rpg7' | 'bazooka' | 'stinger' | 'javelin';
   lockTargets?: 'air' | 'ground_naval';
   lockTime?: number;
@@ -151,7 +151,7 @@ export interface WeaponDef {
   splashRadius?: number;
   splashDamage?: number;
   vehicleDamageMult?: number;
-  soundType: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'rpg';
+  soundType: 'rifle' | 'smg' | 'lmg' | 'sniper' | 'pistol' | 'rpg' | 'melee';
   statBars: { dmg: number; rpm: number; rng: number; ctrl: number };
 }
 
@@ -1015,6 +1015,29 @@ export const WEAPONS: Record<string, WeaponDef> = {
     vehicleDamageMult: 3.0,
     soundType: 'rpg',
     statBars: { dmg: 100, rpm: 12, rng: 96, ctrl: 90 },
+  },
+  knife: {
+    id: 'knife',
+    name: 'M9 BAYONET',
+    shortName: 'KNIFE',
+    modelKey: 'weapon_knife',
+    category: 'melee',
+    fireMode: 'MELEE',
+    damage: 100,
+    headshotMult: 1.5,
+    rpm: 125,
+    magSize: 1,
+    reserveAmmo: 0,
+    reloadTime: 0.35,
+    muzzleVelocity: 15,
+    gravityScale: 0,
+    hipSpread: 0,
+    adsSpread: 0,
+    recoilPitch: 0,
+    recoilYaw: 0,
+    adsFov: 68,
+    soundType: 'melee',
+    statBars: { dmg: 100, rpm: 76, rng: 8, ctrl: 100 },
   },
 };
 

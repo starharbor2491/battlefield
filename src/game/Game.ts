@@ -35,7 +35,6 @@ import {
   PlayerLoadout,
   Team,
   VehicleType,
-  WEAPONS,
   isNavalVehicle,
   setActiveMap,
 } from './Config';
@@ -118,6 +117,7 @@ export class BattlefieldGame {
   private lastShadowSnapZ = 99999;
   private shadowListTimer = 0;
   private readonly listenerAbort = new AbortController();
+  private bootTimings: Record<string, number> = {};
 
   constructor(private canvas: HTMLCanvasElement) {
     this.engine = this.createCompatibleEngine(canvas);
@@ -381,6 +381,7 @@ export class BattlefieldGame {
   }
 
   public async init(): Promise<void> {
+    const bootT0 = performance.now();
     this.hud.setPhase('LOADING');
     this.hud.setLoadingProgress(5, 'CONFIGURING HYPERREALISTIC PBR & HDRI LIGHTING...');
 
@@ -388,22 +389,35 @@ export class BattlefieldGame {
 
     this.assets = new AssetManager(this.scene);
     await this.assets.loadAll((pct, label) => this.hud.setLoadingProgress(pct, label));
+    this.bootTimings.assetsBootMs = Math.round(performance.now() - bootT0);
+
+    // Begin streaming first-person weapon & gadget GLBs in parallel while world/vehicles/AI construct!
+    void this.assets.startDeferredLoad();
 
     const yieldFrame = () => new Promise<void>((r) => setTimeout(r, 0));
 
-    this.hud.setLoadingProgress(90, 'SCULPTING IRON ARCHIPELAGO TERRAIN & SEAS...');
+    this.hud.setLoadingProgress(88, 'SCULPTING IRON ARCHIPELAGO TERRAIN & SEAS...');
     await yieldFrame();
 
+    const worldT0 = performance.now();
     this.terrain = new TerrainSystem(this.scene, this.assets);
+    this.bootTimings.terrainMs = Math.round(performance.now() - worldT0);
+    const vfxT0 = performance.now();
     this.vfx = new VFXSystem(this.scene);
+    this.syncVolumetricLighting();
     this.destruction = new DestructionSystem(this.scene, this.terrain, this.vfx, this.audio);
+    this.bootTimings.vfxMs = Math.round(performance.now() - vfxT0);
 
+    const wbT0 = performance.now();
     this.world = new WorldBuilder(this.scene, this.assets, this.terrain, this.destruction, this.vfx);
     await this.world.build((pct, label) => this.hud.setLoadingProgress(pct, label));
+    this.bootTimings.worldBuildMs = Math.round(performance.now() - wbT0);
+    this.bootTimings.worldMs = Math.round(performance.now() - worldT0);
 
     this.hud.setLoadingProgress(93, 'STAGING COMBINED-ARMS ARMOR, AIR & NAVAL FLEET...');
     await yieldFrame();
 
+    const sysT0 = performance.now();
     this.conquest = new ConquestMode(this.scene, this.terrain, this.world.shadowCasters, this.destruction);
     this.ballistics = new WeaponBallistics(this.scene, this.assets, this.terrain, this.destruction, this.vfx, this.audio);
 
@@ -418,7 +432,7 @@ export class BattlefieldGame {
       this.world.shadowCasters
     );
 
-    this.hud.setLoadingProgress(95, 'DEPLOYING 48-COMBATANT TACTICAL SQUADS...');
+    this.hud.setLoadingProgress(96, 'DEPLOYING 48-COMBATANT TACTICAL SQUADS...');
     await yieldFrame();
 
     this.ai = new AISystem(
@@ -454,7 +468,29 @@ export class BattlefieldGame {
       this.audio
     );
     this.player.canAcceptInput = () => this.phase === 'PLAYING';
+    this.player.resolveMeleeTargets = () => this.buildCombatTargets().allSoldiers;
     this.vehicles.onPlayerShake = this.onPlayerShakeCb;
+    this.vehicles.onPlayerRoadkill = (_vehName, killed) => {
+      this.hud.showHitmarker(false, killed);
+      if (killed) {
+        this.player.addScore(25);
+        this.hud.pushScoreEvent('ROADKILL BONUS', 25, true);
+      }
+    };
+    this.vfx.onBlastFlash = (pos, scale) => {
+      if (this.phase !== 'PLAYING' || !this.player.alive) return;
+      const dist = Vector3.Distance(this.camera.position, pos);
+      const maxRange = 52 * Math.min(2.6, scale * 0.72);
+      if (dist < maxRange) {
+        const falloff = Math.pow(1 - dist / maxRange, 1.8);
+        const flashStrength = Math.min(0.92, falloff * (0.35 + scale * 0.22));
+        if (flashStrength > 0.08) {
+          this.hud.triggerConcussionFlash(flashStrength);
+          this.player.addScreenShake(Math.min(0.65, falloff * 0.32 * scale));
+        }
+      }
+    };
+    this.bootTimings.systemsMs = Math.round(performance.now() - sysT0);
 
     // Wire WebRTC 1v1 P2P PeerManager callbacks
     this.p2p.onStatusChange = (snap) => {
@@ -606,24 +642,18 @@ export class BattlefieldGame {
     this.setupCascadedShadowsAndPostFX();
     this.applyGraphicsQuality();
 
-    // Cap static world/foliage/prop PBR materials to 2 lights (Sun + Hemi) BEFORE shader precompilation!
+    // Cap static world/foliage/prop PBR materials to 2 lights (Sun + Hemi) BEFORE first render!
     this.capStaticWorldMaterialLights();
 
-    // Non-blocking time-sliced shader warm-up (ZERO Chrome ANGLE/D3D11/Metal GPU lockups!)
-    this.hud.setLoadingProgress(97, 'WARMING UP WEAPON, NAVAL & ARMOR SHADERS...');
+    // Fast non-blocking warmup: compile volumetric explosion shaders + render first MENU frame immediately!
+    const warmT0 = performance.now();
+    this.hud.setLoadingProgress(98, 'FINALIZING SHADERS & LAUNCHING THEATRE...');
     await yieldFrame();
-    await this.viewModel.preloadAll();
-    this.viewModel.setVisible(true);
-    this.viewModel.equip(WEAPONS.m416);
-    await this.assets.precompileMeshes(
-      [...this.viewModel.getPrecompileMeshes(), ...this.scene.meshes, ...this.ballistics.getPoolMeshes()],
-      2600
-    );
+    await this.assets.precompileMeshes(this.vfx.getWarmupMeshes(), 350);
     this.scene.render();
-    this.viewModel.setVisible(false);
-
-    // Freeze immutable static world/foliage/prop PBR materials to cut per-frame uniform validation CPU!
     this.freezeStaticWorldMaterials();
+    this.bootTimings.warmupMs = Math.round(performance.now() - warmT0);
+    this.bootTimings.totalMs = Math.round(performance.now() - bootT0);
 
     this.exposeDebugHarness();
 
@@ -631,6 +661,25 @@ export class BattlefieldGame {
     this.setPhase('MENU');
 
     this.engine.runRenderLoop(() => this.tick());
+
+    // Stream remaining first-person weapon GLBs & precompile weapon viewmodel shaders cleanly in background!
+    void this.warmDeferredWeaponsInBackground();
+  }
+
+  private syncVolumetricLighting(): void {
+    const biome = ACTIVE_MAP.biome;
+    const dustColor =
+      biome === 'arctic'
+        ? new Color3(0.68, 0.72, 0.76)
+        : biome === 'desert'
+        ? new Color3(0.64, 0.44, 0.28)
+        : new Color3(0.46, 0.40, 0.32);
+    this.vfx.setEnvironmentLighting(this.terrain.sunDirection, dustColor);
+  }
+
+  private async warmDeferredWeaponsInBackground(): Promise<void> {
+    await this.assets.ensureDeferredLoaded();
+    this.bootTimings.deferredWeaponsReadyMs = Math.round(performance.now());
   }
 
   private isStaticWorldMaterialName(n: string): boolean {
@@ -1020,6 +1069,7 @@ export class BattlefieldGame {
       this.capStaticWorldMaterialLights();
       this.freezeStaticWorldMaterials();
       this.applyDaylightAtmosphere();
+      this.syncVolumetricLighting();
 
       this.hud.invalidateTopoCanvas();
       this.hud.resetForNewMatch(this.player.stats.team);
@@ -2155,6 +2205,7 @@ export class BattlefieldGame {
         const veh = this.player.currentVehicle;
         return {
           alive: this.player.alive,
+          kills: this.player.stats.kills,
           score: this.player.stats.score,
           pos: [
             Number(this.player.position.x.toFixed(2)),
@@ -2912,6 +2963,74 @@ export class BattlefieldGame {
       pushTestKillFeed: (weapon: string) => {
         this.hud.pushKillFeed('RIVAL', 'RU', 'YOU', 'US', weapon, false);
         this.hud.pushScoreEvent(weapon, 100);
+        return true;
+      },
+      getBootTimings: () => ({
+        ...this.bootTimings,
+        worldSub: { ...this.world.lastBuildTimings },
+        deferredLoaded: this.assets.isDeferredLoaded(),
+      }),
+      equipKnife: () => {
+        this.player.equipKnife();
+        return this.player.getActiveWeapon().id;
+      },
+      performKnifeAttack: (heavy = false, quick = false) => this.player.performKnifeAttack(heavy, quick),
+      spawnExplosionAt: (x: number, y: number, z: number, scale = 2.6, isWater = false) => {
+        this.vfx.spawnExplosion(new Vector3(x, y, z), scale, isWater);
+        return true;
+      },
+      exitVehicleNow: () => {
+        this.player.vehicleToggleCooldown = 0;
+        this.player.tryToggleVehicle();
+        return !this.player.currentVehicle;
+      },
+      damagePlayerNow: (dmg: number) => {
+        const before = this.player.hp;
+        this.player.getHitTarget().onHit(dmg, false, 'ru_bot_1', 'TEST DAMAGE', new Vector3(1, 0, 0));
+        return { before, after: this.player.hp };
+      },
+      getPadRespawnStats: () => ({
+        totalVehicles: this.vehicles.vehicles.length,
+        aliveVehicles: this.vehicles.vehicles.filter((v) => v.alive).length,
+        aiCrewedVehicles: this.vehicles.vehicles.filter((v) => v.alive && v.driverId && v.driverId !== 'player').length,
+        extraClonesAlive: this.vehicles.vehicles.filter((v) => v.alive && v.isExtraClone).length,
+      }),
+      getInfantrySpawnStats: () => this.ai.getInfantrySpawnStats(this.player.stats.team),
+      stageEnemyAhead: (distM: number) => {
+        const enemyTeam: 'US' | 'RU' = this.player.stats.team === 'US' ? 'RU' : 'US';
+        const bot = this.ai.bots.find((b) => b.alive && !b.vehicle && b.stats.team === enemyTeam);
+        if (!bot) return null;
+        const pv = this.player.currentVehicle;
+        const basePos = pv ? pv.position : this.player.position;
+        const yaw = pv ? pv.yaw : this.player.yaw;
+        const bx = basePos.x + Math.sin(yaw) * distM;
+        const bz = basePos.z + Math.cos(yaw) * distM;
+        const by = this.terrain.getWalkableY(bx, basePos.y, bz);
+        bot.position.set(bx, by, bz);
+        bot.root.position.copyFrom(bot.position);
+        bot.root.setEnabled(true);
+        bot.hp = 100;
+        bot.yaw = yaw;
+        return { id: bot.id, pos: [bx, by, bz] };
+      },
+      killBotOnTeam: (team: 'US' | 'RU') => {
+        const targets = this.buildCombatTargets().allSoldiers;
+        const t = targets.find((s) => s.alive && !s.isPlayer && s.team === team);
+        if (!t) return null;
+        t.onHit(500, false, 'player', 'TEST KILL', new Vector3(1, 0, 0));
+        return t.id;
+      },
+      placePlayerVehicleAt: (x: number, z: number, yaw: number) => {
+        const pv = this.player.currentVehicle;
+        if (!pv) return false;
+        const y = this.terrain.getWalkableY(x, pv.position.y + 4, z);
+        pv.position.set(x, y + 0.15, z);
+        pv.velocity.set(0, 0, 0);
+        pv.yaw = yaw;
+        pv.turretYaw = yaw;
+        pv.pitch = 0;
+        pv.roll = 0;
+        pv.root.position.copyFrom(pv.position);
         return true;
       },
       renderOnly: () => {

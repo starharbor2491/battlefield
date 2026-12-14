@@ -51,7 +51,7 @@ export interface LoadedPBRTextures {
   fabricNor: Texture;
 }
 
-const MODEL_MANIFEST: Record<string, string> = {
+const BOOT_MODEL_MANIFEST: Record<string, string> = {
   soldier_us: './models/soldier_us.glb',
   tank_us: './models/tank_us.glb',
   tank_ru: './models/tank_ru.glb',
@@ -64,23 +64,27 @@ const MODEL_MANIFEST: Record<string, string> = {
   boat_patrol: './models/boat_patrol.glb',
   warship: './models/warship.glb',
   submarine: './models/submarine.glb',
+  weapon_rocket: './models/weapon_rocket.glb',
+  weapon_grenade: './models/weapon_grenade.glb',
+  ph_barrier: './models/ph/concrete_road_barrier/concrete_road_barrier_1k.gltf',
+  ph_crate: './models/ph/wooden_military_crate/wooden_military_crate_1k.gltf',
+  ph_barrel: './models/ph/Barrel_01/Barrel_01_1k.gltf',
+  ph_boulder: './models/ph/rock_09/rock_09_1k.gltf',
+  ph_rock: './models/ph/rock_07/rock_07_1k.gltf',
+};
+
+/** First-person weapon & deployable gadget GLBs (~8.8 MB) streamed in background right after MENU appears (0 quality loss!) */
+const DEFERRED_MODEL_MANIFEST: Record<string, string> = {
   weapon_ar: './models/weapon_ar.glb',
   weapon_smg: './models/weapon_smg.glb',
   weapon_lmg: './models/weapon_lmg.glb',
   weapon_sniper: './models/weapon_sniper.glb',
   weapon_pistol: './models/weapon_pistol.glb',
   weapon_rpg: './models/weapon_rpg.glb',
-  weapon_rocket: './models/weapon_rocket.glb',
-  weapon_grenade: './models/weapon_grenade.glb',
   weapon_holo: './models/weapon_holo.glb',
   prop_ammo_box: './models/prop_ammo_box.glb',
   prop_medkit: './models/prop_medkit.glb',
   prop_radio: './models/prop_radio.glb',
-  ph_barrier: './models/ph/concrete_road_barrier/concrete_road_barrier_1k.gltf',
-  ph_crate: './models/ph/wooden_military_crate/wooden_military_crate_1k.gltf',
-  ph_barrel: './models/ph/Barrel_01/Barrel_01_1k.gltf',
-  ph_boulder: './models/ph/rock_09/rock_09_1k.gltf',
-  ph_rock: './models/ph/rock_07/rock_07_1k.gltf',
 };
 
 /** Exact verified rotY aligning each Sketchfab/CC0 weapon & vehicle nose/bow cleanly down +Z */
@@ -106,10 +110,13 @@ export const VERIFIED_MODEL_ROTY: Record<string, number> = {
 
 export class AssetManager {
   private containers = new Map<string, AssetContainer>();
+  private inFlight = new Map<string, Promise<void>>();
+  private deferredPromise: Promise<void> | null = null;
+  private deferredComplete = false;
   private graniteRockTex: DynamicTexture | null = null;
   public textures!: LoadedPBRTextures;
   public loadedCount = 0;
-  public totalCount = Object.keys(MODEL_MANIFEST).length;
+  public totalCount = Object.keys(BOOT_MODEL_MANIFEST).length + Object.keys(DEFERRED_MODEL_MANIFEST).length;
 
   constructor(private scene: Scene) {}
 
@@ -125,28 +132,26 @@ export class AssetManager {
       s = (s * 1664525 + 1013904223) >>> 0;
       return s / 4294967296;
     };
-    // Mineral granite mottling (cool slate grey, pale quartz, dark basalt fractures, subtle alpine moss)
-    for (let i = 0; i < 1600; i++) {
+    for (let i = 0; i < 900; i++) {
       const px = rnd() * 256;
       const py = rnd() * 256;
-      const w = 2 + rnd() * 14;
-      const h = 2 + rnd() * 10;
+      const w = 3 + rnd() * 16;
+      const h = 3 + rnd() * 12;
       const r = rnd();
       if (r < 0.42) {
-        ctx.fillStyle = `rgba(68, 72, 70, ${0.14 + rnd() * 0.22})`;
+        ctx.fillStyle = `rgba(68, 72, 70, ${0.16 + rnd() * 0.22})`;
       } else if (r < 0.78) {
-        ctx.fillStyle = `rgba(148, 152, 146, ${0.10 + rnd() * 0.18})`;
+        ctx.fillStyle = `rgba(148, 152, 146, ${0.12 + rnd() * 0.18})`;
       } else if (r < 0.90) {
-        ctx.fillStyle = `rgba(42, 45, 44, ${0.16 + rnd() * 0.24})`;
+        ctx.fillStyle = `rgba(42, 45, 44, ${0.18 + rnd() * 0.24})`;
       } else {
-        ctx.fillStyle = `rgba(74, 88, 62, ${0.12 + rnd() * 0.16})`; // Subtle damp Caucasus lichen/moss
+        ctx.fillStyle = `rgba(74, 88, 62, ${0.14 + rnd() * 0.16})`;
       }
       ctx.fillRect(px, py, w, h);
     }
-    // Hairline quartz/basalt strata cracks
     ctx.strokeStyle = 'rgba(34, 37, 36, 0.28)';
     ctx.lineWidth = 1.2;
-    for (let c = 0; c < 26; c++) {
+    for (let c = 0; c < 22; c++) {
       let cx = rnd() * 256;
       let cy = rnd() * 256;
       ctx.beginPath();
@@ -163,6 +168,33 @@ export class AssetManager {
     tex.wrapV = Texture.WRAP_ADDRESSMODE;
     this.graniteRockTex = tex;
     return tex;
+  }
+
+  private loadModel(key: string, url: string): Promise<void> {
+    if (this.containers.has(key)) return Promise.resolve();
+    const existing = this.inFlight.get(key);
+    if (existing) return existing;
+    const p = (async () => {
+      try {
+        const lastSlash = url.lastIndexOf('/');
+        const rootUrl = url.slice(0, lastSlash + 1);
+        const filename = url.slice(lastSlash + 1);
+        const container = await SceneLoader.LoadAssetContainerAsync(rootUrl, filename, this.scene);
+        for (const cam of container.cameras.slice()) cam.dispose();
+        container.cameras.length = 0;
+        for (const lgt of container.lights.slice()) lgt.dispose();
+        container.lights.length = 0;
+        this.upgradeMaterials(key, container);
+        this.containers.set(key, container);
+        this.loadedCount++;
+      } catch (err) {
+        console.warn(`[AssetManager] Failed loading ${key} (${url}):`, err);
+      } finally {
+        this.inFlight.delete(key);
+      }
+    })();
+    this.inFlight.set(key, p);
+    return p;
   }
 
   public async loadAll(onProgress?: (pct: number, label: string) => void): Promise<void> {
@@ -190,36 +222,35 @@ export class AssetManager {
       fabricNor: this.loadTex('./textures/fabric_nor.jpg'),
     };
 
-    const entries = Object.entries(MODEL_MANIFEST);
+    const entries = Object.entries(BOOT_MODEL_MANIFEST);
     let done = 0;
+    await Promise.all(
+      entries.map(async ([key, url]) => {
+        await this.loadModel(key, url);
+        done++;
+        onProgress?.(Math.round((done / entries.length) * 75) + 10, `LOADING 3D ASSET: ${key.toUpperCase()}`);
+      })
+    );
+  }
 
-    const batchSize = 12;
-    for (let i = 0; i < entries.length; i += batchSize) {
-      const batch = entries.slice(i, i + batchSize);
-      await Promise.all(
-        batch.map(async ([key, url]) => {
-          try {
-            const lastSlash = url.lastIndexOf('/');
-            const rootUrl = url.slice(0, lastSlash + 1);
-            const filename = url.slice(lastSlash + 1);
-            const container = await SceneLoader.LoadAssetContainerAsync(rootUrl, filename, this.scene);
-            // Strip any stray embedded glTF cameras or lights so Sketchfab assets never pollute scene lighting!
-            for (const cam of container.cameras.slice()) cam.dispose();
-            container.cameras.length = 0;
-            for (const lgt of container.lights.slice()) lgt.dispose();
-            container.lights.length = 0;
-            this.upgradeMaterials(key, container);
-            this.containers.set(key, container);
-            this.loadedCount++;
-          } catch (err) {
-            console.warn(`[AssetManager] Failed loading ${key} (${url}):`, err);
-          } finally {
-            done++;
-            onProgress?.(Math.round((done / entries.length) * 80) + 10, `LOADING 3D ASSET: ${key.toUpperCase()}`);
-          }
-        })
-      );
+  /** Streams deferred weapon & gadget GLBs in background without blocking initial MENU render. */
+  public startDeferredLoad(): Promise<void> {
+    if (this.deferredComplete) return Promise.resolve();
+    if (!this.deferredPromise) {
+      const entries = Object.entries(DEFERRED_MODEL_MANIFEST);
+      this.deferredPromise = Promise.all(entries.map(([key, url]) => this.loadModel(key, url))).then(() => {
+        this.deferredComplete = true;
+      });
     }
+    return this.deferredPromise;
+  }
+
+  public ensureDeferredLoaded(): Promise<void> {
+    return this.startDeferredLoad();
+  }
+
+  public isDeferredLoaded(): boolean {
+    return this.deferredComplete;
   }
 
   private loadTex(url: string): Texture {

@@ -1,6 +1,5 @@
 import {
   Color3,
-  DynamicTexture,
   Effect,
   MaterialPluginBase,
   Mesh,
@@ -13,7 +12,6 @@ import {
   UniformBuffer,
   Vector3,
   VertexData,
-  getCanvas2DContext,
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import {
@@ -43,7 +41,7 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
   public mudTex: Texture;
   public asphaltTex: Texture;
   public rockTex: Texture;
-  public splatMaskTex: DynamicTexture;
+  public splatMaskTex: Texture;
   public causticsTex: Texture;
   public timeSec = 0;
   public craters = new Float32Array(16 * 4); // x, z, radius, intensity
@@ -60,7 +58,7 @@ class BattlefieldTerrainPlugin extends MaterialPluginBase {
     mudTex: Texture,
     asphaltTex: Texture,
     rockTex: Texture,
-    splatMaskTex: DynamicTexture,
+    splatMaskTex: Texture,
     causticsTex: Texture
   ) {
     super(material, 'BattlefieldTerrainSplat', 200, { BF_TERRAIN_SPLAT: true });
@@ -381,8 +379,8 @@ export class TerrainSystem {
   public oceanTime = 0;
   private readonly gridRes = 320;
   private heightGrid: Float32Array;
-  private splatTex: DynamicTexture | null = null;
-  private causticsTex: DynamicTexture | null = null;
+  private splatTex: Texture | null = null;
+  private causticsTex: Texture | null = null;
   private rippleNorTex: RawTexture | null = null;
   private roadMaskData = new Uint8Array(512 * 512);
   private roadSegments: [number, number, number, number, number][] = [];
@@ -562,6 +560,13 @@ export class TerrainSystem {
     return best;
   }
 
+  /** O(1) baked road mask lookup from the 512x512 terrain splat grid (nanosecond query for WorldBuilder scatter!) */
+  public getRoadMaskFast(x: number, z: number): number {
+    const px = Math.max(0, Math.min(511, Math.round(((x + MAP_HALF) / MAP_SIZE) * 511)));
+    const py = Math.max(0, Math.min(511, Math.round((1 - (z + MAP_HALF) / MAP_SIZE) * 511)));
+    return this.roadMaskData[py * 512 + px] / 255;
+  }
+
   /** Evaluates a single bridge's analytical arch deck height at local |lx|, or -999 if outside its footprint. */
   private evalBridgeAtLocal(b: BridgeDef, alx: number, abz: number): number {
     const halfW = b.deckWidth * 0.5 - 0.15;
@@ -582,196 +587,252 @@ export class TerrainSystem {
    * - Biome-distinct geological shaping: volcanic islands (temperate), glacial fjords & flat ice shelves (arctic),
    *   and terraced red-rock sandstone mesas (desert)!
    * - Guaranteed navigable -21.5m sea channels under all bridges and inside harbors!
+   * - Precomputes all island/airfield/bridge trig & squared-radius bounds once per map rebuild (zero per-vertex allocs!).
    */
-  private computeRawHeight(x: number, z: number): number {
+  private buildHeightGrid(): void {
     const biome = ACTIVE_MAP.biome;
-    let h =
-      -21.5 +
-      Math.sin(x * 0.013) * Math.cos(z * 0.011) * 1.9 +
-      Math.sin(x * 0.031 - z * 0.027) * 0.85;
+    const isArctic = biome === 'arctic';
+    const isDesert = biome === 'desert';
+    const wobbleAmp = isDesert ? 0.032 : isArctic ? 0.040 : 0.048;
+    const hillScale = isArctic ? 0.28 : isDesert ? 0.30 : 0.45;
 
-    const hillNoise =
-      biome === 'arctic'
-        ? Math.sin(x * 0.020) * Math.cos(z * 0.019) * 1.8 + Math.cos(x * 0.065 - z * 0.052) * 0.65
-        : biome === 'desert'
-        ? Math.sin(x * 0.018 + z * 0.016) * 2.1 + Math.sin(x * 0.048 - z * 0.042) * 0.85
-        : Math.sin(x * 0.024) * Math.cos(z * 0.022) * 2.4 +
-          Math.sin(x * 0.055 + z * 0.047) * 0.95 +
-          Math.cos(x * 0.11 - z * 0.09) * 0.32;
-
-    for (let i = 0; i < ISLAND_DEFS.length; i++) {
+    // Precompute island rotation trig & squared bounding radii ONCE (instead of 103,041 * 11 times!)
+    const nIsl = ISLAND_DEFS.length;
+    const islCos = new Float64Array(nIsl);
+    const islSin = new Float64Array(nIsl);
+    const islInvRx = new Float64Array(nIsl);
+    const islInvRz = new Float64Array(nIsl);
+    const islMaxRSq = new Float64Array(nIsl);
+    const islById: Record<string, IslandDef> = {};
+    for (let i = 0; i < nIsl; i++) {
       const isl = ISLAND_DEFS[i];
-      const dx = x - isl.x;
-      const dz = z - isl.z;
-      const c = Math.cos(isl.rot);
-      const s = Math.sin(isl.rot);
-      const lx = dx * c - dz * s;
-      const lz = dx * s + dz * c;
-      const rBase = Math.hypot(lx / isl.rx, lz / isl.rz);
-      if (rBase > 1.38) continue;
-
-      const ang = Math.atan2(lz, lx);
-      const wobbleAmp = biome === 'desert' ? 0.032 : biome === 'arctic' ? 0.040 : 0.048;
-      const wobble =
-        wobbleAmp * Math.sin(ang * 3 + isl.x * 0.031) +
-        wobbleAmp * 0.62 * Math.cos(ang * 5 - isl.z * 0.027);
-      const r = Math.max(0, rBase + wobble * Math.min(1, rBase));
-
-      if (r < 1.24) {
-        let islandH: number;
-        if (r <= 0.68) {
-          const interiorBlend = 1 - r / 0.68;
-          // Arctic ice-shelf & desert mesa tops stay crisp and dramatic
-          const hillScale = biome === 'arctic' ? 0.28 : biome === 'desert' ? 0.30 : 0.45;
-          islandH = isl.plateauY + hillNoise * (hillScale + 0.30 * (1 - interiorBlend));
-        } else if (r <= 0.93) {
-          const t = (r - 0.68) / 0.25;
-          // Stratified sandstone mesa terraces vs sheer glacial cliffs vs gentle volcanic shores
-          let st = t * t * (3 - 2 * t);
-          if (biome === 'desert') {
-            // Stepped canyon cliff strata
-            const step = Math.floor(st * 3.0) / 3.0;
-            const frac = (st * 3.0) % 1.0;
-            const smoothFrac = frac * frac * (3 - 2 * frac);
-            st = step + smoothFrac / 3.0;
-          } else if (biome === 'arctic') {
-            st = Math.pow(st, 0.78);
-          }
-          const shoulderY = isl.plateauY + hillNoise * 0.34;
-          islandH = shoulderY * (1 - st) + -0.25 * st;
-        } else {
-          const t = Math.min(1, (r - 0.93) / 0.31);
-          const st = t * t * (3 - 2 * t);
-          islandH = -0.25 * (1 - st) + -21.5 * st;
-        }
-        if (islandH > h) h = islandH;
-      }
+      islById[isl.id] = isl;
+      islCos[i] = Math.cos(isl.rot);
+      islSin[i] = Math.sin(isl.rot);
+      islInvRx[i] = 1 / isl.rx;
+      islInvRz[i] = 1 / isl.rz;
+      const maxAxis = Math.max(isl.rx, isl.rz) * 1.40;
+      islMaxRSq[i] = maxAxis * maxAxis;
     }
 
-    // Smooth flat battlegrounds around ALL 7 Objectives (A-G) using each island's plateauY
-    const islById: Record<string, IslandDef> = {};
-    for (let i = 0; i < ISLAND_DEFS.length; i++) islById[ISLAND_DEFS[i].id] = ISLAND_DEFS[i];
-
-    const afObj = OBJECTIVES[3];
+    // Precompute flattened objective tables ONCE
+    const objFlatten: { x: number; z: number; plat: number; rad: number; radSq: number }[] = [];
     for (let oi = 0; oi < OBJECTIVES.length; oi++) {
       const obj = OBJECTIVES[oi];
-      if (obj.id === 'D') continue; // Airfield uses oriented rectangle flattening below
-      const plat = islById[obj.id]?.plateauY ?? 7.0;
+      if (obj.id === 'D') continue;
       const rad = obj.id === 'C' ? 54 : 48;
-      const d = Math.hypot(x - obj.x, z - obj.z);
-      if (d < rad) {
-        const t = 1 - d / rad;
-        const p = t * t * (3 - 2 * t);
-        h = h * (1 - p * 0.92) + plat * (p * 0.92);
-      }
+      objFlatten.push({ x: obj.x, z: obj.z, plat: islById[obj.id]?.plateauY ?? 7.0, rad, radSq: rad * rad });
     }
+    const afObj = OBJECTIVES[3];
+    const cosD = Math.cos(ACTIVE_MAP.dAirfieldRot);
+    const sinD = Math.sin(ACTIVE_MAP.dAirfieldRot);
+    const afX = afObj ? afObj.x - 2 : 0;
+    const afZ = afObj ? afObj.z - 4 : 0;
 
-    // Objective D Airfield flat tarmac plateau (+5.8m) in rotated runway frame
-    if (afObj) {
-      const dRot = ACTIVE_MAP.dAirfieldRot;
-      const dxD = x - (afObj.x - 2);
-      const dzD = z - (afObj.z - 4);
-      const cosD = Math.cos(dRot);
-      const sinD = Math.sin(dRot);
-      const dlx = dxD * cosD - dzD * sinD;
-      const dlz = dxD * sinD + dzD * cosD;
-      const dOutX = Math.max(0, Math.abs(dlx) - 36);
-      const dOutZ = Math.max(0, Math.abs(dlz) - 68);
-      const dAirEdge = Math.hypot(dOutX, dOutZ);
-      if (dAirEdge < 26) {
-        const t = 1 - dAirEdge / 26;
-        const p = t * t * (3 - 2 * t);
-        h = h * (1 - p) + 5.8 * p;
-      }
-    }
-
-    // US & RU Naval Base wide flat staging islands (+6.8m) so all ground & air vehicles sit 100% level!
-    for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) {
-      const dHq = Math.hypot(x - hq.x, z - hq.z);
-      if (dHq < 58) {
-        const t = dHq < 32 ? 1.0 : 1 - (dHq - 32) / 26;
-        const p = t * t * (3 - 2 * t);
-        h = h * (1 - p) + 6.8 * p;
-      }
-    }
-
-    // RU Forward Fighter Airstrip (+6.8m flat 96m tarmac terrace)
+    const hqList = [HQ_SPAWNS.US, HQ_SPAWNS.RU];
     const ruAf = ACTIVE_MAP.ruAirfield;
-    const dxRuStrip = x - ruAf.x;
-    const dzRuStrip = z - ruAf.z;
     const cosRuStrip = Math.cos(ruAf.rotY);
     const sinRuStrip = Math.sin(ruAf.rotY);
-    const ruLx = dxRuStrip * cosRuStrip - dzRuStrip * sinRuStrip;
-    const ruLz = dxRuStrip * sinRuStrip + dzRuStrip * cosRuStrip;
-    const dRuStrip = Math.hypot(Math.max(0, Math.abs(ruLx) - 10), Math.max(0, Math.abs(ruLz) - 48));
-    if (dRuStrip < 18) {
-      const t = 1 - dRuStrip / 18;
-      const p = t * t * (3 - 2 * t);
-      h = h * (1 - p) + 6.8 * p;
-    }
+    const harbors = ACTIVE_MAP.harborBasins;
+    const harborRSq = harbors.map((hb) => hb.r * hb.r);
+    const bridges = ARCHIPELAGO_BRIDGES;
+    const bridgeBound = bridges.map((b) => b.halfSpan + 30);
 
-    // Carve deep-water harbor basins directly off US & RU Naval Piers
-    for (const harbor of ACTIVE_MAP.harborBasins) {
-      const dHar = Math.hypot(x - harbor.x, z - harbor.z);
-      if (dHar < harbor.r) {
-        const t = Math.min(1, (harbor.r - dHar) / 26);
-        const st = t * t * (3 - 2 * t);
-        h = Math.min(h, h * (1 - st) + -16.5 * st);
-      }
-    }
+    const N = this.gridRes;
+    const stride = N + 1;
+    const step = MAP_SIZE / N;
 
-    // Connected Archipelago Bridges: flush +4.2m approach embankments + carved deep-water ship channel below spans!
-    for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
-      const b = ARCHIPELAGO_BRIDGES[bi];
-      const dxB = x - b.cx;
-      const dzB = z - b.cz;
-      const blx = dxB * b.cos - dzB * b.sin;
-      const blz = dxB * b.sin + dzB * b.cos;
-      const abx = Math.abs(blx);
-      const abz = Math.abs(blz);
-      if (abz > 28 || abx > b.halfSpan + 28) continue;
-
-      if (abx >= b.halfSpan - 3 && abx <= b.halfSpan + 26) {
-        const acrossRaw = abz <= 10.5 ? 1.0 : Math.max(0, 1 - (abz - 10.5) / 17.5);
-        let alongRaw = 1.0;
-        if (abx < b.halfSpan + 1) alongRaw = Math.max(0, (abx - (b.halfSpan - 3)) / 4);
-        else if (abx > b.halfSpan + 11) alongRaw = Math.max(0, 1 - (abx - (b.halfSpan + 11)) / 15);
-        const across = acrossRaw * acrossRaw * (3 - 2 * acrossRaw);
-        const along = alongRaw * alongRaw * (3 - 2 * alongRaw);
-        const p = across * along;
-        if (p > 0) {
-          h = h * (1 - p) + (b.abutY - 0.08) * p;
-        }
-      }
-
-      if (abx < b.halfSpan - 1.5 && abz < 24) {
-        const acrossCarve = abz <= 13.0 ? 1.0 : Math.max(0, 1 - (abz - 13.0) / 11.0);
-        const ac = acrossCarve * acrossCarve * (3 - 2 * acrossCarve);
-        const distFromAbut = b.halfSpan - 1.5 - abx;
-        const alongCarve = Math.min(1, distFromAbut / 11.0);
-        const alc = alongCarve * alongCarve * (3 - 2 * alongCarve);
-        const targetSeabed = -16.5;
-        const carved = h * (1 - ac * alc) + targetSeabed * (ac * alc);
-        h = Math.min(h, carved);
-
-        if (abz <= 11.0 && abx < b.halfSpan - 2.0) {
-          const deckY = b.abutY + Math.cos((abx / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
-          const capBlend = Math.min(1, (b.halfSpan - 2.0 - abx) / 5.0);
-          h = Math.min(h, deckY - 0.6 - 2.2 * capBlend);
-        }
-      }
-    }
-
-    return h;
-  }
-
-  private buildHeightGrid(): void {
-    const step = MAP_SIZE / this.gridRes;
-    for (let iz = 0; iz <= this.gridRes; iz++) {
+    for (let iz = 0; iz <= N; iz++) {
       const z = -MAP_HALF + iz * step;
-      for (let ix = 0; ix <= this.gridRes; ix++) {
+      const rowOff = iz * stride;
+      for (let ix = 0; ix <= N; ix++) {
         const x = -MAP_HALF + ix * step;
-        this.heightGrid[iz * (this.gridRes + 1) + ix] = this.computeRawHeight(x, z);
+
+        let h =
+          -21.5 +
+          Math.sin(x * 0.013) * Math.cos(z * 0.011) * 1.9 +
+          Math.sin(x * 0.031 - z * 0.027) * 0.85;
+
+        let hillNoiseComputed = false;
+        let hillNoise = 0;
+
+        for (let i = 0; i < nIsl; i++) {
+          const isl = ISLAND_DEFS[i];
+          const dx = x - isl.x;
+          const dz = z - isl.z;
+          if (dx * dx + dz * dz > islMaxRSq[i]) continue;
+          const c = islCos[i];
+          const s = islSin[i];
+          const lx = dx * c - dz * s;
+          const lz = dx * s + dz * c;
+          const ux = lx * islInvRx[i];
+          const uz = lz * islInvRz[i];
+          const rBaseSq = ux * ux + uz * uz;
+          if (rBaseSq > 1.9044) continue; // 1.38^2
+
+          const rBase = Math.sqrt(rBaseSq);
+          const ang = Math.atan2(lz, lx);
+          const wobble =
+            wobbleAmp * Math.sin(ang * 3 + isl.x * 0.031) +
+            wobbleAmp * 0.62 * Math.cos(ang * 5 - isl.z * 0.027);
+          const r = Math.max(0, rBase + wobble * Math.min(1, rBase));
+
+          if (r < 1.24) {
+            if (!hillNoiseComputed) {
+              hillNoiseComputed = true;
+              hillNoise = isArctic
+                ? Math.sin(x * 0.020) * Math.cos(z * 0.019) * 1.8 + Math.cos(x * 0.065 - z * 0.052) * 0.65
+                : isDesert
+                ? Math.sin(x * 0.018 + z * 0.016) * 2.1 + Math.sin(x * 0.048 - z * 0.042) * 0.85
+                : Math.sin(x * 0.024) * Math.cos(z * 0.022) * 2.4 +
+                  Math.sin(x * 0.055 + z * 0.047) * 0.95 +
+                  Math.cos(x * 0.11 - z * 0.09) * 0.32;
+            }
+            let islandH: number;
+            if (r <= 0.68) {
+              const interiorBlend = 1 - r / 0.68;
+              islandH = isl.plateauY + hillNoise * (hillScale + 0.30 * (1 - interiorBlend));
+            } else if (r <= 0.93) {
+              const t = (r - 0.68) / 0.25;
+              let st = t * t * (3 - 2 * t);
+              if (isDesert) {
+                const step3 = Math.floor(st * 3.0) / 3.0;
+                const frac = (st * 3.0) % 1.0;
+                const smoothFrac = frac * frac * (3 - 2 * frac);
+                st = step3 + smoothFrac / 3.0;
+              } else if (isArctic) {
+                st = Math.pow(st, 0.78);
+              }
+              const shoulderY = isl.plateauY + hillNoise * 0.34;
+              islandH = shoulderY * (1 - st) + -0.25 * st;
+            } else {
+              const t = Math.min(1, (r - 0.93) / 0.31);
+              const st = t * t * (3 - 2 * t);
+              islandH = -0.25 * (1 - st) + -21.5 * st;
+            }
+            if (islandH > h) h = islandH;
+          }
+        }
+
+        // Smooth flat battlegrounds around Objectives A-G
+        for (let oi = 0; oi < objFlatten.length; oi++) {
+          const ob = objFlatten[oi];
+          const dx = x - ob.x;
+          const dz = z - ob.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < ob.radSq) {
+            const t = 1 - Math.sqrt(dSq) / ob.rad;
+            const p = t * t * (3 - 2 * t);
+            h = h * (1 - p * 0.92) + ob.plat * (p * 0.92);
+          }
+        }
+
+        // Objective D Airfield flat tarmac plateau (+5.8m)
+        if (afObj) {
+          const dxD = x - afX;
+          const dzD = z - afZ;
+          if (Math.abs(dxD) < 110 && Math.abs(dzD) < 110) {
+            const dlx = dxD * cosD - dzD * sinD;
+            const dlz = dxD * sinD + dzD * cosD;
+            const dOutX = Math.max(0, Math.abs(dlx) - 36);
+            const dOutZ = Math.max(0, Math.abs(dlz) - 68);
+            const dAirSq = dOutX * dOutX + dOutZ * dOutZ;
+            if (dAirSq < 676) { // 26^2
+              const t = 1 - Math.sqrt(dAirSq) / 26;
+              const p = t * t * (3 - 2 * t);
+              h = h * (1 - p) + 5.8 * p;
+            }
+          }
+        }
+
+        // US & RU Naval Base wide flat staging islands (+6.8m)
+        for (let hi = 0; hi < 2; hi++) {
+          const hq = hqList[hi];
+          const dxH = x - hq.x;
+          const dzH = z - hq.z;
+          const dHqSq = dxH * dxH + dzH * dzH;
+          if (dHqSq < 3364) { // 58^2
+            const dHq = Math.sqrt(dHqSq);
+            const t = dHq < 32 ? 1.0 : 1 - (dHq - 32) / 26;
+            const p = t * t * (3 - 2 * t);
+            h = h * (1 - p) + 6.8 * p;
+          }
+        }
+
+        // RU Forward Fighter Airstrip (+6.8m flat 96m tarmac terrace)
+        const dxRuStrip = x - ruAf.x;
+        const dzRuStrip = z - ruAf.z;
+        if (Math.abs(dxRuStrip) < 82 && Math.abs(dzRuStrip) < 82) {
+          const ruLx = dxRuStrip * cosRuStrip - dzRuStrip * sinRuStrip;
+          const ruLz = dxRuStrip * sinRuStrip + dzRuStrip * cosRuStrip;
+          const rox = Math.max(0, Math.abs(ruLx) - 10);
+          const roz = Math.max(0, Math.abs(ruLz) - 48);
+          const dRuSq = rox * rox + roz * roz;
+          if (dRuSq < 324) { // 18^2
+            const t = 1 - Math.sqrt(dRuSq) / 18;
+            const p = t * t * (3 - 2 * t);
+            h = h * (1 - p) + 6.8 * p;
+          }
+        }
+
+        // Carve deep-water harbor basins directly off US & RU Naval Piers
+        for (let hi = 0; hi < harbors.length; hi++) {
+          const harbor = harbors[hi];
+          const dx = x - harbor.x;
+          const dz = z - harbor.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < harborRSq[hi]) {
+            const t = Math.min(1, (harbor.r - Math.sqrt(dSq)) / 26);
+            const st = t * t * (3 - 2 * t);
+            h = Math.min(h, h * (1 - st) + -16.5 * st);
+          }
+        }
+
+        // Connected Archipelago Bridges: flush +4.2m approach embankments + carved deep-water ship channel below spans!
+        for (let bi = 0; bi < bridges.length; bi++) {
+          const b = bridges[bi];
+          const dxB = x - b.cx;
+          const dzB = z - b.cz;
+          const lim = bridgeBound[bi];
+          if (Math.abs(dxB) > lim || Math.abs(dzB) > lim) continue;
+          const blx = dxB * b.cos - dzB * b.sin;
+          const blz = dxB * b.sin + dzB * b.cos;
+          const abx = Math.abs(blx);
+          const abz = Math.abs(blz);
+          if (abz > 28 || abx > b.halfSpan + 28) continue;
+
+          if (abx >= b.halfSpan - 3 && abx <= b.halfSpan + 26) {
+            const acrossRaw = abz <= 10.5 ? 1.0 : Math.max(0, 1 - (abz - 10.5) / 17.5);
+            let alongRaw = 1.0;
+            if (abx < b.halfSpan + 1) alongRaw = Math.max(0, (abx - (b.halfSpan - 3)) / 4);
+            else if (abx > b.halfSpan + 11) alongRaw = Math.max(0, 1 - (abx - (b.halfSpan + 11)) / 15);
+            const across = acrossRaw * acrossRaw * (3 - 2 * acrossRaw);
+            const along = alongRaw * alongRaw * (3 - 2 * alongRaw);
+            const p = across * along;
+            if (p > 0) {
+              h = h * (1 - p) + (b.abutY - 0.08) * p;
+            }
+          }
+
+          if (abx < b.halfSpan - 1.5 && abz < 24) {
+            const acrossCarve = abz <= 13.0 ? 1.0 : Math.max(0, 1 - (abz - 13.0) / 11.0);
+            const ac = acrossCarve * acrossCarve * (3 - 2 * acrossCarve);
+            const distFromAbut = b.halfSpan - 1.5 - abx;
+            const alongCarve = Math.min(1, distFromAbut / 11.0);
+            const alc = alongCarve * alongCarve * (3 - 2 * alongCarve);
+            const targetSeabed = -16.5;
+            const carved = h * (1 - ac * alc) + targetSeabed * (ac * alc);
+            h = Math.min(h, carved);
+
+            if (abz <= 11.0 && abx < b.halfSpan - 2.0) {
+              const deckY = b.abutY + Math.cos((abx / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
+              const capBlend = Math.min(1, (b.halfSpan - 2.0 - abx) / 5.0);
+              h = Math.min(h, deckY - 0.6 - 2.2 * capBlend);
+            }
+          }
+        }
+
+        this.heightGrid[rowOff + ix] = h;
       }
     }
   }
@@ -1036,7 +1097,7 @@ export class TerrainSystem {
     mesh.freezeWorldMatrix();
 
     // 512x512 Tactical Splat Mask Texture (R=Island Asphalt Roads, G=Coastal Sand/Mud, B=Airfield/Naval Base Concrete)
-    // Pre-rasterize road segments onto Canvas2D (<0.5ms instead of 5.24M JS segment checks!)
+    // Pre-rasterize road segments onto Canvas2D WITHOUT slow CSS filter blur, then smooth with a 2ms separable 3-tap blur!
     const roadCanvas = document.createElement('canvas');
     roadCanvas.width = 512;
     roadCanvas.height = 512;
@@ -1045,7 +1106,6 @@ export class TerrainSystem {
     rCtx.fillRect(0, 0, 512, 512);
     rCtx.lineCap = 'round';
     rCtx.lineJoin = 'round';
-    rCtx.filter = 'blur(1.5px)';
     const pxPerM = 511 / MAP_SIZE;
     const roadPasses: [number, string][] = [
       [2.6 * 2, 'rgba(64,0,0,1)'],
@@ -1069,60 +1129,100 @@ export class TerrainSystem {
         rCtx.stroke();
       }
     }
-    rCtx.filter = 'none';
     const roadPixels = rCtx.getImageData(0, 0, 512, 512).data;
 
-    const splatTex = new DynamicTexture('terrain_splat_mask', 512, this.scene, false);
-    this.splatTex = splatTex;
-    splatTex.wrapU = Texture.CLAMP_ADDRESSMODE;
-    splatTex.wrapV = Texture.CLAMP_ADDRESSMODE;
-    const ctx = getCanvas2DContext(splatTex);
-    const img = ctx.createImageData(512, 512);
+    // Fast separable 1D 3-tap blur (H then V) in ~1.5ms replaces 80 slow Skia Gaussian passes!
+    const roadBlurA = new Uint8Array(512 * 512);
+    const roadBlurB = new Uint8Array(512 * 512);
+    for (let py = 0; py < 512; py++) {
+      const row = py * 512;
+      for (let px = 0; px < 512; px++) {
+        const l = px > 0 ? roadPixels[(row + px - 1) * 4] : roadPixels[(row + px) * 4];
+        const c = roadPixels[(row + px) * 4];
+        const r = px < 511 ? roadPixels[(row + px + 1) * 4] : c;
+        roadBlurA[row + px] = (l + c * 2 + r) >> 2;
+      }
+    }
+    for (let py = 0; py < 512; py++) {
+      const row = py * 512;
+      const rowU = py > 0 ? row - 512 : row;
+      const rowD = py < 511 ? row + 512 : row;
+      for (let px = 0; px < 512; px++) {
+        roadBlurB[row + px] = (roadBlurA[rowU + px] + roadBlurA[row + px] * 2 + roadBlurA[rowD + px]) >> 2;
+      }
+    }
+
+    const splatBytes = new Uint8Array(512 * 512 * 4);
     const ruAf = ACTIVE_MAP.ruAirfield;
     const cosRu = Math.cos(ruAf.rotY);
     const sinRu = Math.sin(ruAf.rotY);
+    const hqList = [HQ_SPAWNS.US, HQ_SPAWNS.RU];
+    const objConc = OBJECTIVES.map((o) => {
+      const rLim = o.id === 'D' ? 54 : 30;
+      const rCore = o.id === 'D' ? 38 : 18;
+      return { x: o.x, z: o.z, rLim, rLimSq: rLim * rLim, rCore, invBand: 1 / (rLim - rCore), weight: o.id === 'D' ? 1.0 : 0.65 };
+    });
+
     for (let py = 0; py < 512; py++) {
       const vz = (1 - py / 511 - 0.5) * MAP_SIZE;
+      const rowOff = py * 512;
       for (let px = 0; px < 512; px++) {
         const vx = (px / 511 - 0.5) * MAP_SIZE;
         const gy = this.getGroundHeightOnly(vx, vz);
-        const idx = (py * 512 + px) * 4;
-        const road = gy > 1.2 ? roadPixels[idx] / 255 : 0;
+        const flatIdx = rowOff + px;
+        const idx = flatIdx * 4;
+        const roadByte = gy > 1.2 ? roadBlurB[flatIdx] : 0;
         const mud = gy > -1.0 && gy < 2.8 ? Math.max(0, Math.min(1, 1 - Math.abs(gy - 0.8) / 2.2)) : 0;
         let conc = 0;
         if (gy > 2.5) {
-          for (let oi = 0; oi < OBJECTIVES.length; oi++) {
-            const o = OBJECTIVES[oi];
-            const distO = Math.hypot(vx - o.x, vz - o.z);
-            const rLim = o.id === 'D' ? 54 : 30;
-            const rCore = o.id === 'D' ? 38 : 18;
-            if (distO < rLim) {
-              const weight = o.id === 'D' ? 1.0 : 0.65;
-              conc = Math.max(conc, (1 - Math.max(0, (distO - rCore) / (rLim - rCore))) * weight);
+          for (let oi = 0; oi < objConc.length; oi++) {
+            const o = objConc[oi];
+            const dx = vx - o.x;
+            const dz = vz - o.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < o.rLimSq) {
+              const distO = Math.sqrt(dSq);
+              const w = (1 - Math.max(0, (distO - o.rCore) * o.invBand)) * o.weight;
+              if (w > conc) conc = w;
             }
           }
-          for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) {
-            const dH = Math.hypot(vx - hq.x, vz - hq.z);
-            if (dH < 36) conc = Math.max(conc, (1 - Math.max(0, (dH - 22) / 14)) * 0.82);
+          for (let hi = 0; hi < 2; hi++) {
+            const hq = hqList[hi];
+            const dx = vx - hq.x;
+            const dz = vz - hq.z;
+            const dSq = dx * dx + dz * dz;
+            if (dSq < 1296) { // 36^2
+              const w = (1 - Math.max(0, (Math.sqrt(dSq) - 22) / 14)) * 0.82;
+              if (w > conc) conc = w;
+            }
           }
           const dxR = vx - ruAf.x;
           const dzR = vz - ruAf.z;
-          const rlx = dxR * cosRu - dzR * sinRu;
-          const rlz = dxR * sinRu + dzR * cosRu;
-          const dRuApron = Math.hypot(Math.max(0, Math.abs(rlx) - 10), Math.max(0, Math.abs(rlz) - 48));
-          if (dRuApron < 10) conc = Math.max(conc, (1 - dRuApron / 10) * 0.86);
+          if (Math.abs(dxR) < 72 && Math.abs(dzR) < 72) {
+            const rlx = dxR * cosRu - dzR * sinRu;
+            const rlz = dxR * sinRu + dzR * cosRu;
+            const rox = Math.max(0, Math.abs(rlx) - 10);
+            const roz = Math.max(0, Math.abs(rlz) - 48);
+            const dRuSq = rox * rox + roz * roz;
+            if (dRuSq < 100) {
+              const w = (1 - Math.sqrt(dRuSq) / 10) * 0.86;
+              if (w > conc) conc = w;
+            }
+          }
         }
 
-        const roadByte = Math.round(road * 255);
-        this.roadMaskData[py * 512 + px] = roadByte;
-        img.data[idx] = roadByte;
-        img.data[idx + 1] = Math.round(mud * 255);
-        img.data[idx + 2] = Math.round(conc * 255);
-        img.data[idx + 3] = 255;
+        this.roadMaskData[flatIdx] = roadByte;
+        splatBytes[idx] = roadByte;
+        splatBytes[idx + 1] = Math.round(mud * 255);
+        splatBytes[idx + 2] = Math.round(conc * 255);
+        splatBytes[idx + 3] = 255;
       }
     }
-    ctx.putImageData(img, 0, 0);
-    splatTex.update(true);
+    const splatTex = RawTexture.CreateRGBATexture(splatBytes, 512, 512, this.scene, false, true, Texture.BILINEAR_SAMPLINGMODE);
+    splatTex.name = 'terrain_splat_mask';
+    splatTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    splatTex.wrapV = Texture.CLAMP_ADDRESSMODE;
+    this.splatTex = splatTex;
 
     const ta = ACTIVE_MAP.atmosphere.terrainAlbedo;
     const mat = new PBRMaterial('caspian_terrain_pbr', this.scene);
@@ -1151,13 +1251,10 @@ export class TerrainSystem {
     this.terrainMesh = mesh;
   }
 
-  /** Pre-bakes a 128x128 seamless periodic Worley/Voronoi underwater caustic web texture in ~2ms! */
-  private createCausticsTexture(): DynamicTexture {
+  /** Pre-bakes a 128x128 seamless periodic Worley/Voronoi underwater caustic web texture in ~1ms! */
+  private createCausticsTexture(): RawTexture {
     const S = 128;
-    const tex = new DynamicTexture('bf_caustics_tex', S, this.scene, true);
-    const ctx = getCanvas2DContext(tex);
-    const img = ctx.createImageData(S, S);
-    const data = img.data;
+    const data = new Uint8Array(S * S * 4);
 
     // 8x8 periodic jittered Voronoi feature grid -> 100% seamless tileable caustic filaments!
     const G = 8;
@@ -1181,27 +1278,27 @@ export class TerrainSystem {
       for (let px = 0; px < S; px++) {
         const gx = (px / S) * G;
         const ix = Math.floor(gx);
-        let d1 = 99;
-        let d2 = 99;
+        let d1Sq = 99;
+        let d2Sq = 99;
         for (let oy = -1; oy <= 1; oy++) {
-          const ny = (iy + oy + G) % G;
+          const ny = (iy + oy + G) & (G - 1);
           const wrapY = iy + oy < 0 ? -G : iy + oy >= G ? G : 0;
           for (let ox = -1; ox <= 1; ox++) {
-            const nx = (ix + ox + G) % G;
+            const nx = (ix + ox + G) & (G - 1);
             const wrapX = ix + ox < 0 ? -G : ix + ox >= G ? G : 0;
-            const fx = ptsX[ny * G + nx] + wrapX;
-            const fy = ptsY[ny * G + nx] + wrapY;
-            const d = Math.hypot(gx - fx, gy - fy);
-            if (d < d1) {
-              d2 = d1;
-              d1 = d;
-            } else if (d < d2) {
-              d2 = d;
+            const dx = gx - (ptsX[ny * G + nx] + wrapX);
+            const dy = gy - (ptsY[ny * G + nx] + wrapY);
+            const dSq = dx * dx + dy * dy;
+            if (dSq < d1Sq) {
+              d2Sq = d1Sq;
+              d1Sq = dSq;
+            } else if (dSq < d2Sq) {
+              d2Sq = dSq;
             }
           }
         }
         // Sharp luminous ridge along Voronoi cell boundaries (F2 - F1 -> 0)
-        const edge = Math.max(0, 1 - (d2 - d1) / 0.24);
+        const edge = Math.max(0, 1 - (Math.sqrt(d2Sq) - Math.sqrt(d1Sq)) / 0.24);
         const ridge = Math.pow(edge, 2.1);
         const v = Math.min(255, Math.round(ridge * 255));
         const idx = (py * S + px) * 4;
@@ -1211,8 +1308,8 @@ export class TerrainSystem {
         data[idx + 3] = 255;
       }
     }
-    ctx.putImageData(img, 0, 0);
-    tex.update(true);
+    const tex = RawTexture.CreateRGBATexture(data, S, S, this.scene, true, true, Texture.TRILINEAR_SAMPLINGMODE);
+    tex.name = 'bf_caustics_tex';
     tex.wrapU = Texture.WRAP_ADDRESSMODE;
     tex.wrapV = Texture.WRAP_ADDRESSMODE;
     return tex;

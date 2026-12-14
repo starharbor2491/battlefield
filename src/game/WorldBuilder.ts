@@ -186,8 +186,15 @@ export class WorldBuilder {
     this.lastSubmergedCull = false;
   }
 
+  public lastBuildTimings: Record<string, number> = {};
+
   public async build(onProgress?: (pct: number, label: string) => void, sync = false): Promise<void> {
     const yieldFrame = () => (sync ? Promise.resolve() : new Promise<void>((r) => setTimeout(r, 0)));
+    const mark = (name: string, tStart: number) => {
+      this.lastBuildTimings[name] = Math.round(performance.now() - tStart);
+      return performance.now();
+    };
+    let t = performance.now();
 
     // Snapshot pre-build scene resources so dispose() guarantees 0 leaks on map switches
     const preMeshes = new Set(this.scene.meshes);
@@ -198,10 +205,12 @@ export class WorldBuilder {
 
     try {
       this.createSharedMaterials();
+      t = mark('sharedMats', t);
       onProgress?.(90, `BUILDING ${ACTIVE_MAP.name} BRIDGES & NAVAL QUAYS...`);
       await yieldFrame();
       this.buildArchipelagoBridges();
       this.buildNavalPiers();
+      t = mark('bridgesPiers', t);
       onProgress?.(91, 'FORTIFYING SECTORS A–G & AIRFIELD D...');
       await yieldFrame();
       if (ACTIVE_MAP.id === 'frostbite_fjord') {
@@ -211,15 +220,19 @@ export class WorldBuilder {
       } else {
         this.buildIronArchipelagoSectors();
       }
+      t = mark('sectors', t);
       this.buildAirfieldD();
       this.buildMainHQs();
       this.buildBiomeLandmarks();
       this.flushBatchedCompounds();
+      t = mark('hqLandmarksFlush', t);
       onProgress?.(92, 'PLANTING BIOME ENVIRONMENT & TACTICAL COVER...');
       await yieldFrame();
       await this.scatterEnvironmentThinInstances(sync);
+      t = mark('scatter', t);
       this.spawnAmbientWarzonePlumes();
       this.setupAmbientF15();
+      mark('plumesF15', t);
     } finally {
       this.ownedMeshes = this.scene.meshes.filter((m) => !preMeshes.has(m)) as Mesh[];
       this.ownedNodes = this.scene.transformNodes.filter((n) => !preNodes.has(n));
@@ -4621,27 +4634,35 @@ export class WorldBuilder {
       { x: OBJECTIVES[6].x + 24, z: OBJECTIVES[6].z - 24, rotY: 2.25 },
     ];
 
+    const dRot = ACTIVE_MAP.dAirfieldRot;
+    const dCos = Math.cos(dRot);
+    const dSin = Math.sin(dRot);
+    const dObjX = OBJECTIVES[3].x;
+    const dObjZ = OBJECTIVES[3].z;
+    const ruAf = ACTIVE_MAP.ruAirfield;
+    const ruCos = Math.cos(ruAf.rotY);
+    const ruSin = Math.sin(ruAf.rotY);
+    const hqList = [HQ_SPAWNS.US, HQ_SPAWNS.RU];
+    const islCos = ISLAND_DEFS.map((isl) => Math.cos(isl.rot));
+    const islSin = ISLAND_DEFS.map((isl) => Math.sin(isl.rot));
+
     const isInsideAirfieldApron = (x: number, z: number): boolean => {
-      const dRot = ACTIVE_MAP.dAirfieldRot;
-      const c = Math.cos(dRot);
-      const s = Math.sin(dRot);
-      const dx = x - (OBJECTIVES[3].x + 4);
-      const dz = z - (OBJECTIVES[3].z - 4);
-      const lx = dx * c - dz * s;
-      const lz = dx * s + dz * c;
-      if (Math.abs(lx) < 35 && Math.abs(lz) < 62) return true;
-      const rdx = x - (OBJECTIVES[3].x + 12);
-      const rdz = z - (OBJECTIVES[3].z - 4);
-      const rlx = rdx * c - rdz * s;
-      const rlz = rdx * s + rdz * c;
-      if (Math.abs(rlx) < 26 && rlz > -82 && rlz < 120) return true;
-      const ruAf = ACTIVE_MAP.ruAirfield;
-      const ruC = Math.cos(ruAf.rotY);
-      const ruS = Math.sin(ruAf.rotY);
+      const dx = x - (dObjX + 4);
+      const dz = z - (dObjZ - 4);
+      if (Math.abs(dx) < 130 && Math.abs(dz) < 130) {
+        const lx = dx * dCos - dz * dSin;
+        const lz = dx * dSin + dz * dCos;
+        if (Math.abs(lx) < 35 && Math.abs(lz) < 62) return true;
+        const rdx = x - (dObjX + 12);
+        const rlx = rdx * dCos - dz * dSin;
+        const rlz = rdx * dSin + dz * dCos;
+        if (Math.abs(rlx) < 26 && rlz > -82 && rlz < 120) return true;
+      }
       const rudx = x - ruAf.x;
       const rudz = z - ruAf.z;
-      const rulx = rudx * ruC - rudz * ruS;
-      const rulz = rudx * ruS + rudz * ruC;
+      if (Math.abs(rudx) > 135 || Math.abs(rudz) > 135) return false;
+      const rulx = rudx * ruCos - rudz * ruSin;
+      const rulz = rudx * ruSin + rudz * ruCos;
       return Math.abs(rulx) < 22 && rulz > -58 && rulz < 125;
     };
 
@@ -4650,6 +4671,8 @@ export class WorldBuilder {
         const b = ARCHIPELAGO_BRIDGES[bi];
         const dx = x - b.cx;
         const dz = z - b.cz;
+        const lim = b.halfSpan + pad + 14;
+        if (Math.abs(dx) > lim || Math.abs(dz) > lim) continue;
         const lx = dx * b.cos - dz * b.sin;
         const lz = dx * b.sin + dz * b.cos;
         if (Math.abs(lx) < b.halfSpan + pad && Math.abs(lz) < b.deckWidth * 0.5 + pad) return true;
@@ -4659,17 +4682,27 @@ export class WorldBuilder {
 
     const isClearForProp = (x: number, z: number, minObjDist: number, checkRad = 1.5): boolean => {
       if (Math.abs(x) > MAP_HALF - 22 || Math.abs(z) > MAP_HALF - 22) return false;
-      if (this.terrain.getRoadMask(x, z) > 0.14) return false;
+      if (this.terrain.getRoadMaskFast(x, z) > 0.14) return false;
       if (isNearBridge(x, z, 11)) return false;
       if (isInsideAirfieldApron(x, z)) return false;
-      for (const p of plumeSpots) {
-        if (Math.hypot(x - p.x, z - p.z) < 22.0) return false;
+      for (let pi = 0; pi < plumeSpots.length; pi++) {
+        const p = plumeSpots[pi];
+        const dx = x - p.x;
+        const dz = z - p.z;
+        if (dx * dx + dz * dz < 484) return false;
       }
-      for (const obj of OBJECTIVES) {
-        if (Math.hypot(x - obj.x, z - obj.z) < minObjDist) return false;
+      const minObjSq = minObjDist * minObjDist;
+      for (let oi = 0; oi < OBJECTIVES.length; oi++) {
+        const obj = OBJECTIVES[oi];
+        const dx = x - obj.x;
+        const dz = z - obj.z;
+        if (dx * dx + dz * dz < minObjSq) return false;
       }
-      for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) {
-        if (Math.hypot(x - hq.x, z - hq.z) < 42) return false;
+      for (let hi = 0; hi < 2; hi++) {
+        const hq = hqList[hi];
+        const dx = x - hq.x;
+        const dz = z - hq.z;
+        if (dx * dx + dz * dz < 1764) return false;
       }
       const gy = this.terrain.getGroundHeightOnly(x, z);
       if (gy < 1.8) return false;
@@ -4684,15 +4717,19 @@ export class WorldBuilder {
     const rockList: { pos: Vector3; rotY: number; scale: number }[] = [];
     const grassList: { pos: Vector3; rotY: number; scale: number }[] = [];
 
+    const tmpPt = { x: 0, z: 0 };
     const sampleIslandPoint = (marginScale = 0.84): { x: number; z: number } => {
-      const isl = ISLAND_DEFS[Math.floor(rand() * ISLAND_DEFS.length)];
+      const idx = Math.floor(rand() * ISLAND_DEFS.length);
+      const isl = ISLAND_DEFS[idx];
       const ang = rand() * Math.PI * 2;
       const rad = Math.sqrt(rand()) * marginScale;
       const lx = Math.cos(ang) * isl.rx * rad;
       const lz = Math.sin(ang) * isl.rz * rad;
-      const c = Math.cos(isl.rot);
-      const s = Math.sin(isl.rot);
-      return { x: isl.x + lx * c + lz * s, z: isl.z - lx * s + lz * c };
+      const c = islCos[idx];
+      const s = islSin[idx];
+      tmpPt.x = isl.x + lx * c + lz * s;
+      tmpPt.z = isl.z - lx * s + lz * c;
+      return tmpPt;
     };
 
     // 1. Biome-tuned Island Vegetation (Temperate Pine+Birch / Arctic Frosted Spruce / Desert Arid Oasis Junipers!)
@@ -4725,7 +4762,7 @@ export class WorldBuilder {
     for (let i = 0; i < 960; i++) {
       const pt = sampleIslandPoint(0.85);
       if (!isClearForProp(pt.x, pt.z, 19, 1.0)) continue;
-      if (this.terrain.getRoadMask(pt.x, pt.z) > 0.04) continue;
+      if (this.terrain.getRoadMaskFast(pt.x, pt.z) > 0.04) continue;
       const y = this.terrain.getGroundHeightOnly(pt.x, pt.z);
       if (y < 2.2 || y > 18.0) continue;
       if (this.terrain.getNormalAtToRef(pt.x, pt.z, this.tmpBuildNorm).y < 0.80) continue;
@@ -4738,7 +4775,7 @@ export class WorldBuilder {
       const pt = sampleIslandPoint(0.92);
       const x = pt.x;
       const z = pt.z;
-      if (this.terrain.getRoadMask(x, z) > 0.04) continue;
+      if (this.terrain.getRoadMaskFast(x, z) > 0.04) continue;
       if (isNearBridge(x, z, 20)) continue;
       if (isInsideAirfieldApron(x, z)) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
@@ -4746,14 +4783,36 @@ export class WorldBuilder {
       if (this.terrain.getNormalAtToRef(x, z, this.tmpBuildNorm).y < 0.84) continue;
       if (y < 3.4 || y > 10.5) {
         let tooClose = false;
-        for (const obj of OBJECTIVES) if (Math.hypot(x - obj.x, z - obj.z) < 28) tooClose = true;
-        for (const hq of [HQ_SPAWNS.US, HQ_SPAWNS.RU]) if (Math.hypot(x - hq.x, z - hq.z) < 48) tooClose = true;
-        if (!tooClose && !this.destruction.isCircleClear(x, y, z, 2.5, 2.6, true)) tooClose = true;
-        if (!tooClose) {
-          for (const tr of birchList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.0) { tooClose = true; break; }
+        for (let oi = 0; oi < OBJECTIVES.length; oi++) {
+          const obj = OBJECTIVES[oi];
+          const dx = x - obj.x;
+          const dz = z - obj.z;
+          if (dx * dx + dz * dz < 784) { tooClose = true; break; }
         }
         if (!tooClose) {
-          for (const tr of pineList) if (Math.hypot(x - tr.pos.x, z - tr.pos.z) < 7.0) { tooClose = true; break; }
+          for (let hi = 0; hi < 2; hi++) {
+            const hq = hqList[hi];
+            const dx = x - hq.x;
+            const dz = z - hq.z;
+            if (dx * dx + dz * dz < 2304) { tooClose = true; break; }
+          }
+        }
+        if (!tooClose && !this.destruction.isCircleClear(x, y, z, 2.5, 2.6, true)) tooClose = true;
+        if (!tooClose) {
+          for (let ti = 0; ti < birchList.length; ti++) {
+            const tr = birchList[ti];
+            const dx = x - tr.pos.x;
+            const dz = z - tr.pos.z;
+            if (dx * dx + dz * dz < 49) { tooClose = true; break; }
+          }
+        }
+        if (!tooClose) {
+          for (let ti = 0; ti < pineList.length; ti++) {
+            const tr = pineList[ti];
+            const dx = x - tr.pos.x;
+            const dz = z - tr.pos.z;
+            if (dx * dx + dz * dz < 49) { tooClose = true; break; }
+          }
         }
         if (!tooClose) {
           const sc = 0.85 + rand() * 0.75;
@@ -4768,7 +4827,7 @@ export class WorldBuilder {
       if (boulderList.length >= 64 && rockList.length >= 72) break;
     }
 
-    // 4. Biome-density Windswept Ground Grass clustered across all 11 islands (zero-GC getNormalAtToRef!)
+    // 4. Biome-density Windswept Ground Grass clustered across all 11 islands (O(1) road mask + zero-GC normals!)
     const maxGrass = ACTIVE_MAP.biome === 'temperate' ? 7800 : ACTIVE_MAP.biome === 'arctic' ? 280 : 900;
     const usPadX = HQ_SPAWNS.US.x - 18;
     const usPadZ = HQ_SPAWNS.US.z + 16;
@@ -4780,10 +4839,14 @@ export class WorldBuilder {
       const z = pt.z;
       const swath = Math.sin(x * 0.045) * Math.cos(z * 0.041) + Math.sin((x + z) * 0.028) * 0.5;
       if (swath < -0.25 && rand() < 0.70) continue;
-      if (this.terrain.getRoadMask(x, z) > 0.17) continue;
+      if (this.terrain.getRoadMaskFast(x, z) > 0.17) continue;
       if (isInsideAirfieldApron(x, z)) continue;
       if (isNearBridge(x, z, 8.5)) continue;
-      if (Math.hypot(x - usPadX, z - usPadZ) < 11.2 || Math.hypot(x - ruPadX, z - ruPadZ) < 11.2) continue;
+      const dux = x - usPadX;
+      const duz = z - usPadZ;
+      const drx = x - ruPadX;
+      const drz = z - ruPadZ;
+      if (dux * dux + duz * duz < 125.44 || drx * drx + drz * drz < 125.44) continue;
       const y = this.terrain.getGroundHeightOnly(x, z);
       if (y < 2.2 || y > 17.5) continue;
       if (this.terrain.getNormalAtToRef(x, z, this.tmpBuildNorm).y < 0.78) continue;
@@ -4801,7 +4864,7 @@ export class WorldBuilder {
     const crateList: { pos: Vector3; rotY: number; scale: number; collider: ColliderBox; centerPos: Vector3 }[] = [];
 
     const tryAddBarrier = (bx: number, bz: number, rotY: number) => {
-      if (this.terrain.getRoadMask(bx, bz) > 0.14) return;
+      if (this.terrain.getRoadMaskFast(bx, bz) > 0.14) return;
       if (isNearBridge(bx, bz, 8)) return;
       const by = this.terrain.getGroundHeightOnly(bx, bz);
       if (by < 2.4) return;
@@ -4812,7 +4875,7 @@ export class WorldBuilder {
     };
 
     const tryAddCrate = (cx: number, cz: number, rotY: number) => {
-      if (this.terrain.getRoadMask(cx, cz) > 0.14) return;
+      if (this.terrain.getRoadMaskFast(cx, cz) > 0.14) return;
       if (isNearBridge(cx, cz, 8)) return;
       const cy = this.terrain.getGroundHeightOnly(cx, cz);
       if (cy < 2.4) return;

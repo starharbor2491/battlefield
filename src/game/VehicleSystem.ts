@@ -179,6 +179,8 @@ export class VehicleSystem {
   public vehicles: VehicleInstance[] = [];
   public spawnPads: VehicleSpawnPadSpec[] = [];
   public onPlayerShake?: (amt: number) => void;
+  public onPlayerRoadkill?: (vehicleName: string, killed: boolean) => void;
+  private roadkillCooldowns = new Map<string, number>();
   private lastSoldiers: HitTargetSoldier[] = [];
   private lastCamPos = new Vector3();
   private explosionDepth = 0;
@@ -3591,8 +3593,9 @@ export class VehicleSystem {
     }
 
     const waterSpeedMult = depth > 1.15 ? 0.34 : depth > 0.35 ? 0.68 : 1.0;
-    const maxSpeed = (v.type === 'tank' ? 15.5 : v.isBoosting ? 34.0 : 26.0) * waterSpeedMult;
-    const accel = (v.type === 'tank' ? 13.5 : v.isBoosting ? 30.0 : 22.5) * (depth > 1.15 ? 0.55 : 1.0);
+    // 2x land vehicle speed & acceleration across Tanks and Humvees/Jeeps (with turbo boost up to ~245 km/h!)
+    const maxSpeed = (v.type === 'tank' ? 31.0 : v.isBoosting ? 68.0 : 52.0) * waterSpeedMult;
+    const accel = (v.type === 'tank' ? 27.0 : v.isBoosting ? 60.0 : 45.0) * (depth > 1.15 ? 0.55 : 1.0);
 
     const preYaw = v.yaw;
     const preSinY = Math.sin(preYaw);
@@ -3600,22 +3603,22 @@ export class VehicleSystem {
     this.tmpFwd.set(preSinY, 0, preCosY);
     const prevFwdVel = Vector3.Dot(v.velocity, this.tmpFwd);
 
-    // Tanks neutral-steer cleanly in place; jeeps steer with speed + front-wheel articulation + handbrake drift kick!
+    // Tanks neutral-steer cleanly in place; jeeps steer with speed + front-wheel articulation + aggressive drift kick!
     if (v.type === 'tank') {
-      v.steerAngle += (steer * 0.24 - v.steerAngle) * Math.min(1, dt * 10);
+      v.steerAngle += (steer * 0.28 - v.steerAngle) * Math.min(1, dt * 10);
       if (Math.abs(steer) > 0.01) {
-        const hbMult = handbrake ? 1.24 : 1.0;
-        v.yaw = wrapAnglePi(v.yaw + steer * 1.28 * hbMult * dt);
+        const hbMult = handbrake ? 1.42 : 1.08;
+        v.yaw = wrapAnglePi(v.yaw + steer * 1.48 * hbMult * dt);
       }
     } else {
-      const targetSteerAngle = steer * (handbrake ? 0.58 : 0.45);
-      v.steerAngle += (targetSteerAngle - v.steerAngle) * Math.min(1, dt * 11);
+      const targetSteerAngle = steer * (handbrake ? 0.64 : 0.48);
+      v.steerAngle += (targetSteerAngle - v.steerAngle) * Math.min(1, dt * 12);
       if (Math.abs(steer) > 0.01) {
-        const steerFactor = Math.min(1, Math.abs(prevFwdVel) / 4.2 + 0.22);
+        const steerFactor = Math.min(1, Math.abs(prevFwdVel) / 4.2 + 0.26);
         const revSign = prevFwdVel < -0.5 ? -1 : 1;
-        const surfTurnMult = surface === 'ice' ? 1.18 : 1.0;
-        const driftYawMult = handbrake && Math.abs(prevFwdVel) > 5.0 ? 1.56 : 1.0;
-        v.yaw = wrapAnglePi(v.yaw + steer * 2.02 * steerFactor * driftYawMult * surfTurnMult * revSign * dt);
+        const surfTurnMult = surface === 'ice' ? 1.24 : 1.0;
+        const driftYawMult = handbrake && Math.abs(prevFwdVel) > 4.5 ? 1.78 : Math.abs(prevFwdVel) > 16.0 ? 1.18 : 1.0;
+        v.yaw = wrapAnglePi(v.yaw + steer * 2.28 * steerFactor * driftYawMult * surfTurnMult * revSign * dt);
       }
     }
 
@@ -3623,48 +3626,48 @@ export class VehicleSystem {
     const cosY = Math.cos(v.yaw);
     this.tmpFwd.set(sinY, 0, cosY);
 
-    // Decompose existing momentum in NEW heading frame -> true cornering lateral slip (Pacejka inertia!)
+    // Decompose existing momentum in NEW heading frame -> deep high-speed Pacejka lateral drift inertia!
     const curFwd = v.velocity.x * sinY + v.velocity.z * cosY;
     const curLat = v.velocity.x * cosY - v.velocity.z * sinY;
 
     let nextFwd = handbrake
-      ? curFwd * Math.exp(-(v.isBoosting ? 0.80 : 1.32) * dt) + throttle * accel * 0.42 * dt
+      ? curFwd * Math.exp(-(v.isBoosting ? 0.58 : 0.96) * dt) + throttle * accel * 0.50 * dt
       : curFwd + throttle * accel * dt;
     if (!handbrake && Math.abs(throttle) < 0.05) {
-      const coastDecay = depth > 0.35 ? 0.025 : surface === 'ice' ? 0.35 : 0.09;
+      const coastDecay = depth > 0.35 ? 0.025 : surface === 'ice' ? 0.42 : 0.14;
       nextFwd *= Math.pow(coastDecay, dt);
     } else if (depth > 0.35) {
       nextFwd *= Math.pow(0.45, dt);
     }
     nextFwd = Math.max(-maxSpeed * 0.55, Math.min(maxSpeed, nextFwd));
 
-    // Pacejka lateral tire grip varies by terrain surface and handbrake/high-speed power-slide
+    // 2x Drift Lateral Slip: halved Pacejka tire grip lets jeeps & tanks throw huge controllable sideways slides!
     const baseSurfaceGrip =
       surface === 'road'
-        ? 8.0
+        ? 3.85
         : surface === 'ice'
-        ? 1.55
+        ? 0.78
         : surface === 'snow'
-        ? 3.45
+        ? 1.65
         : surface === 'sand'
-        ? 4.05
+        ? 1.95
         : surface === 'grass'
-        ? 5.6
-        : 5.2;
+        ? 2.65
+        : 2.50;
     const latGrip =
       v.type === 'tank'
-        ? baseSurfaceGrip * (handbrake ? 0.36 : 1.25)
+        ? baseSurfaceGrip * (handbrake ? 0.22 : 0.68)
         : handbrake
-        ? baseSurfaceGrip * 0.23
-        : Math.abs(steer) > 0.5 && Math.abs(nextFwd) > 13.5
-        ? baseSurfaceGrip * 0.62
+        ? baseSurfaceGrip * 0.14
+        : Math.abs(steer) > 0.35 && Math.abs(nextFwd) > 11.0
+        ? baseSurfaceGrip * 0.36
         : baseSurfaceGrip;
 
     const nextLat = curLat * Math.exp(-latGrip * dt);
     v.lateralVel = nextLat;
     const planarMag = Math.hypot(nextFwd, nextLat);
     v.slipAngleDeg =
-      planarMag > 2.2 ? (Math.atan2(nextLat, Math.max(0.6, Math.abs(nextFwd))) * 180) / Math.PI : 0;
+      planarMag > 2.0 ? (Math.atan2(nextLat, Math.max(0.6, Math.abs(nextFwd))) * 180) / Math.PI : 0;
 
     const prevX = v.position.x;
     const prevY = v.position.y;
@@ -3776,7 +3779,7 @@ export class VehicleSystem {
       // Smooth wall-tangent sliding (NEVER reverse-bounce into a trap!) + high-speed crash damage/explosion!
       const vn = v.velocity.x * colRes.normalX + v.velocity.z * colRes.normalZ;
       if (vn < 0) {
-        if (-vn >= 14.5) {
+        if (-vn >= 24.5) {
           this.tmpFxPos.set(v.position.x, v.position.y + 1.2, v.position.z);
           if (this.triggerVehicleCrashImpact(v, -vn, this.tmpFxPos, null, false)) return;
         }
@@ -4724,30 +4727,112 @@ export class VehicleSystem {
     v.root.setEnabled(true);
   }
 
+  /**
+   * Exact 2D OBB roadkill collision detection for moving ground vehicles (Humvees, GAZ Tigrs, Tanks):
+   * - Running over enemy infantry/rival at >= 8.5 m/s (~30 km/h) deals instant lethal ROADKILL damage!
+   * - Slower impacts (5.0–8.5 m/s) deal heavy ramming damage + directional knockback impulse.
+   * - Friendly soldiers are gently displaced laterally out of the bumper path (zero teamkills, zero car snags).
+   */
+  private checkGroundRoadkills(soldiers: HitTargetSoldier[]): void {
+    if (soldiers.length === 0) return;
+    for (let vi = 0; vi < this.vehicles.length; vi++) {
+      const v = this.vehicles[vi];
+      if (!v.alive || (v.type !== 'jeep' && v.type !== 'tank')) continue;
+      const speed = Math.hypot(v.velocity.x, v.velocity.z);
+      if (speed < 5.0) continue;
+
+      const vTeam: Team = v.driverId ? (v.team ?? v.homeTeam) : (v.lastPilotTeam ?? v.homeTeam);
+      const attackerId = v.driverId ?? v.lastPilotId ?? 'environment';
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      const hitHalfW = v.halfWidth + 0.62;
+      const hitHalfL = v.halfLength + 0.78;
+      const broadR = Math.hypot(hitHalfW, hitHalfL) + 1.0;
+      const broadRSq = broadR * broadR;
+
+      for (let si = 0; si < soldiers.length; si++) {
+        const s = soldiers[si];
+        if (!s.alive || s.id === v.driverId) continue;
+        // Skip player's own car briefly right after bailing out so self-exit never roadkills the driver!
+        if (s.isPlayer && v.lastPilotId === 'player' && v.pilotLingerTimer > 20.5) continue;
+
+        const dx = s.position.x - v.position.x;
+        const dz = s.position.z - v.position.z;
+        if (dx * dx + dz * dz > broadRSq) continue;
+        if (Math.abs(s.position.y - v.position.y) > v.height + 1.25) continue;
+
+        // Project soldier into vehicle's oriented hull frame (local +Z = nose, local +X = starboard)
+        const localZ = dx * sinY + dz * cosY;
+        const localX = dx * cosY - dz * sinY;
+        if (Math.abs(localX) > hitHalfW || Math.abs(localZ) > hitHalfL) continue;
+
+        if (s.team === vTeam) {
+          // Friendly soldier: nudge smoothly aside out of bumper path
+          const pushSide = localX >= 0 ? 1 : -1;
+          s.position.x += cosY * pushSide * 0.85;
+          s.position.z -= sinY * pushSide * 0.85;
+          continue;
+        }
+
+        if (this.roadkillCooldowns.has(s.id)) continue;
+        this.roadkillCooldowns.set(s.id, 0.38);
+
+        const isLethal = speed >= 8.5 || v.type === 'tank';
+        const dmg = isLethal ? 165 : Math.round(55 + (speed - 5.0) * 18);
+
+        // Dramatic impact knockback impulse along vehicle velocity + upward loft
+        const invSpd = 1 / Math.max(1, speed);
+        const dirX = v.velocity.x * invSpd;
+        const dirZ = v.velocity.z * invSpd;
+        s.position.x += dirX * Math.min(3.2, speed * 0.14);
+        s.position.z += dirZ * Math.min(3.2, speed * 0.14);
+
+        this.tmpFxPos.set(s.position.x, s.position.y + 1.0, s.position.z);
+        this.tmpNorm.set(dirX, 0.45, dirZ).normalize();
+        this.vfx.spawnImpact(this.tmpFxPos, this.tmpNorm, 'blood');
+        this.vfx.spawnImpact(this.tmpFxPos, this.tmpNorm, 'dirt');
+        if (v.driverId === 'player' || s.isPlayer) {
+          this.audio.playRoadkillImpact(speed);
+        }
+        if (v.driverId === 'player') {
+          this.onPlayerShake?.(Math.min(0.32, 0.14 + speed * 0.005));
+        }
+
+        const wasAlive = s.alive;
+        s.onHit(dmg, false, attackerId, `${v.name} ROADKILL`, this.tmpNorm);
+        if (v.driverId === 'player' && wasAlive) {
+          this.onPlayerRoadkill?.(v.name, !s.alive || isLethal);
+        }
+      }
+    }
+  }
+
   public update(dt: number, soldiers: HitTargetSoldier[], camPos?: Vector3, isZoomed = false): void {
     this.waveClock += dt;
     this.lastSoldiers = soldiers;
     if (camPos) this.lastCamPos.copyFrom(camPos);
 
-    // 1. Guaranteed 5-Second NON-DELETING Base Pad Respawner (Rendezook-Ready!):
-    // Whenever any base pad is vacated for 5.0s, spawn a fresh replacement on that pad WITHOUT deleting or
-    // teleporting the old vehicle — even if nobody is inside it!
-    let totalAliveCount = 0;
-    let extraCloneAliveCount = 0;
-    for (let i = 0; i < this.vehicles.length; i++) {
-      if (this.vehicles[i].alive) {
-        totalAliveCount++;
-        if (this.vehicles[i].isExtraClone) extraCloneAliveCount++;
+    // Decay per-soldier roadkill cooldowns
+    if (this.roadkillCooldowns.size > 0) {
+      for (const [sid, rem] of this.roadkillCooldowns) {
+        const next = rem - dt;
+        if (next <= 0) this.roadkillCooldowns.delete(sid);
+        else this.roadkillCooldowns.set(sid, next);
       }
     }
-    const MAX_TOTAL_LIVE_VEHICLES = 26;
-    const MAX_EXTRA_CLONES = 6;
-    let spawnedCloneThisTick = false;
+
+    // 1. Guaranteed 5-Second UNCONDITIONAL Base Pad Respawner:
+    // Whenever ANY spawn pad has no vehicle in the way for 5.0s, spawn a fresh replacement NO MATTER WHAT —
+    // even if the previous vehicle was taken/driven away or is still alive!
+    let totalAliveCount = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      if (this.vehicles[i].alive) totalAliveCount++;
+    }
+    const HIGH_WATER_VEHICLES = 56;
 
     for (let pi = 0; pi < this.spawnPads.length; pi++) {
       const pad = this.spawnPads[pi];
       let padOccupied = false;
-      let liveForPad = 0;
       let deadPoolVeh: VehicleInstance | null = null;
       const clearRadSq = pad.clearRadius * pad.clearRadius;
 
@@ -4760,7 +4845,6 @@ export class VehicleSystem {
           if (dx * dx + dz * dz < clearRadSq && dy < 12.0) {
             padOccupied = true;
           }
-          if (veh.padId === pad.padId) liveForPad++;
         } else if (veh.padId === pad.padId && !deadPoolVeh && veh.wreckTimer <= 0.25) {
           deadPoolVeh = veh;
         }
@@ -4776,27 +4860,39 @@ export class VehicleSystem {
         if (deadPoolVeh) {
           this.respawnVehicleNow(deadPoolVeh);
           totalAliveCount++;
-          if (deadPoolVeh.isExtraClone) extraCloneAliveCount++;
           pad.respawnTimer = 0;
         } else {
-          const maxForPad = pad.template.type === 'jet' ? 3 : 2;
-          if (
-            !spawnedCloneThisTick &&
-            liveForPad < maxForPad &&
-            totalAliveCount < MAX_TOTAL_LIVE_VEHICLES &&
-            extraCloneAliveCount < MAX_EXTRA_CLONES
-          ) {
-            this.cloneVehicleFromTemplate(pad);
-            totalAliveCount++;
-            extraCloneAliveCount++;
-            spawnedCloneThisTick = true;
-            pad.respawnTimer = 0;
-          } else {
-            pad.respawnTimer = 5.0;
+          // If total live hulls reach high-water mark, recycle the oldest distant abandoned unmanned clone
+          // (never touches player vehicles, recent Rendezook bailouts, or actively AI-crewed hulls!)
+          if (totalAliveCount >= HIGH_WATER_VEHICLES) {
+            let recycleCandidate: VehicleInstance | null = null;
+            let bestScore = -1;
+            for (let vi = 0; vi < this.vehicles.length; vi++) {
+              const cand = this.vehicles[vi];
+              if (!cand.alive || !cand.isExtraClone || cand.driverId) continue;
+              if (cand.lastPilotId === 'player' && cand.pilotLingerTimer > 0) continue;
+              const dist = camPos ? Vector3.Distance(cand.position, camPos) : 0;
+              const score = cand.abandonedTimer * 6 + dist;
+              if (score > bestScore) {
+                bestScore = score;
+                recycleCandidate = cand;
+              }
+            }
+            if (recycleCandidate) {
+              recycleCandidate.alive = false;
+              recycleCandidate.root.setEnabled(false);
+              totalAliveCount--;
+            }
           }
+          this.cloneVehicleFromTemplate(pad);
+          totalAliveCount++;
+          pad.respawnTimer = 0;
         }
       }
     }
+
+    // 1b. Ground Vehicle Roadkill Physics (Humvees, GAZ Tigrs & Tanks running over enemy infantry & P2P rival!)
+    this.checkGroundRoadkills(soldiers);
 
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];

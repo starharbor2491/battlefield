@@ -3,6 +3,7 @@ import {
   Camera,
   Color3,
   DynamicTexture,
+  Material,
   Mesh,
   MeshBuilder,
   PBRMaterial,
@@ -31,20 +32,16 @@ interface LoadedWeaponRig {
 }
 
 /**
- * First-Person 3D Weapon Viewmodel Rig using REAL downloaded GLB weapons + EOTech Holo Sight!
- * - Preloads ALL 6 weapons + optic and forces synchronous WebGL shader compilation during init()
- *   so every weapon renders crisply on Frame 1 with zero async compile invisibility!
- * - Mathematically verifies muzzle forward axis (+Z) via AssetManager.detectWeaponForwardRotY()
- * - Seamless math-bridged anatomical multicam forearms + dark matte Nomex tactical gloves
- *   dynamically seated onto every weapon's exact under-rail & pistol grip (zero floating thumbs or seams!)
- * - Depth-cleared renderingGroupId = 2 so weapons NEVER clip into walls or terrain
- * - Feathered radial alpha-masked multi-spike muzzle flash!
+ * First-Person 3D Weapon Viewmodel Rig using REAL downloaded GLB weapons + EOTech Holo Sight + Tactical M9 Bayonet!
+ * - Streams weapon rigs cleanly without blocking MENU boot and compiles shaders incrementally.
+ * - Depth-cleared renderingGroupId = 2 so weapons & combat knife NEVER clip into walls or terrain.
  */
 export class ViewModelSystem {
   private rigAnchor: TransformNode;
   private weaponPivot: TransformNode;
   private weapons = new Map<string, LoadedWeaponRig>();
   private currentWeaponId: string | null = null;
+  private savedWeaponBeforeQuickKnife: string | null = null;
 
   private muzzleFlashMesh: Mesh;
   private muzzleFlashTimer = 0;
@@ -60,6 +57,13 @@ export class ViewModelSystem {
   private sprintBlend = 0;
   private reloadAnim = 0;
   private visible = true;
+
+  // Tactical Combat Knife swing & quick-knife animation state
+  private knifeSwingTimer = 0;
+  private knifeSwingDuration = 0.34;
+  private knifeSwingHeavy = false;
+  private knifeSwingCombo = 0;
+  private quickKnifeActive = false;
 
   private armsRoot: TransformNode;
   private armMeshes: AbstractMesh[] = [];
@@ -91,6 +95,16 @@ export class ViewModelSystem {
     this.muzzleFlashMesh = this.buildMuzzleFlashMesh();
     this.muzzleFlashMesh.parent = this.weaponPivot;
     this.muzzleFlashMesh.setEnabled(false);
+
+    // Pre-build the procedural M9 Bayonet combat knife (<1ms, zero GLB wait) & warm its PBR materials asynchronously
+    const knifeRig = this.buildCombatKnifeRig(WEAPONS.knife);
+    const warmedMats = new Set<Material>();
+    for (const m of knifeRig.meshes) {
+      if (m instanceof Mesh && m.material && !warmedMats.has(m.material)) {
+        warmedMats.add(m.material);
+        void m.material.forceCompilationAsync(m).catch(() => {});
+      }
+    }
   }
 
   /** Creates a crisp illuminated 3D mil-dot crosshair reticle for the hollowed M98B 3D sniper scope tube */
@@ -240,7 +254,7 @@ export class ViewModelSystem {
     return this.precompileMeshesList;
   }
 
-  /** Preload ALL weapon rigs + optics and synchronously precompile all shaders before game starts! */
+  /** Preload ALL weapon rigs + combat knife + optics incrementally with event-loop yields (0 menu hitch!). */
   public async preloadAll(): Promise<void> {
     const allMeshes: AbstractMesh[] = [...this.armMeshes, this.muzzleFlashMesh];
     let firstRig: LoadedWeaponRig | null = null;
@@ -250,8 +264,8 @@ export class ViewModelSystem {
         if (!firstRig) firstRig = rig;
         for (const m of rig.meshes) allMeshes.push(m);
       }
+      await new Promise<void>((r) => setTimeout(r, 0));
     }
-    // Pose arms BEFORE Game.ts shader precompilation so non-uniformly scaled sleeves & wrists compile #define NONUNIFORMSCALING synchronously!
     if (firstRig) {
       this.positionArmsForWeapon(firstRig);
     }
@@ -361,27 +375,37 @@ export class ViewModelSystem {
 
   /** Dynamically seats curved 2-segment left support arm & right trigger arm flush onto the weapon's measured grip anchors */
   private positionArmsForWeapon(rig: LoadedWeaponRig): void {
-    // Natural anatomical BF4 2-segment left support arm: off-screen shoulder -> visible bent elbow -> sculpted forearm -> Mechanix glove!
-    const lGrip = rig.leftGrip;
-    const lElbow = new Vector3(-0.185, -0.155, 0.04);
-    const lShoulder = new Vector3(-0.46, -0.32, -0.24);
-    const lDir = lGrip.subtract(lElbow).normalize();
-    const lWristStart = lGrip.subtract(lDir.scale(0.082));
-    const lSleeveEnd = lGrip.subtract(lDir.scale(0.056)); // Folded Crye sleeve cuff overlaps cleanly onto Nomex Velcro gauntlet!
+    const showLeftArm = this.currentWeaponId !== 'knife';
+    this.lHandNode.setEnabled(showLeftArm);
+    this.lElbowJoint.setEnabled(showLeftArm);
+    this.lUpperArmMesh.setEnabled(showLeftArm);
+    this.lForearmMesh.setEnabled(showLeftArm);
+    this.lWristMesh.setEnabled(showLeftArm);
+    this.lWatchMesh.setEnabled(showLeftArm);
 
-    this.lHandNode.position.copyFrom(lGrip);
-    this.lHandNode.rotation.set(0.08, 0.16, -0.18);
-    this.lElbowJoint.position.copyFrom(lElbow);
-    this.alignLimbBetween(this.lUpperArmMesh, lShoulder, lElbow, 1.16, 1.04);
-    this.alignLimbBetween(this.lForearmMesh, lElbow, lSleeveEnd, 1.14, 1.02);
-    this.alignLimbBetween(this.lWristMesh, lWristStart, lGrip.subtract(lDir.scale(0.008)), 1.08, 0.96);
+    if (showLeftArm) {
+      // Natural anatomical BF4 2-segment left support arm: off-screen shoulder -> visible bent elbow -> sculpted forearm -> Mechanix glove!
+      const lGrip = rig.leftGrip;
+      const lElbow = new Vector3(-0.185, -0.155, 0.04);
+      const lShoulder = new Vector3(-0.46, -0.32, -0.24);
+      const lDir = lGrip.subtract(lElbow).normalize();
+      const lWristStart = lGrip.subtract(lDir.scale(0.082));
+      const lSleeveEnd = lGrip.subtract(lDir.scale(0.056)); // Folded Crye sleeve cuff overlaps cleanly onto Nomex Velcro gauntlet!
 
-    // Matte black tactical field watch & band seated flush on left Velcro wrist cuff
-    const watchPos = lGrip.subtract(lDir.scale(0.068));
-    this.lWatchMesh.position.copyFrom(watchPos).addInPlace(new Vector3(-0.014, 0.015, -0.004));
-    this.lWatchMesh.rotation.set(0.26, 0.36, -0.22);
+      this.lHandNode.position.copyFrom(lGrip);
+      this.lHandNode.rotation.set(0.08, 0.16, -0.18);
+      this.lElbowJoint.position.copyFrom(lElbow);
+      this.alignLimbBetween(this.lUpperArmMesh, lShoulder, lElbow, 1.16, 1.04);
+      this.alignLimbBetween(this.lForearmMesh, lElbow, lSleeveEnd, 1.14, 1.02);
+      this.alignLimbBetween(this.lWristMesh, lWristStart, lGrip.subtract(lDir.scale(0.008)), 1.08, 0.96);
 
-    // Right trigger hand wrapped tightly around the pistol grip -> exiting smoothly lower-right!
+      // Matte black tactical field watch & band seated flush on left Velcro wrist cuff
+      const watchPos = lGrip.subtract(lDir.scale(0.068));
+      this.lWatchMesh.position.copyFrom(watchPos).addInPlace(new Vector3(-0.014, 0.015, -0.004));
+      this.lWatchMesh.rotation.set(0.26, 0.36, -0.22);
+    }
+
+    // Right trigger hand wrapped tightly around the grip -> exiting smoothly lower-right!
     const rGrip = rig.rightGrip;
     const rElbow = new Vector3(0.26, -0.26, -0.38);
     const rDir = rGrip.subtract(rElbow).normalize();
@@ -1076,10 +1100,159 @@ export class ViewModelSystem {
     return rig;
   }
 
+  /**
+   * High-detail procedural 3D M9 Bayonet Tactical Combat Knife:
+   * - Parkerized carbon-steel clip-point Bowie blade + razor-honed bright steel edge bevel
+   * - Recessed blood-groove fuller + serrated dorsal sawback teeth
+   * - Steel tactical crossguard with M9 bayonet lug ring, ribbed OD/charcoal polymer grip & machined skull-crusher pommel!
+   */
+  private buildCombatKnifeRig(def: WeaponDef): LoadedWeaponRig {
+    const root = new TransformNode(`fp_${def.id}_root`, this.scene);
+    const collectedMeshes: AbstractMesh[] = [];
+
+    const bladeDarkMat = new PBRMaterial('fp_knife_blade_dark', this.scene);
+    bladeDarkMat.albedoColor = new Color3(0.16, 0.17, 0.19);
+    bladeDarkMat.metallic = 0.88;
+    bladeDarkMat.roughness = 0.34;
+    bladeDarkMat.environmentIntensity = 1.15;
+
+    const edgeSteelMat = new PBRMaterial('fp_knife_edge_steel', this.scene);
+    edgeSteelMat.albedoColor = new Color3(0.76, 0.79, 0.83);
+    edgeSteelMat.metallic = 0.96;
+    edgeSteelMat.roughness = 0.18;
+    edgeSteelMat.environmentIntensity = 1.35;
+
+    const guardMat = new PBRMaterial('fp_knife_guard', this.scene);
+    guardMat.albedoColor = new Color3(0.11, 0.12, 0.13);
+    guardMat.metallic = 0.76;
+    guardMat.roughness = 0.44;
+    guardMat.environmentIntensity = 0.95;
+
+    const gripMat = new PBRMaterial('fp_knife_grip', this.scene);
+    gripMat.albedoColor = new Color3(0.13, 0.15, 0.11);
+    gripMat.metallic = 0.04;
+    gripMat.roughness = 0.88;
+    gripMat.environmentIntensity = 0.55;
+
+    const addPart = (m: Mesh, mat: PBRMaterial, px: number, py: number, pz: number, rx = 0, ry = 0, rz = 0) => {
+      m.material = mat;
+      m.parent = root;
+      m.position.set(px, py, pz);
+      m.rotation.set(rx, ry, rz);
+      m.renderingGroupId = 2;
+      m.isPickable = false;
+      m.alwaysSelectAsActiveMesh = true;
+      collectedMeshes.push(m);
+      return m;
+    };
+
+    // Main grip body & 6 ergonomic tactical grip ribs
+    addPart(MeshBuilder.CreateCylinder('fp_knife_handle', { diameterTop: 0.032, diameterBottom: 0.036, height: 0.135, tessellation: 14 }, this.scene), gripMat, 0, -0.005, -0.068, Math.PI * 0.5, 0, 0);
+    for (let i = 0; i < 6; i++) {
+      addPart(
+        MeshBuilder.CreateCylinder(`fp_knife_rib_${i}`, { diameter: 0.0375, height: 0.008, tessellation: 14 }, this.scene),
+        guardMat,
+        0,
+        -0.005,
+        -0.022 - i * 0.019,
+        Math.PI * 0.5,
+        0,
+        0
+      );
+    }
+    // Machined steel pommel & lanyard cap
+    addPart(MeshBuilder.CreateCylinder('fp_knife_pommel', { diameterTop: 0.038, diameterBottom: 0.030, height: 0.022, tessellation: 12 }, this.scene), guardMat, 0, -0.005, -0.145, Math.PI * 0.5, 0, 0);
+
+    // Tactical crossguard + M9 bayonet barrel ring
+    addPart(MeshBuilder.CreateBox('fp_knife_guard', { width: 0.020, height: 0.072, depth: 0.012 }, this.scene), guardMat, 0, 0.002, 0.004);
+    addPart(MeshBuilder.CreateTorus('fp_knife_ring', { diameter: 0.026, thickness: 0.0055, tessellation: 14 }, this.scene), guardMat, 0, 0.038, 0.004, Math.PI * 0.5, 0, 0);
+
+    // Sculpted flush M9 Bayonet clip-point Bowie blade (seamless spine -> clipped drop-point -> curved belly!)
+    addPart(MeshBuilder.CreateBox('fp_knife_blade_body', { width: 0.0062, height: 0.026, depth: 0.145 }, this.scene), bladeDarkMat, 0, 0.006, 0.082);
+    // Razor-honed bright brushed-steel primary bevel edge flush along underside
+    addPart(MeshBuilder.CreateBox('fp_knife_blade_edge', { width: 0.0028, height: 0.0095, depth: 0.148 }, this.scene), edgeSteelMat, 0, -0.0115, 0.083);
+
+    // Custom VertexData seamless tapered Bowie clip-point tip (zero misaligned side wedge!)
+    const buildBowieTip = (name: string, z0: number, zTip: number, yTop0: number, yBot0: number, yTip: number, halfW0: number): Mesh => {
+      // Cross-section at z0 (4 verts: top, right-mid, bot, left-mid) tapering cleanly to razor tip at (0, yTip, zTip)
+      const yMid0 = (yTop0 + yBot0) * 0.5;
+      const positions = [
+        // Base ring (0..3)
+        0, yTop0, z0,
+        halfW0, yMid0, z0,
+        0, yBot0, z0,
+        -halfW0, yMid0, z0,
+        // Sharp tip (4)
+        0, yTip, zTip,
+      ];
+      const indices = [
+        // 4 tapered blade tip faces (outward normals)
+        0, 1, 4,
+        1, 2, 4,
+        2, 3, 4,
+        3, 0, 4,
+        // Base cap
+        0, 3, 2,
+        0, 2, 1,
+      ];
+      const normals: number[] = [];
+      VertexData.ComputeNormals(positions, indices, normals);
+      const vd = new VertexData();
+      vd.positions = positions;
+      vd.indices = indices;
+      vd.normals = normals;
+      const m = new Mesh(name, this.scene);
+      vd.applyToMesh(m, false);
+      return m;
+    };
+    // Parkerized clip-point upper tip + bright honed belly edge tip seamlessly joined at z = 0.154 -> 0.242!
+    addPart(buildBowieTip('fp_knife_tip_body', 0.153, 0.240, 0.019, -0.007, 0.004, 0.0034), bladeDarkMat, 0, 0, 0);
+    addPart(buildBowieTip('fp_knife_tip_edge', 0.154, 0.244, -0.006, -0.0165, 0.003, 0.0018), edgeSteelMat, 0, 0, 0);
+
+    // Recessed blood-groove fuller on both sides of the blade
+    addPart(MeshBuilder.CreateBox('fp_knife_fuller', { width: 0.0072, height: 0.0068, depth: 0.108 }, this.scene), guardMat, 0, 0.009, 0.078);
+
+    // 7 crisp serrated sawback spine teeth
+    for (let i = 0; i < 7; i++) {
+      addPart(
+        MeshBuilder.CreateBox(`fp_knife_tooth_${i}`, { width: 0.0045, height: 0.0055, depth: 0.0075 }, this.scene),
+        edgeSteelMat,
+        0,
+        0.021,
+        0.030 + i * 0.014,
+        0.55,
+        0,
+        0
+      );
+    }
+
+    // Heroic upright-forward one-handed tactical knife ready stance (negative X pitches blade UPWARD in Babylon LH!)
+    root.rotation.set(-0.34, -0.42, 0.24);
+    root.parent = this.weaponPivot;
+    root.setEnabled(false);
+
+    const rig: LoadedWeaponRig = {
+      root,
+      boltNode: null,
+      magNode: null,
+      muzzleOffset: new Vector3(0, 0, 0.25),
+      hipPos: new Vector3(0.18, -0.10, 0.36),
+      adsPos: new Vector3(0.13, -0.08, 0.40),
+      leftGrip: new Vector3(-0.48, -0.38, -0.14),
+      rightGrip: new Vector3(0.02, -0.03, -0.055),
+      meshes: collectedMeshes,
+    };
+    this.weapons.set(def.id, rig);
+    return rig;
+  }
+
   private ensureWeaponLoaded(def: WeaponDef): LoadedWeaponRig | null {
     const existing = this.weapons.get(def.id);
     if (existing) return existing;
 
+    if (def.id === 'knife') {
+      return this.buildCombatKnifeRig(def);
+    }
     if (def.id === 'bazooka' || def.id === 'stinger' || def.id === 'javelin') {
       return this.buildCustomLauncherRig(def);
     }
@@ -1124,7 +1297,7 @@ export class ViewModelSystem {
     // Merge static weapon GLB submeshes by material while PRESERVING genuine Sketchfab PBR textures & UVs!
     this.assets.forceUpdateHierarchy(inst.root);
     const invWepRoot = inst.root.getWorldMatrix().clone().invert();
-    const byMat = new Map<any, Mesh[]>();
+    const byMat = new Map<Material | null, Mesh[]>();
     let wepPartIdx = 0;
     let scopeOpticsInfo: { cx: number; cy: number; minZ: number; maxZ: number; boreR: number; rearMinR: number; rearMaxR: number } | null = null;
     let adsOnlyShroud: AbstractMesh | null = null;
@@ -1591,6 +1764,9 @@ export class ViewModelSystem {
   }
 
   public equip(def: WeaponDef): void {
+    this.quickKnifeActive = false;
+    this.savedWeaponBeforeQuickKnife = null;
+    this.knifeSwingTimer = 0;
     const rig = this.ensureWeaponLoaded(def);
     this.currentWeaponId = def.id;
     for (const [id, w] of this.weapons) {
@@ -1600,7 +1776,6 @@ export class ViewModelSystem {
     if (rig) {
       this.positionArmsForWeapon(rig);
       this.muzzleFlashMesh.position.copyFrom(rig.muzzleOffset);
-      // Snap weaponPivot immediately so frame-1 screenshots show exact weapon framing
       this.weaponPivot.position.copyFrom(rig.hipPos);
     }
     this.recoilPitch = -0.12;
@@ -1615,6 +1790,8 @@ export class ViewModelSystem {
     }
     if (!v) {
       this.muzzleFlashMesh.setEnabled(false);
+      this.quickKnifeActive = false;
+      this.knifeSwingTimer = 0;
     }
   }
 
@@ -1628,6 +1805,32 @@ export class ViewModelSystem {
       const s = 0.86 + Math.random() * 0.38;
       this.muzzleFlashMesh.scaling.set(s, s, 1);
     }
+  }
+
+  /** Plays a visceral first-person diagonal slash, reverse backhand slash, heavy lunge stab, or quick-knife swap! */
+  public triggerKnifeSwing(heavy = false, quickKnife = false): void {
+    const knifeDef = WEAPONS.knife;
+    const knifeRig = this.ensureWeaponLoaded(knifeDef);
+    if (!knifeRig) return;
+
+    if (quickKnife && this.currentWeaponId !== 'knife') {
+      if (!this.quickKnifeActive) {
+        this.savedWeaponBeforeQuickKnife = this.currentWeaponId;
+      }
+      this.quickKnifeActive = true;
+      this.currentWeaponId = 'knife';
+      for (const [id, w] of this.weapons) {
+        w.root.setEnabled(this.visible && id === 'knife');
+        if (w.adsOnlyShroud) w.adsOnlyShroud.setEnabled(false);
+      }
+      this.positionArmsForWeapon(knifeRig);
+      this.muzzleFlashMesh.setEnabled(false);
+    }
+
+    this.knifeSwingHeavy = heavy;
+    this.knifeSwingDuration = heavy ? 0.42 : quickKnife ? 0.38 : 0.30;
+    this.knifeSwingTimer = this.knifeSwingDuration;
+    this.knifeSwingCombo = (this.knifeSwingCombo + 1) % 2;
   }
 
   public addLookSway(dx: number, dy: number): void {
@@ -1646,10 +1849,23 @@ export class ViewModelSystem {
     reloadProgress: number
   ): void {
     if (!this.visible || !this.currentWeaponId) return;
-    const rig = this.weapons.get(this.currentWeaponId);
-    if (!rig) return;
+    let rig = this.weapons.get(this.currentWeaponId);
+    if (!rig) {
+      // Lazily hydrate weapon rig the moment its background GLB stream completes!
+      const def = WEAPONS[this.currentWeaponId];
+      if (def) {
+        rig = this.ensureWeaponLoaded(def) ?? undefined;
+        if (rig) {
+          rig.root.setEnabled(this.visible);
+          this.positionArmsForWeapon(rig);
+          this.muzzleFlashMesh.position.copyFrom(rig.muzzleOffset);
+        }
+      }
+      if (!rig) return;
+    }
 
-    const targetAds = isAds && !isReloading ? 1 : 0;
+    const isKnife = this.currentWeaponId === 'knife';
+    const targetAds = isAds && !isReloading && !isKnife ? 1 : 0;
     this.adsBlend += (targetAds - this.adsBlend) * Math.min(1, dt * 15);
     if (rig.adsOnlyShroud) {
       const wantShroud = this.visible && this.adsBlend > 0.80 && !isReloading;
@@ -1657,7 +1873,7 @@ export class ViewModelSystem {
         rig.adsOnlyShroud.setEnabled(wantShroud);
       }
     }
-    const targetSprint = isSprinting && !isAds && !isReloading ? 1 : 0;
+    const targetSprint = isSprinting && !isAds && !isReloading && this.knifeSwingTimer <= 0 ? 1 : 0;
     this.sprintBlend += (targetSprint - this.sprintBlend) * Math.min(1, dt * 10);
 
     const k = 195;
@@ -1680,7 +1896,7 @@ export class ViewModelSystem {
     const bobX = Math.cos(this.bobPhase) * bobScale;
     const bobY = Math.abs(Math.sin(this.bobPhase)) * bobScale * 1.15;
 
-    this.reloadAnim = isReloading ? Math.sin(reloadProgress * Math.PI) : 0;
+    this.reloadAnim = isReloading && !isKnife ? Math.sin(reloadProgress * Math.PI) : 0;
     if (rig.magNode) {
       rig.magNode.position.y = isReloading ? -Math.sin(reloadProgress * Math.PI) * 0.14 : 0;
     }
@@ -1688,19 +1904,65 @@ export class ViewModelSystem {
       rig.boltNode.position.z = this.recoilZ * 0.55;
     }
 
+    // Knife slash / heavy stab kinematic arc
+    let slashX = 0;
+    let slashY = 0;
+    let slashZ = 0;
+    let slashPitch = 0;
+    let slashYaw = 0;
+    let slashRoll = 0;
+
+    if (this.knifeSwingTimer > 0) {
+      this.knifeSwingTimer = Math.max(0, this.knifeSwingTimer - dt);
+      const u = 1 - this.knifeSwingTimer / Math.max(0.05, this.knifeSwingDuration);
+      if (this.knifeSwingHeavy) {
+        // Heavy forward bayonet lunge thrust
+        const windup = u < 0.22 ? u / 0.22 : 1;
+        const thrust = u < 0.22 ? -0.08 * windup : u < 0.55 ? Math.sin(((u - 0.22) / 0.33) * Math.PI) * 0.28 : 0;
+        const rec = u >= 0.55 ? (1 - (u - 0.55) / 0.45) : 1;
+        slashX = -0.14 * Math.sin(u * Math.PI);
+        slashY = 0.04 * Math.sin(u * Math.PI);
+        slashZ = thrust - 0.05 * (1 - rec);
+        slashPitch = -0.25 * Math.sin(u * Math.PI);
+        slashYaw = 0.42 * Math.sin(u * Math.PI);
+        slashRoll = -0.95 * Math.sin(u * Math.PI);
+      } else {
+        // Rapid Battlefield diagonal slash across screen (alternating forehand/backhand combo!)
+        const dir = this.knifeSwingCombo === 0 ? 1 : -1;
+        const sweep = Math.sin(u * Math.PI);
+        const cross = Math.cos(u * Math.PI);
+        slashX = -0.18 * sweep - 0.16 * dir * (1 - cross) * 0.5;
+        slashY = (0.09 - 0.20 * u) * sweep;
+        slashZ = 0.18 * sweep;
+        slashPitch = -0.35 * sweep;
+        slashYaw = (0.85 * dir) * sweep;
+        slashRoll = (-1.15 * dir) * sweep;
+      }
+
+      if (this.knifeSwingTimer <= 0 && this.quickKnifeActive) {
+        this.quickKnifeActive = false;
+        const restoreId = this.savedWeaponBeforeQuickKnife;
+        this.savedWeaponBeforeQuickKnife = null;
+        if (restoreId && WEAPONS[restoreId]) {
+          this.equip(WEAPONS[restoreId]);
+          return;
+        }
+      }
+    }
+
     Vector3.LerpToRef(rig.hipPos, rig.adsPos, this.adsBlend, this.tmpBasePos);
     this.weaponPivot.position.set(
-      this.tmpBasePos.x + bobX + this.swayX * (1 - this.adsBlend * 0.7) - this.sprintBlend * 0.05,
-      this.tmpBasePos.y - bobY + this.swayY * (1 - this.adsBlend * 0.7) - this.sprintBlend * 0.055 - this.reloadAnim * 0.09,
-      this.tmpBasePos.z + this.recoilZ - this.sprintBlend * 0.04
+      this.tmpBasePos.x + bobX + this.swayX * (1 - this.adsBlend * 0.7) - this.sprintBlend * 0.05 + slashX,
+      this.tmpBasePos.y - bobY + this.swayY * (1 - this.adsBlend * 0.7) - this.sprintBlend * 0.055 - this.reloadAnim * 0.09 + slashY,
+      this.tmpBasePos.z + this.recoilZ - this.sprintBlend * 0.04 + slashZ
     );
 
     // Classic Battlefield inward hipfire cant (straightens dead-center on ADS!)
     const hipCantYaw = -0.075 * (1 - this.adsBlend);
     this.weaponPivot.rotation.set(
-      -this.recoilPitch + this.sprintBlend * 0.18 + this.reloadAnim * 0.35,
-      hipCantYaw + this.swayX * 1.4 - this.sprintBlend * 0.52 - this.reloadAnim * 0.25,
-      -this.swayX * 1.8 + this.sprintBlend * 0.26 + this.reloadAnim * 0.42
+      -this.recoilPitch + this.sprintBlend * 0.18 + this.reloadAnim * 0.35 + slashPitch,
+      hipCantYaw + this.swayX * 1.4 - this.sprintBlend * 0.52 - this.reloadAnim * 0.25 + slashYaw,
+      -this.swayX * 1.8 + this.sprintBlend * 0.26 + this.reloadAnim * 0.42 + slashRoll
     );
 
     if (this.muzzleFlashTimer > 0) {
