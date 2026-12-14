@@ -2321,11 +2321,12 @@ export class VehicleSystem {
           },
           onHit: (damage, attackerId, weaponName, _hitPos, isRearHit, zoneLabel) => {
             if (!v.alive) return;
-            v.hp -= damage;
+            const appliedDamage = v.driverId === 'player' ? damage * 0.1 : damage;
+            v.hp -= appliedDamage;
             v.timeSinceDamage = 0;
             v.lastAttackerId = attackerId;
             v.lastWeaponName = weaponName;
-            this.activeDamageCb?.(v, damage, attackerId, weaponName, isRearHit, zoneLabel);
+            this.activeDamageCb?.(v, appliedDamage, attackerId, weaponName, isRearHit, zoneLabel);
             if (v.hp <= 0) {
               this.destroyVehicle(v);
             }
@@ -2605,7 +2606,7 @@ export class VehicleSystem {
       if (otherTarget && otherTarget.alive) {
         otherTarget.onHit(ramDmg, pilotId, weaponTag, fxPos, false);
       } else {
-        otherVehicle.hp -= ramDmg;
+        otherVehicle.hp -= otherVehicle.driverId === 'player' ? ramDmg * 0.1 : ramDmg;
         if (otherVehicle.hp <= 0 && otherVehicle.alive) {
           otherVehicle.lastAttackerId = pilotId;
           otherVehicle.lastWeaponName = weaponTag;
@@ -2623,8 +2624,10 @@ export class VehicleSystem {
       impactSpeed >= instaBoomThresh
         ? v.hp + 500
         : (impactSpeed - dmgThresh + 2.5) * (isJet ? 30 : isHeli ? 28 : isTank ? 16 : 16);
-    const selfDmg =
+    const cappedSelfDmg =
       !isJet && !isHeli && impactSpeed < instaBoomThresh ? Math.min(135, rawSelfDmg) : rawSelfDmg;
+    const selfDmg =
+      v.driverId === 'player' && impactSpeed < instaBoomThresh ? cappedSelfDmg * 0.1 : cappedSelfDmg;
 
     v.hp -= selfDmg;
     v.timeSinceDamage = 0;

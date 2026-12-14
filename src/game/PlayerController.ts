@@ -245,8 +245,9 @@ export class PlayerController {
     killerHp: number
   ): void {
     if (!this.alive || this.vehicleExitInvulnTimer > 0) return;
+    const reducedDamage = damage * 0.1;
     if (this.currentVehicle && this.currentVehicle.alive) {
-      this.currentVehicle.hp -= damage;
+      this.currentVehicle.hp -= reducedDamage;
       this.damageFlash = 0.55;
       this.addScreenShake(0.32);
       if (this.currentVehicle.hp <= 0) {
@@ -255,7 +256,7 @@ export class PlayerController {
       }
       return;
     }
-    this.hp -= damage;
+    this.hp -= reducedDamage;
     this.damageFlash = 0.85;
     this.outOfCombatTimer = 0;
     this.addScreenShake(headshot ? 0.42 : 0.28);
@@ -348,7 +349,8 @@ export class PlayerController {
       isPlayer: true,
       onHit: (damage, hs, attackerId, weaponName, hitDir) => {
         if (!this.alive || this.vehicleExitInvulnTimer > 0) return;
-        this.hp -= damage;
+        const reducedDamage = damage * 0.1;
+        this.hp -= reducedDamage;
         this.damageFlash = 0.85;
         this.outOfCombatTimer = 0;
         this.addScreenShake(0.28);

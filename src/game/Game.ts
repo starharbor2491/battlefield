@@ -3109,6 +3109,116 @@ export class BattlefieldGame {
         pv.root.position.copyFrom(pv.position);
         return true;
       },
+      getEnemyDomainBreakdown: () => {
+        const enemyTeam: Team = this.player.stats.team === 'US' ? 'RU' : 'US';
+        let totalAlive = 0;
+        let onFoot = 0;
+        let groundVeh = 0;
+        let airVeh = 0;
+        let seaVeh = 0;
+        for (const b of this.ai.bots) {
+          if (!b.alive || b.stats.team !== enemyTeam) continue;
+          totalAlive++;
+          if (!b.vehicle || !b.vehicle.alive) {
+            onFoot++;
+          } else if (b.vehicle.type === 'jet' || b.vehicle.type === 'helicopter') {
+            airVeh++;
+          } else if (
+            b.vehicle.type === 'patrol_boat' ||
+            b.vehicle.type === 'warship' ||
+            b.vehicle.type === 'submarine'
+          ) {
+            seaVeh++;
+          } else {
+            groundVeh++;
+          }
+        }
+        return {
+          totalAlive,
+          onFoot,
+          groundVeh,
+          airVeh,
+          seaVeh,
+          groundRatio: totalAlive > 0 ? Number(((onFoot + groundVeh) / totalAlive).toFixed(3)) : 0,
+        };
+      },
+      hitCurrentVehicleViaHitTarget: (dmg: number) => {
+        const cv = this.player.currentVehicle;
+        if (!cv) return null;
+        const before = cv.hp;
+        const target = this.vehicles.getHitTargets().find((t) => t.id === cv.id);
+        target?.onHit(dmg, 'ru_bot_1', 'TEST SHELL', cv.position, false, 'HULL');
+        return { before, after: cv.hp, delta: Number((before - cv.hp).toFixed(2)) };
+      },
+      testPlayerMissileHit: (mode: 'unlocked_away' | 'flaring_jet' | 'javelin_unlocked') => {
+        const enemyTeam: Team = this.player.stats.team === 'US' ? 'RU' : 'US';
+        const pPos = this.player.currentVehicle ? this.player.currentVehicle.position : this.player.position;
+        if (mode === 'flaring_jet') {
+          const jet = this.vehicles.vehicles.find((v) => v.alive && v.type === 'jet' && v.team === enemyTeam);
+          if (!jet) return { ok: false, reason: 'no_enemy_jet' };
+          jet.position.set(pPos.x, Math.max(pPos.y + 45, 95), pPos.z + 170);
+          jet.hasLiftedOff = true;
+          jet.velocity.set(75, 8, 45);
+          jet.cmActiveTimer = 6.0; // flares blasting!
+          const beforeHp = jet.hp;
+          this.ballistics.spawn({
+            origin: new Vector3(pPos.x, pPos.y + 3, pPos.z),
+            direction: new Vector3(0, 0.3, -1).normalize(), // fired 180 deg AWAY!
+            speed: 56,
+            cruiseSpeed: 185,
+            gravityScale: 0.05,
+            damage: 145,
+            headshotMult: 1,
+            team: this.player.stats.team,
+            ownerId: 'player',
+            weaponName: 'STINGER',
+            kind: 'missile',
+            guidance: 'homing_air',
+            lockTargetVehicleId: jet.id,
+            splashRadius: 11,
+            splashDamage: 120,
+            vehicleDamageMult: 2.4,
+            isPlayerOwned: true,
+          });
+          return { ok: true, targetId: jet.id, beforeHp };
+        }
+        const tank = this.vehicles.vehicles.find((v) => v.alive && v.team === enemyTeam && v.type === 'tank');
+        if (!tank) return { ok: false, reason: 'no_enemy_tank' };
+        const beforeHp = tank.hp;
+        const dir =
+          mode === 'unlocked_away'
+            ? new Vector3(0, 0.4, -1).normalize()
+            : new Vector3(1, 0.25, 0).normalize();
+        this.ballistics.spawn({
+          origin: new Vector3(pPos.x, pPos.y + 2.5, pPos.z),
+          direction: dir,
+          speed: mode === 'javelin_unlocked' ? 28 : 56,
+          cruiseSpeed: 120,
+          gravityScale: 0.12,
+          damage: 180,
+          headshotMult: 1,
+          team: this.player.stats.team,
+          ownerId: 'player',
+          weaponName: mode === 'javelin_unlocked' ? 'JAVELIN' : 'AGM-65',
+          kind: 'missile',
+          guidance: mode === 'javelin_unlocked' ? 'top_attack' : 'none',
+          splashRadius: 12,
+          splashDamage: 140,
+          vehicleDamageMult: 2.6,
+          isPlayerOwned: true,
+        });
+        return { ok: true, targetId: tank.id, beforeHp };
+      },
+      getVehicleHpById: (id: string) => {
+        const v = this.vehicles.vehicles.find((x) => x.id === id);
+        return v ? { hp: v.hp, alive: v.alive } : null;
+      },
+      getEnemyVehicleTotalHp: () => {
+        const enemyTeam: Team = this.player.stats.team === 'US' ? 'RU' : 'US';
+        return this.vehicles.vehicles
+          .filter((v) => v.team === enemyTeam)
+          .reduce((acc, v) => acc + (v.alive ? v.hp : 0), 0);
+      },
       renderOnly: () => {
         this.scene.render();
       },

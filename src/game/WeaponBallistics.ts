@@ -179,6 +179,7 @@ interface ActiveProjectile {
   snappedPlayer: boolean;
   guidance: GuidanceMode;
   lockTargetVehicleId: string | null;
+  lockTargetSoldierId: string | null;
   cruiseSpeed: number;
   tracerLengthScale: number;
   trailTimer: number;
@@ -324,6 +325,7 @@ export class WeaponBallistics {
         snappedPlayer: false,
         guidance: 'none',
         lockTargetVehicleId: null,
+        lockTargetSoldierId: null,
         cruiseSpeed: 0,
         tracerLengthScale: 1,
         trailTimer: 0,
@@ -815,21 +817,23 @@ export class WeaponBallistics {
     slot.pos.copyFrom(spec.origin);
     slot.prevPos.copyFrom(spec.origin);
     slot.vel.set(this.tmpDir.x * spec.speed, this.tmpDir.y * spec.speed, this.tmpDir.z * spec.speed);
-    slot.gravity = 9.81 * spec.gravityScale;
+    const isGuaranteedPlayerMissile = spec.isPlayerOwned && spec.kind === 'missile' && !spec.alwaysMiss;
+    slot.gravity = isGuaranteedPlayerMissile ? 0 : 9.81 * spec.gravityScale;
     slot.age = 0;
-    slot.maxAge =
-      spec.maxAgeOverride ??
-      (spec.kind === 'grenade'
-        ? 2.4
-        : spec.kind === 'bullet'
-        ? 2.6
-        : spec.kind === 'torpedo'
-        ? 11.0
-        : spec.kind === 'missile'
-        ? spec.guidance && spec.guidance !== 'none'
-          ? 25.0
-          : 12.0
-        : 6.5);
+    slot.maxAge = isGuaranteedPlayerMissile
+      ? Math.max(spec.maxAgeOverride ?? 0, 60.0)
+      : spec.maxAgeOverride ??
+        (spec.kind === 'grenade'
+          ? 2.4
+          : spec.kind === 'bullet'
+          ? 2.6
+          : spec.kind === 'torpedo'
+          ? 11.0
+          : spec.kind === 'missile'
+          ? spec.guidance && spec.guidance !== 'none'
+            ? 25.0
+            : 12.0
+          : 6.5);
     slot.damage = spec.damage;
     slot.headshotMult = spec.headshotMult;
     slot.team = spec.team;
@@ -843,6 +847,7 @@ export class WeaponBallistics {
     slot.snappedPlayer = false;
     slot.guidance = spec.guidance ?? 'none';
     slot.lockTargetVehicleId = spec.lockTargetVehicleId ?? null;
+    slot.lockTargetSoldierId = null;
     slot.cruiseSpeed = spec.cruiseSpeed ?? spec.speed;
     slot.tracerLengthScale = spec.tracerLengthScale ?? (spec.damage >= 50 ? 1.45 : spec.splashRadius ? 1.65 : 1.0);
     slot.trailTimer = 0;
@@ -1107,6 +1112,10 @@ export class WeaponBallistics {
 
       // 1. Realistic Aerodynamic Drag, Rocket Motor Boost & Guided Stinger/Javelin Flight Profiles!
       const altGrav = p.gravity * getAltitudeGravityScale(p.pos.y);
+      const isGuaranteedPlayerMissile = p.isPlayerOwned && p.kind === 'missile' && !p.alwaysMiss;
+      let lockedVeh: HitTargetVehicle | null = null;
+      let lockedSoldier: HitTargetSoldier | null = null;
+
       if (p.kind === 'bullet') {
         // Subtle aerodynamic drag + realistic ballistic gravity curve
         const drag = Math.exp(-0.08 * dt);
@@ -1124,32 +1133,107 @@ export class WeaponBallistics {
         }
         p.vel.y -= altGrav * dt;
       } else if (p.kind === 'missile') {
-        // Guided FIM-92 Stinger IR SAM & FGM-148 Javelin Top-Attack ATGM (with real flare / IR smoke countermeasure spoofing!)
-        let targetVeh: HitTargetVehicle | null = null;
+        // Guided missiles (Stinger, Javelin, Jet/Heli seekers, VLS):
+        // Player missiles NEVER get spoofed, auto-acquire/re-acquire any live enemy target, and relentlessly hit!
+        if (isGuaranteedPlayerMissile) {
+          p.spoofed = false;
+        }
         if (p.lockTargetVehicleId && !p.spoofed) {
           for (let vi = 0; vi < vehicles.length; vi++) {
             const tv = vehicles[vi];
             if (tv.id === p.lockTargetVehicleId && tv.alive) {
-              if (tv.cmActive) {
+              if (tv.cmActive && !isGuaranteedPlayerMissile) {
                 p.spoofed = true;
                 // Decoyed off-course by aircraft flares or armored IR smoke!
                 p.vel.x += (Math.random() - 0.5) * 48;
                 p.vel.y += 28;
                 p.vel.z += (Math.random() - 0.5) * 48;
               } else {
-                targetVeh = tv;
+                lockedVeh = tv;
               }
               break;
             }
           }
         }
 
+        // Guaranteed auto-acquisition / mid-flight re-acquisition for player missiles if fired unlocked or target dies
+        if (isGuaranteedPlayerMissile && !lockedVeh) {
+          const vLen = p.vel.length() || 1;
+          const fx = p.vel.x / vLen;
+          const fy = p.vel.y / vLen;
+          const fz = p.vel.z / vLen;
+          let bestVeh: HitTargetVehicle | null = null;
+          let bestScore = Infinity;
+          for (let vi = 0; vi < vehicles.length; vi++) {
+            const tv = vehicles[vi];
+            if (!tv.alive || tv.team === null || tv.team === p.team) continue;
+            const dx = tv.position.x - p.pos.x;
+            const dy = tv.position.y + tv.height * 0.5 - p.pos.y;
+            const dz = tv.position.z - p.pos.z;
+            const d = Math.hypot(dx, dy, dz);
+            const dot = d > 0.01 ? (dx * fx + dy * fy + dz * fz) / d : 1;
+            const score = d * (1.35 - 0.55 * dot);
+            if (score < bestScore) {
+              bestScore = score;
+              bestVeh = tv;
+            }
+          }
+          if (bestVeh) {
+            lockedVeh = bestVeh;
+            p.lockTargetVehicleId = bestVeh.id;
+            p.lockTargetSoldierId = null;
+            if (p.guidance === 'none') p.guidance = 'homing_all';
+          } else {
+            // No live enemy vehicles: lock onto nearest/best live enemy soldier
+            if (p.lockTargetSoldierId) {
+              for (let si = 0; si < soldiers.length; si++) {
+                const s = soldiers[si];
+                if (s.id === p.lockTargetSoldierId && s.alive && s.team !== p.team && s.id !== p.ownerId) {
+                  lockedSoldier = s;
+                  break;
+                }
+              }
+            }
+            if (!lockedSoldier) {
+              let bestS: HitTargetSoldier | null = null;
+              let bestSScore = Infinity;
+              for (let si = 0; si < soldiers.length; si++) {
+                const s = soldiers[si];
+                if (!s.alive || s.team === p.team || s.id === p.ownerId) continue;
+                const dx = s.position.x - p.pos.x;
+                const dy = s.position.y + 1.05 - p.pos.y;
+                const dz = s.position.z - p.pos.z;
+                const d = Math.hypot(dx, dy, dz);
+                const dot = d > 0.01 ? (dx * fx + dy * fy + dz * fz) / d : 1;
+                const score = d * (1.35 - 0.55 * dot);
+                if (score < bestSScore) {
+                  bestSScore = score;
+                  bestS = s;
+                }
+              }
+              if (bestS) {
+                lockedSoldier = bestS;
+                p.lockTargetSoldierId = bestS.id;
+                p.lockTargetVehicleId = null;
+                if (p.guidance === 'none') p.guidance = 'homing_all';
+              }
+            }
+          }
+        }
+
+        const targetVeh = lockedVeh;
         if ((p.guidance === 'homing_air' || p.guidance === 'homing_all') && targetVeh) {
           // Persistent High-G Proportional Navigation Lead-Pursuit (chases fast jets, helis, boats & armor relentlessly!)
           const dist = Vector3.Distance(p.pos, targetVeh.position);
-          const maxSpd = p.guidance === 'homing_all' ? 205 : 195;
-          const curSpd = Math.min(maxSpd, Math.max(p.vel.length(), 78) + 165 * dt);
-          const leadT = Math.min(1.15, dist / Math.max(70, curSpd));
+          const maxSpd = isGuaranteedPlayerMissile ? 240 : p.guidance === 'homing_all' ? 205 : 195;
+          const accel = isGuaranteedPlayerMissile ? 260 : 165;
+          const minSpd = isGuaranteedPlayerMissile ? 110 : 78;
+          const curSpd = Math.min(maxSpd, Math.max(p.vel.length(), minSpd) + accel * dt);
+          const leadT = isGuaranteedPlayerMissile
+            ? dist < 24
+              ? 0
+              : Math.min(0.65, dist / Math.max(90, curSpd))
+            : Math.min(1.15, dist / Math.max(70, curSpd));
           const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
           const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
           const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
@@ -1205,7 +1289,11 @@ export class WeaponBallistics {
               this.tmpDesiredDir.normalize();
             }
 
-            const steerRate = 1 - Math.exp(-16.0 * dt);
+            const steerRate = isGuaranteedPlayerMissile
+              ? dist < 32
+                ? 1.0
+                : 1 - Math.exp(-32.0 * dt)
+              : 1 - Math.exp(-16.0 * dt);
             this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
             this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
             this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
@@ -1242,23 +1330,29 @@ export class WeaponBallistics {
 
             if (p.topAttackPhase === 'soft') {
               p.vel.y -= 4.5 * dt;
-              if (p.age >= 0.22) {
+              if (p.age >= (isGuaranteedPlayerMissile ? 0.16 : 0.22)) {
                 p.topAttackPhase = horizDist > 26 ? 'climb' : 'dive';
               }
             } else {
               const apexY = Math.max(ty0 + 38, p.pos.y + 4);
-              if (p.topAttackPhase === 'climb' && (horizDist <= 34 || p.pos.y >= ty0 + 36 || p.age > 1.35)) {
+              const climbLimitAge = isGuaranteedPlayerMissile ? 1.0 : 1.35;
+              if (p.topAttackPhase === 'climb' && (horizDist <= 34 || p.pos.y >= ty0 + 36 || p.age > climbLimitAge)) {
                 p.topAttackPhase = 'dive';
               }
-              const curSpd = Math.min(p.topAttackPhase === 'dive' ? 145 : 108, Math.max(p.vel.length(), 42) + 135 * dt);
+              const maxDiveSpd = isGuaranteedPlayerMissile ? 215 : 145;
+              const maxClimbSpd = isGuaranteedPlayerMissile ? 145 : 108;
+              const curSpd = Math.min(
+                p.topAttackPhase === 'dive' ? maxDiveSpd : maxClimbSpd,
+                Math.max(p.vel.length(), 42) + (isGuaranteedPlayerMissile ? 210 : 135) * dt
+              );
+              const dist = Vector3.Distance(p.pos, targetVeh.position);
               if (p.topAttackPhase === 'climb') {
                 const climbFraction = Math.min(0.65, 22 / Math.max(25, horizDist));
                 const aimX = p.pos.x + (tx0 - p.pos.x) * Math.max(0.35, climbFraction);
                 const aimZ = p.pos.z + (tz0 - p.pos.z) * Math.max(0.35, climbFraction);
                 this.tmpDesiredDir.set(aimX - p.pos.x, apexY - p.pos.y, aimZ - p.pos.z).normalize();
               } else {
-                const dist = Vector3.Distance(p.pos, targetVeh.position);
-                const leadT = Math.min(0.75, dist / Math.max(70, curSpd));
+                const leadT = isGuaranteedPlayerMissile && dist < 24 ? 0 : Math.min(0.65, dist / Math.max(70, curSpd));
                 const vx = targetVeh.velocity ? targetVeh.velocity.x : 0;
                 const vy = targetVeh.velocity ? targetVeh.velocity.y : 0;
                 const vz = targetVeh.velocity ? targetVeh.velocity.z : 0;
@@ -1267,14 +1361,46 @@ export class WeaponBallistics {
                   .normalize();
               }
               const curDirLen = p.vel.length() || 1;
-              const steerRate = 1 - Math.exp(-(p.topAttackPhase === 'dive' ? 15.5 : 8.5) * dt);
+              const steerRate =
+                isGuaranteedPlayerMissile && p.topAttackPhase === 'dive'
+                  ? dist < 28
+                    ? 1.0
+                    : 1 - Math.exp(-28.0 * dt)
+                  : 1 - Math.exp(-(p.topAttackPhase === 'dive' ? 15.5 : 8.5) * dt);
               this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
               this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
               this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
               this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
-              this.tmpDir.normalize();
+              if (this.tmpDir.lengthSquared() < 1e-5) {
+                this.tmpDir.copyFrom(this.tmpDesiredDir);
+              } else {
+                this.tmpDir.normalize();
+              }
               p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
             }
+          }
+        } else if (isGuaranteedPlayerMissile && lockedSoldier) {
+          // Relentless direct pursuit against fallback enemy infantry when zero enemy vehicles remain
+          const tx = lockedSoldier.position.x;
+          const ty = lockedSoldier.position.y + 1.05;
+          const tz = lockedSoldier.position.z;
+          const dist = Math.hypot(tx - p.pos.x, ty - p.pos.y, tz - p.pos.z);
+          const curSpd = Math.min(215, Math.max(p.vel.length(), 105) + 240 * dt);
+          this.tmpDesiredDir.set(tx - p.pos.x, ty - p.pos.y, tz - p.pos.z);
+          if (this.tmpDesiredDir.lengthSquared() > 1e-4) {
+            this.tmpDesiredDir.normalize();
+            const curDirLen = p.vel.length() || 1;
+            this.tmpDir.set(p.vel.x / curDirLen, p.vel.y / curDirLen, p.vel.z / curDirLen);
+            const steerRate = dist < 24 ? 1.0 : 1 - Math.exp(-32.0 * dt);
+            this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steerRate;
+            this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steerRate;
+            this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steerRate;
+            if (this.tmpDir.lengthSquared() < 1e-5) {
+              this.tmpDir.copyFrom(this.tmpDesiredDir);
+            } else {
+              this.tmpDir.normalize();
+            }
+            p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
           }
         } else {
           // Unguided direct-attack missile / spoofed burnout
@@ -1424,15 +1550,20 @@ export class WeaponBallistics {
       let bestSoldierZone: SoldierHitZone = 'chest';
       let bestSoldierMult = 1.0;
 
+      // Player missiles actively pursuing a live enemy target NEVER detonate early on walls, trees, hills, or waves!
+      const bypassWorldObstacles = isGuaranteedPlayerMissile && Boolean(lockedVeh || lockedSoldier);
+
       // A + B. Unified Single-Pass Zero-GC DDA Spatial Raycast across ALL Static AND Destructible Colliders (Walls, Barriers, Crates, Barrels, Tower Legs, Trees)!
-      const tWorld = this.destruction.raycastCollidersToRef(p.prevPos, p.pos, this.tmpRayRes, true, false);
-      if (tWorld >= 0 && tWorld < bestT) {
-        bestT = tWorld;
-        if (this.tmpRayRes.destructibleId) {
-          bestCat = 'destructible';
-          bestDestId = this.tmpRayRes.destructibleId;
-        } else {
-          bestCat = 'static';
+      if (!bypassWorldObstacles) {
+        const tWorld = this.destruction.raycastCollidersToRef(p.prevPos, p.pos, this.tmpRayRes, true, false);
+        if (tWorld >= 0 && tWorld < bestT) {
+          bestT = tWorld;
+          if (this.tmpRayRes.destructibleId) {
+            bestCat = 'destructible';
+            bestDestId = this.tmpRayRes.destructibleId;
+          } else {
+            bestCat = 'static';
+          }
         }
       }
 
@@ -1446,26 +1577,38 @@ export class WeaponBallistics {
         groundY = this.tmpWalkSurf.y;
         onBridge = this.tmpWalkSurf.onBridge;
       }
-      if (p.pos.y <= groundY) {
-        const prevClear = p.prevPos.y - groundY;
-        const currPen = groundY - p.pos.y;
-        const tGround = prevClear > 0 ? Math.max(0, Math.min(1, prevClear / (prevClear + currPen))) : 0;
-        if (tGround < bestT) {
-          bestT = tGround;
-          bestCat = 'terrain';
-        }
-      }
-      // Ocean water surface impact for airborne rounds/shells/rockets/missiles/bombs (never torpedoes!)
       const wl = this.terrain.waterLevel;
-      if (p.kind !== 'torpedo' && !onBridge && groundY < wl - 0.25 && p.prevPos.y > wl && p.pos.y <= wl) {
-        const tWater = Math.max(0, Math.min(1, (p.prevPos.y - wl) / Math.max(1e-5, p.prevPos.y - p.pos.y)));
-        if (tWater < bestT) {
-          bestT = tWater;
-          bestCat = 'water';
+      if (bypassWorldObstacles) {
+        // Keep player missile skimming smoothly above terrain/water while en route to distant target
+        const tgtPos = lockedVeh ? lockedVeh.position : lockedSoldier!.position;
+        if (Vector3.Distance(p.pos, tgtPos) > 12) {
+          const minSurfY = Math.max(groundY, wl) + 1.1;
+          if (p.pos.y < minSurfY) {
+            p.pos.y = minSurfY;
+            if (p.mesh) p.mesh.position.y = minSurfY;
+          }
+        }
+      } else {
+        if (p.pos.y <= groundY) {
+          const prevClear = p.prevPos.y - groundY;
+          const currPen = groundY - p.pos.y;
+          const tGround = prevClear > 0 ? Math.max(0, Math.min(1, prevClear / (prevClear + currPen))) : 0;
+          if (tGround < bestT) {
+            bestT = tGround;
+            bestCat = 'terrain';
+          }
+        }
+        // Ocean water surface impact for airborne rounds/shells/rockets/missiles/bombs (never torpedoes!)
+        if (p.kind !== 'torpedo' && !onBridge && groundY < wl - 0.25 && p.prevPos.y > wl && p.pos.y <= wl) {
+          const tWater = Math.max(0, Math.min(1, (p.prevPos.y - wl) / Math.max(1e-5, p.prevPos.y - p.pos.y)));
+          if (tWater < bestT) {
+            bestT = tWater;
+            bestCat = 'water';
+          }
         }
       }
 
-      // D. Multi-Part 3D Compound Vehicle Hitboxes (Hull + Rotating Turret + Weak Spots) + Stinger AA Proximity Fuse!
+      // D. Multi-Part 3D Compound Vehicle Hitboxes (Hull + Rotating Turret + Weak Spots) + Stinger/Player Proximity Fuse!
       if (!p.alwaysMiss) {
         for (let vi = 0; vi < vehicles.length; vi++) {
           const v = vehicles[vi];
@@ -1480,13 +1623,14 @@ export class WeaponBallistics {
             bestVehNY = this.tmpVehHit.normalY;
             bestVehNZ = this.tmpVehHit.normalZ;
           } else if (
-            (p.guidance === 'homing_air' || p.guidance === 'homing_all') &&
+            (isGuaranteedPlayerMissile || p.guidance === 'homing_air' || p.guidance === 'homing_all') &&
             v.id === p.lockTargetVehicleId &&
             !p.spoofed
           ) {
-            // Multi-domain & Stinger proximity warhead fuse against fast moving targets
+            // Multi-domain & guaranteed player missile proximity warhead fuse against fast moving targets
             this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.5, v.position.z);
-            if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= Math.max(5.0, v.radius * 0.92)) {
+            const proxRadius = isGuaranteedPlayerMissile ? Math.max(7.5, v.radius * 1.15) : Math.max(5.0, v.radius * 0.92);
+            if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= proxRadius) {
               bestT = 0.5;
               bestCat = 'vehicle';
               bestVehIdx = vi;
@@ -1514,6 +1658,16 @@ export class WeaponBallistics {
               bestHeadshot = this.tmpSoldierHit.headshot;
               bestSoldierZone = this.tmpSoldierHit.zone;
               bestSoldierMult = this.tmpSoldierHit.dmgMult;
+            }
+          } else if (isGuaranteedPlayerMissile && s.id === p.lockTargetSoldierId) {
+            this.tmpCenter.set(s.position.x, s.position.y + 1.05, s.position.z);
+            if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= 3.6) {
+              bestT = 0.5;
+              bestCat = 'soldier';
+              bestSoldierIdx = si;
+              bestHeadshot = false;
+              bestSoldierZone = 'chest';
+              bestSoldierMult = 1.0;
             }
           }
         }
