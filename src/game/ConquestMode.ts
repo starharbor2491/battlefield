@@ -9,7 +9,7 @@ import {
   Vector3,
   getCanvas2DContext,
 } from './babylon';
-import { MATCH_DURATION_SEC, OBJECTIVES, ObjectiveDef, STARTING_TICKETS, Team } from './Config';
+import { OBJECTIVES, ObjectiveDef, STARTING_TICKETS, Team } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { stepObjectiveCapture, stepTicketBleed } from './GamePhaseMachine';
 import { TerrainSystem } from './TerrainSystem';
@@ -37,14 +37,14 @@ export interface CombatantPosition {
 }
 
 /**
- * Battlefield Conquest Large Mode:
+ * Battlefield Conquest Large Mode (Endless):
  * - Physical animated flagpoles across all map objectives (A–G)
- * - Majority ticket bleed, capture/neutralization scoring, and victory/defeat resolution.
+ * - Continuous ticket tracking, capture/neutralization scoring, and never-ending combat.
  */
 export class ConquestMode {
   public objectives: ObjectiveState[] = [];
   public tickets: Record<Team, number> = { US: STARTING_TICKETS, RU: STARTING_TICKETS };
-  public timeRemaining = MATCH_DURATION_SEC;
+  public timeRemaining = 0;
   public winner: Team | null = null;
   private bleedTimer = 0;
 
@@ -82,7 +82,7 @@ export class ConquestMode {
     this.ownedMaterials.length = 0;
     this.objectives.length = 0;
     this.tickets = { US: STARTING_TICKETS, RU: STARTING_TICKETS };
-    this.timeRemaining = MATCH_DURATION_SEC;
+    this.timeRemaining = 0;
     this.winner = null;
     this.bleedTimer = 0;
     this.buildObjectiveFlagpoles(shadowCasters);
@@ -333,7 +333,7 @@ export class ConquestMode {
 
   public reset(): void {
     this.tickets = { US: STARTING_TICKETS, RU: STARTING_TICKETS };
-    this.timeRemaining = MATCH_DURATION_SEC;
+    this.timeRemaining = 0;
     this.winner = null;
     this.bleedTimer = 0;
     for (const obj of this.objectives) {
@@ -347,11 +347,7 @@ export class ConquestMode {
   }
 
   public deductTicket(team: Team, amount = 1): void {
-    if (this.winner) return;
     this.tickets[team] = Math.max(0, this.tickets[team] - amount);
-    if (this.tickets[team] <= 0) {
-      this.winner = team === 'US' ? 'RU' : 'US';
-    }
   }
 
   public update(
@@ -360,13 +356,8 @@ export class ConquestMode {
     combatants: CombatantPosition[],
     onCaptured: (obj: ObjectiveState, newOwner: Team, playerInside: boolean) => void
   ): ObjectiveState | null {
-    if (this.winner) return null;
-
-    this.timeRemaining = Math.max(0, this.timeRemaining - dt);
-    if (this.timeRemaining <= 0) {
-      this.winner = this.tickets.US >= this.tickets.RU ? 'US' : 'RU';
-      return null;
-    }
+    // Endless Conquest match: clock counts up continuously and match never terminates!
+    this.timeRemaining += dt;
 
     let playerObjective: ObjectiveState | null = null;
     let usFlags = 0;

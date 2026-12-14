@@ -22,8 +22,10 @@ attribute vec4 aPuff4; // x: groundY (or -9999 for airburst), y: sootShift, z: u
 
 #include<instancesDeclaration>
 uniform mat4 viewProjection;
+uniform vec3 uCamPos;
 uniform vec3 uCamRight;
 uniform vec3 uCamUp;
+uniform vec3 uCamFwd;
 
 varying vec2 vUv;
 varying vec2 vTileOrigin;
@@ -47,7 +49,22 @@ void main(void) {
   vec2 local = vec2(position.x * sizeX, position.y * sizeY);
   vec2 rotated = vec2(local.x * c - local.y * s, local.x * s + local.y * c);
 
-  vec3 wp = aPuff1.xyz + uCamRight * rotated.x + uCamUp * rotated.y;
+  // True world-space pixel height BEFORE depth pull so ground-contact feathering matches terrain accurately
+  vec3 centerPos = aPuff1.xyz;
+  vec3 unpulledWp = centerPos + uCamRight * rotated.x + uCamUp * rotated.y;
+
+  // Volumetric Sphere Front-Surface Perspective Depth Pull:
+  // A 3D smoke puff of radius R extends R meters closer to the camera than its center. Pulling the billboard plane
+  // toward uCamPos by up to 0.88*R with exact perspective scale correction preserves 100% identical screen size &
+  // position while fixing hardware Z-tests so vehicles inside/behind smoke NEVER draw in front of the smoke!
+  vec3 toCam = uCamPos - centerPos;
+  float dist = length(toCam);
+  float fwdDist = dot(centerPos - uCamPos, uCamFwd);
+  vec3 dirToCam = toCam / max(0.001, dist);
+  float approxRadius = max(sizeX, sizeY) * 0.88;
+  float pull = fwdDist > 1.0 ? min(approxRadius, max(0.0, fwdDist - 1.0)) : 0.0;
+  float perspFix = max(0.08, (dist - pull) / max(0.01, dist));
+  vec3 wp = (centerPos + dirToCam * pull) + (uCamRight * rotated.x + uCamUp * rotated.y) * perspFix;
 
   float tf = floor(aPuff2.z + 0.5);
   float tileIdx = mod(tf, 4.0);
@@ -66,8 +83,8 @@ void main(void) {
   vKind = aPuff3.z;
   float packed = aPuff3.w;
   vBounce = floor(packed) * 0.12;
-  vAge = fract(packed) * 10.0;
-  vHeightAboveGround = wp.y - aPuff4.x;
+  vAge = fract(packed) * 24.0;
+  vHeightAboveGround = unpulledWp.y - aPuff4.x;
 
   gl_Position = viewProjection * vec4(wp, 1.0);
 }
@@ -125,7 +142,7 @@ void main(void) {
     vec2 flow = texture2D(uFlowTex, luv * 1.6 + vec2(vTileOrigin.x, -vAge * 0.45)).rg;
     float groundSoft = smoothstep(-0.25, 0.85, vHeightAboveGround + (flow.r - 0.45) * 0.75);
     float flare = falloff * (0.72 + 0.34 * flow.r) * vOpacity * groundSoft;
-    if (flare < 0.006) discard;
+    if (flare < 0.004) discard;
     vec3 col = blackbody(vHeat * (0.45 + 0.95 * falloff));
     vec3 mapped = (col * (2.51 * col + 0.03)) / (col * (2.43 * col + 0.59) + 0.14);
     gl_FragColor = vec4(mapped, clamp(flare, 0.0, 0.90));
@@ -133,9 +150,9 @@ void main(void) {
   }
 
   // Real-time turbulent flow distortion so every billowing puff visibly churns and curls alive (ONLY 2 texture taps total!)
-  vec2 flowUv = luv * 1.45 + vec2(vTileOrigin.x * 1.7 + vTileOrigin.y * 0.9, -vAge * 0.24);
+  vec2 flowUv = luv * 1.45 + vec2(vTileOrigin.x * 1.7 + vTileOrigin.y * 0.9, -vAge * 0.18);
   vec4 flowSamp = texture2D(uFlowTex, flowUv);
-  vec2 flowDisp = (flowSamp.rg - 0.5) * (0.040 + 0.030 * min(1.0, vAge * 0.45));
+  vec2 flowDisp = (flowSamp.rg - 0.5) * (0.038 + 0.030 * min(1.0, vAge * 0.35));
   vec2 warpedLuv = clamp(luv + flowDisp, vec2(0.02), vec2(0.98));
 
   // Sample 512x512 4-tile pyroclastic atlas (R=nx, G=ny, B=thickness/density, A=fissure/crevice)
@@ -152,15 +169,16 @@ void main(void) {
   float shaped = dens * radial;
   float turbEdge = shaped * (0.64 + 0.62 * fineNoise);
 
-  // Organic fractal-torn edge & dissipation erosion (ZERO square borders, ZERO hard clay edges!)
-  float erodeCut = vDissolve * 0.84;
-  float softMask = smoothstep(0.04 + erodeCut, 0.36 + erodeCut * 0.66, turbEdge);
+  // Smooth gradual optical thinning + gentle fractal edge erosion -> smoke FADES smoothly to 0 instead of popping out!
+  float erodeCut = vDissolve * 0.52;
+  float softMask = smoothstep(0.04 + erodeCut, 0.38 + erodeCut * 0.65, turbEdge);
+  float smoothDissolveFade = pow(clamp(1.0 - vDissolve, 0.0, 1.0), 1.35);
 
   // Soft turbulent ground-contact feathering eliminates straight horizontal knife-cuts where puffs meet terrain!
   float groundSoft = smoothstep(-0.30, 0.95, vHeightAboveGround + (fineNoise - 0.42) * 1.15);
 
-  float alpha = clamp(softMask * groundSoft * vOpacity * (1.0 - smoothstep(0.84, 1.0, vDissolve)), 0.0, 0.995);
-  if (alpha < 0.01) discard;
+  float alpha = clamp(softMask * groundSoft * vOpacity * smoothDissolveFade, 0.0, 0.995);
+  if (alpha < 0.005) discard;
 
   // Reconstruct 3D world-space normal from baked Sobel cauliflower normal map + puff rotation + flip!
   vec2 n2 = (at.rg * 2.0 - 1.0) * vFlip;
@@ -185,25 +203,25 @@ void main(void) {
     // Kind 2: Frothy naval water geyser spray (bright sunlit sea-foam white over cool ocean blue-teal)
     baseAlbedo = mix(vec3(0.48, 0.64, 0.74), vec3(0.97, 0.99, 1.0), clamp(billowAO * 0.55 + upAO * 0.45, 0.0, 1.0));
   } else if (vKind > 0.5) {
-    // Kind 1: Gritty dark earth, mud, gravel & muted biome dust (NEVER reddish clay or bright edge halos!)
-    vec3 darkEarth = vec3(0.11, 0.098, 0.085);
-    vec3 dustyGrit = mix(uDustTint * 0.82, vec3(0.36, 0.33, 0.29), 0.42);
-    baseAlbedo = mix(darkEarth, dustyGrit, clamp(0.32 + sunWrap * 0.42 + fineNoise * 0.26, 0.0, 1.0));
+    // Kind 1: Gritty earth dust & creamy sunlit tactical smoke screen billows (smooth cohesive shading, zero bright outline rings!)
+    vec3 darkEarth = vec3(0.22, 0.215, 0.205);
+    vec3 dustyGrit = mix(uDustTint * 0.88, vec3(0.48, 0.48, 0.47), 0.50);
+    baseAlbedo = mix(darkEarth, dustyGrit, clamp(0.38 + sunWrap * 0.42 + fineNoise * 0.20, 0.0, 1.0));
   } else {
-    // Kind 0: Rich pitch-black oily diesel carbon soot with subtle 3D blue-grey sky bounce (never flat #000 void!)
+    // Kind 0: Rich pitch-black oily diesel carbon soot lightening smoothly into dispersing grey smoke as it fades
     vec3 oilSoot = vec3(0.052, 0.050, 0.049);
-    vec3 darkSmoke = vec3(0.22, 0.215, 0.21);
-    baseAlbedo = mix(oilSoot, darkSmoke, smoothstep(0.10, 0.92, vDissolve));
+    vec3 darkSmoke = vec3(0.28, 0.285, 0.295);
+    baseAlbedo = mix(oilSoot, darkSmoke, smoothstep(0.06, 0.90, vDissolve));
   }
 
   vec3 sunLight = vec3(1.56, 1.38, 1.16) * (sunWrap + sunFront);
   vec3 skyLight = vec3(0.28, 0.35, 0.45) * upAO;
   vec3 litCol = baseAlbedo * (sunLight + skyLight) * billowAO;
 
-  // Backlit thin-edge scattering
-  litCol += baseAlbedo * vec3(1.26, 1.14, 0.96) * backScatter * (vKind > 0.5 ? 0.55 : 0.24);
+  // Gentle backlit thin-edge scattering (no bright contour rings!)
+  litCol += baseAlbedo * vec3(1.18, 1.08, 0.94) * backScatter * (vKind > 1.5 ? 0.35 : 0.16);
 
-  // Hot fiery orange bounce light from detonation core illuminating undersides & crevices of black smoke (subtler on dirt)
+  // Hot fiery orange bounce light from detonation core illuminating undersides & crevices of black smoke
   float underMask = clamp(0.66 - N.y * 0.52, 0.14, 1.0);
   float bounceWeight = vKind > 1.5 ? 0.28 : vKind > 0.5 ? 0.42 : 1.0;
   litCol += max(baseAlbedo, vec3(0.075, 0.065, 0.058)) * vec3(2.35, 0.64, 0.09) * vBounce * bounceWeight * underMask * (0.45 + 0.55 * fissure);
@@ -377,7 +395,7 @@ interface ScorchSlot {
   emberPower: number;
 }
 
-const MAX_PUFFS = 360;
+const MAX_PUFFS = 600;
 
 let shadersRegistered = false;
 function registerExplosionShaders(): void {
@@ -730,6 +748,7 @@ export class VolumetricExplosionSystem {
         uniforms: [
           'world',
           'viewProjection',
+          'uCamPos',
           'uCamRight',
           'uCamUp',
           'uCamFwd',
@@ -746,16 +765,19 @@ export class VolumetricExplosionSystem {
     this.quadMat.setTexture('uFlowTex', this.flowTex);
     this.quadMat.setVector3('uSunDir', this.sunDir);
     this.quadMat.setVector3('uDustTint', this.dustTint);
+    this.quadMat.setVector3('uCamPos', Vector3.Zero());
     this.quadMat.setVector3('uCamRight', this.tmpRight);
     this.quadMat.setVector3('uCamUp', this.tmpUp);
     this.quadMat.setVector3('uCamFwd', this.tmpFwd);
-    this.quadMat.onBindObservable.add(() => {
+    this.scene.onBeforeRenderObservable.add(() => {
+      if (this.lastCount === 0) return;
       const cam = this.scene.activeCamera;
       if (!cam) return;
       const m = cam.getViewMatrix().m;
       this.tmpRight.set(m[0], m[4], m[8]).normalize();
       this.tmpUp.set(m[1], m[5], m[9]).normalize();
       this.tmpFwd.set(m[2], m[6], m[10]).normalize();
+      this.quadMat.setVector3('uCamPos', cam.globalPosition);
       this.quadMat.setVector3('uCamRight', this.tmpRight);
       this.quadMat.setVector3('uCamUp', this.tmpUp);
       this.quadMat.setVector3('uCamFwd', this.tmpFwd);
@@ -862,8 +884,29 @@ export class VolumetricExplosionSystem {
   }
 
   private allocPuff(): PyroPuff {
-    const p = this.pool[this.cursor % MAX_PUFFS];
-    this.cursor++;
+    // Prefer any inactive slot so active lingering smoke NEVER pops out mid-fade!
+    for (let k = 0; k < MAX_PUFFS; k++) {
+      const idx = (this.cursor + k) % MAX_PUFFS;
+      if (!this.pool[idx].active) {
+        this.cursor = (idx + 1) % MAX_PUFFS;
+        const p = this.pool[idx];
+        p.groundY = this.currentSpawnGroundY;
+        return p;
+      }
+    }
+    // If all 600 slots are active, evict the puff closest to already-invisible (highest age/maxAge)!
+    let bestIdx = this.cursor % MAX_PUFFS;
+    let bestProgress = -1;
+    for (let i = 0; i < MAX_PUFFS; i++) {
+      const cand = this.pool[i];
+      const prog = cand.delay > 0 ? 0 : cand.age / Math.max(0.1, cand.maxAge);
+      if (prog > bestProgress) {
+        bestProgress = prog;
+        bestIdx = i;
+      }
+    }
+    this.cursor = (bestIdx + 1) % MAX_PUFFS;
+    const p = this.pool[bestIdx];
     p.groundY = this.currentSpawnGroundY;
     return p;
   }
@@ -872,17 +915,17 @@ export class VolumetricExplosionSystem {
     return Math.floor(Math.random() * 16);
   }
 
-  public spawn(pos: Vector3, scale: number, isWater: boolean, groundY: number): void {
-    const s = Math.max(0.85, Math.min(4.6, scale));
+  public spawn(pos: Vector3, scale: number, isWater: boolean, groundY: number, isDeath = false): void {
+    const s = Math.max(0.45, Math.min(6.4, scale));
     const altAboveGround = pos.y - groundY;
     const isAirburst = !isWater && altAboveGround > 7.5;
-    const isVehicleMega = !isWater && !isAirburst && s >= 2.25;
+    const isCatastrophicDeath = isDeath || s >= 3.2;
 
     const archetype: ExplosionArchetype = isWater
       ? 'water_geyser'
       : isAirburst
       ? 'airburst'
-      : isVehicleMega
+      : isCatastrophicDeath
       ? 'vehicle_detonation'
       : 'ordnance_he';
 
@@ -899,22 +942,22 @@ export class VolumetricExplosionSystem {
     } else if (archetype === 'vehicle_detonation') {
       this.spawnVehicleDetonation(pos.x, baseY, pos.z, s, leanX, leanZ);
     } else if (archetype === 'airburst') {
-      this.spawnAirburst(pos.x, baseY, pos.z, s);
+      this.spawnAirburst(pos.x, baseY, pos.z, s, isCatastrophicDeath);
     } else {
-      this.spawnWaterGeyser(pos.x, baseY, pos.z, s);
+      this.spawnWaterGeyser(pos.x, baseY, pos.z, s, isCatastrophicDeath);
     }
 
-    // Subtle supersonic pressure shimmer on medium/large blasts
-    if (s >= 1.35 && this.shocks.length > 0) {
+    // Subtle supersonic pressure shimmer on medium/large blasts (huge Mach ring on vehicle deaths!)
+    if ((isCatastrophicDeath || s >= 1.15) && this.shocks.length > 0) {
       const sw = this.shocks[this.shockCursor % this.shocks.length];
       this.shockCursor++;
       sw.active = true;
       sw.age = 0;
-      sw.maxAge = isVehicleMega ? 0.26 : 0.19;
-      sw.maxRadius = Math.min(44, (isVehicleMega ? 11.0 : 8.0) * s);
+      sw.maxAge = isCatastrophicDeath ? 0.42 : 0.17;
+      sw.maxRadius = Math.min(82, (isCatastrophicDeath ? 16.5 : 6.2) * s);
       sw.isWater = isWater;
       sw.isAirburst = isAirburst;
-      sw.intensity = isVehicleMega ? 0.92 : 0.68;
+      sw.intensity = isCatastrophicDeath ? 0.98 : 0.58;
       sw.dome.position.set(pos.x, isAirburst ? pos.y : baseY + 0.3, pos.z);
       sw.dome.scaling.set(0.9, 0.85, 0.9);
       sw.dome.setEnabled(true);
@@ -925,15 +968,15 @@ export class VolumetricExplosionSystem {
     }
 
     // Ground-locked charred crater scorch ONLY on grounded land impacts!
-    if (!isWater && !isAirburst && altAboveGround < 6.5 && s >= 0.95) {
+    if (!isWater && !isAirburst && altAboveGround < 6.5 && (isCatastrophicDeath || s >= 0.65)) {
       const sc = this.scorches[this.scorchCursor % this.scorches.length];
       this.scorchCursor++;
       sc.active = true;
       sc.age = 0;
-      sc.maxAge = isVehicleMega ? 34 : 22;
+      sc.maxAge = isCatastrophicDeath ? 48 : 24;
       sc.seed = seed;
-      sc.emberPower = isVehicleMega ? 1.35 : 0.95;
-      const rad = Math.min(16, (isVehicleMega ? 3.8 : 2.5) * s);
+      sc.emberPower = isCatastrophicDeath ? 1.55 : 0.85;
+      const rad = Math.min(28, (isCatastrophicDeath ? 5.6 : 1.8) * s);
       sc.quad.position.set(pos.x, groundY + 0.08, pos.z);
       sc.quad.rotation.y = seed * 2.0;
       sc.quad.scaling.set(rad, 1, rad);
@@ -946,342 +989,426 @@ export class VolumetricExplosionSystem {
   }
 
   /**
-   * Archetype A: Real-Life High-Explosive Impact (Grenade / RPG / Bazooka / Tank HE / C4).
-   * Violent jagged dark dirt/mud fountain blasted steeply upward + brief blinding orange-white base flash + low ground dust wave — ZERO mushroom cloud!
+   * Dense, normal-mapped, smoothly fading tactical smoke screen (vehicles behind/inside are 100% occluded!).
+   */
+  public spawnSmokeScreen(pos: Vector3, groundY: number): void {
+    this.currentSpawnGroundY = groundY;
+    for (let i = 0; i < 22; i++) {
+      const p = this.allocPuff();
+      const ang = (i / 22) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const ring = 0.6 + Math.random() * 4.4;
+      p.active = true;
+      p.age = 0;
+      p.delay = Math.random() * 0.35;
+      p.maxAge = 11.5 + Math.random() * 5.0;
+      p.x = pos.x + Math.cos(ang) * ring;
+      p.y = groundY + 1.2 + Math.random() * 2.2;
+      p.z = pos.z + Math.sin(ang) * ring;
+      const spd = 2.6 + Math.random() * 3.4;
+      p.vx = Math.cos(ang) * spd;
+      p.vy = 0.9 + Math.random() * 1.4;
+      p.vz = Math.sin(ang) * spd;
+      p.drag = 1.65;
+      p.gravity = -0.18;
+      p.windFactor = 0.45;
+      p.hugGround = i < 14;
+      p.groundBias = 0.46;
+      p.baseSx = 2.0 + Math.random() * 1.0;
+      p.baseSy = 1.8 + Math.random() * 0.8;
+      p.endSx = 7.2 + Math.random() * 2.8;
+      p.endSy = 6.2 + Math.random() * 2.2;
+      p.growPow = 0.44;
+      p.rot = Math.random() * 6.28;
+      p.rotSpeed = (Math.random() - 0.5) * 0.28;
+      p.tileAndFlip = this.randTile();
+      p.initHeat = 0;
+      p.heatDecay = 1;
+      p.kind = 1; // Sunlit dense grey-tan smoke screen
+      p.initBounce = 0;
+      p.bounceDecay = 1;
+      p.maxOpacity = 0.97;
+      p.dissolveStart = 0.38;
+    }
+    this.flushBuffersToGPU();
+  }
+
+  /** Emits a single rising oil-fire smoke puff for burning vehicle wrecks (0 extra draw calls, smooth fade-out, depth-pulled!). */
+  public emitWreckSmokePuff(x: number, y: number, z: number, scale: number, groundY: number): void {
+    this.currentSpawnGroundY = groundY;
+    const s = Math.max(0.55, Math.min(2.2, scale));
+    const p = this.allocPuff();
+    p.active = true;
+    p.age = 0;
+    p.delay = 0;
+    p.maxAge = 7.2 + Math.random() * 3.8;
+    p.x = x + (Math.random() - 0.5) * 1.4 * s;
+    p.y = y + 0.65 + Math.random() * 0.6;
+    p.z = z + (Math.random() - 0.5) * 1.4 * s;
+    p.vx = (Math.random() - 0.5) * 1.1;
+    p.vy = 2.6 + Math.random() * 1.8;
+    p.vz = (Math.random() - 0.5) * 1.1;
+    p.drag = 0.42;
+    p.gravity = -0.35;
+    p.windFactor = 0.72;
+    p.hugGround = false;
+    p.groundBias = 0.46;
+    p.baseSx = (1.6 + Math.random() * 0.7) * s;
+    p.baseSy = (1.5 + Math.random() * 0.7) * s;
+    p.endSx = (5.8 + Math.random() * 2.6) * s;
+    p.endSy = (6.2 + Math.random() * 2.8) * s;
+    p.growPow = 0.46;
+    p.rot = Math.random() * 6.28;
+    p.rotSpeed = (Math.random() - 0.5) * 0.32;
+    p.tileAndFlip = this.randTile();
+    p.initHeat = Math.random() < 0.32 ? 1.15 : 0.28;
+    p.heatDecay = 1.65;
+    p.kind = 0;
+    p.initBounce = 0.95;
+    p.bounceDecay = 0.55;
+    p.maxOpacity = 0.92;
+    p.dissolveStart = 0.24;
+  }
+
+  /**
+   * Archetype A: Compact High-Explosive Damage Impact (Grenade / RPG / Bazooka / Tank HE / Missile hit / Non-lethal crash).
+   * Tight, crisp, realistic ~5-11m dirt/soot blast (NOT blinding!) with smooth lingering smoke drift.
    */
   private spawnOrdnanceHE(cx: number, gy: number, cz: number, s: number, leanX: number, leanZ: number): void {
-    const sc = Math.min(2.0, s * 0.92);
+    const sc = Math.min(1.18, Math.max(0.42, s * 0.58));
 
-    // 1. Blinding 0.22s Detonation Flash Core (3 overlapping flash puffs right on ground)
-    for (let i = 0; i < 3; i++) {
+    // 1. Brief Sharp Detonation Flash Core (2 puffs, 0.18s)
+    for (let i = 0; i < 2; i++) {
       const p = this.allocPuff();
       p.active = true;
       p.age = 0;
       p.delay = 0;
-      p.maxAge = 0.22 + i * 0.06;
-      p.x = cx + (Math.random() - 0.5) * 0.8 * sc;
-      p.y = gy + (0.9 + i * 0.6) * sc;
-      p.z = cz + (Math.random() - 0.5) * 0.8 * sc;
+      p.maxAge = 0.18 + i * 0.05;
+      p.x = cx + (Math.random() - 0.5) * 0.5 * sc;
+      p.y = gy + (0.7 + i * 0.4) * sc;
+      p.z = cz + (Math.random() - 0.5) * 0.5 * sc;
       p.vx = 0;
-      p.vy = 1.8 * sc;
+      p.vy = 1.4 * sc;
       p.vz = 0;
-      p.drag = 3.0;
+      p.drag = 3.2;
       p.gravity = 0;
       p.windFactor = 0.1;
       p.hugGround = false;
-      p.groundBias = 0.4;
-      p.baseSx = (1.6 + i * 0.6) * sc;
-      p.baseSy = (1.6 + i * 0.6) * sc;
-      p.endSx = (4.8 + i * 1.4) * sc;
-      p.endSy = (4.2 + i * 1.2) * sc;
+      p.groundBias = 0.45;
+      p.baseSx = (1.1 + i * 0.4) * sc;
+      p.baseSy = (1.1 + i * 0.4) * sc;
+      p.endSx = (3.4 + i * 0.9) * sc;
+      p.endSy = (3.0 + i * 0.8) * sc;
       p.growPow = 0.35;
       p.rot = Math.random() * 6.28;
       p.rotSpeed = (Math.random() - 0.5) * 0.8;
       p.tileAndFlip = this.randTile();
-      p.initHeat = 2.3;
-      p.heatDecay = 4.5;
-      p.kind = 3; // Flash glow
+      p.initHeat = 2.1;
+      p.heatDecay = 5.2;
+      p.kind = 3;
       p.initBounce = 0;
       p.bounceDecay = 1;
-      p.maxOpacity = 0.75;
-      p.dissolveStart = 0.15;
+      p.maxOpacity = 0.68;
+      p.dissolveStart = 0.12;
     }
 
-    // 2. Grounded Violent Base Fireball -> Dark Cordite Smoke (10 dense overlapping puffs anchored to ground!)
-    for (let i = 0; i < 10; i++) {
+    // 2. Compact Base Fireball -> Smoothly Fading Cordite Smoke (8 puffs, lingers 4.8-7.5s!)
+    for (let i = 0; i < 8; i++) {
       const p = this.allocPuff();
-      const ang = (i / 10) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
-      const rad = (0.25 + Math.random() * 1.1) * sc;
+      const ang = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.5;
+      const rad = (0.2 + Math.random() * 0.8) * sc;
       p.active = true;
       p.age = 0;
       p.delay = i < 4 ? 0 : Math.random() * 0.04;
-      p.maxAge = 1.9 + Math.random() * 1.2;
+      p.maxAge = 4.6 + Math.random() * 2.8;
       p.x = cx + Math.cos(ang) * rad;
-      p.y = gy + (0.6 + Math.random() * 1.2) * sc;
+      p.y = gy + (0.55 + Math.random() * 0.9) * sc;
       p.z = cz + Math.sin(ang) * rad;
-      const outSpd = (2.8 + Math.random() * 4.2) * sc;
-      p.vx = Math.cos(ang) * outSpd + leanX * 1.2;
-      p.vy = (2.2 + Math.random() * 4.4) * sc;
-      p.vz = Math.sin(ang) * outSpd + leanZ * 1.2;
-      p.drag = 3.0;
-      p.gravity = -0.35;
+      const outSpd = (2.2 + Math.random() * 3.4) * sc;
+      p.vx = Math.cos(ang) * outSpd + leanX * 0.9;
+      p.vy = (1.8 + Math.random() * 3.4) * sc;
+      p.vz = Math.sin(ang) * outSpd + leanZ * 0.9;
+      p.drag = 2.8;
+      p.gravity = -0.32;
       p.windFactor = 0.55;
-      p.hugGround = i < 5;
-      p.groundBias = 0.38;
-      const r0 = (1.1 + Math.random() * 0.65) * sc;
-      const r1 = (3.4 + Math.random() * 1.8) * sc;
+      p.hugGround = i < 4;
+      p.groundBias = 0.46;
+      const r0 = (0.9 + Math.random() * 0.5) * sc;
+      const r1 = (2.8 + Math.random() * 1.4) * sc;
       p.baseSx = r0;
-      p.baseSy = r0 * (0.9 + Math.random() * 0.3);
+      p.baseSy = r0 * (0.9 + Math.random() * 0.25);
       p.endSx = r1;
-      p.endSy = r1 * (0.85 + Math.random() * 0.3);
+      p.endSy = r1 * (0.88 + Math.random() * 0.25);
       p.growPow = 0.36;
       p.rot = Math.random() * 6.28;
-      p.rotSpeed = (Math.random() - 0.5) * 0.9;
-      p.tileAndFlip = this.randTile();
-      p.initHeat = 2.1 + Math.random() * 0.35;
-      p.heatDecay = 3.8 + Math.random() * 0.8; // Crisp violent orange flash -> dark gritty smoke by 0.5s!
-      p.kind = 0;
-      p.initBounce = 1.6;
-      p.bounceDecay = 3.0;
-      p.maxOpacity = 0.99;
-      p.dissolveStart = 0.48;
-    }
-
-    // 3. Steep Jagged Dirt / Mud / Gravel Ejecta Fountain (16 dark earthy plumes blasting upward at 55-85 deg!)
-    for (let i = 0; i < 16; i++) {
-      const p = this.allocPuff();
-      const ang = (i / 16) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-      const frac = i / 15;
-      p.active = true;
-      p.age = 0;
-      p.delay = 0.01 + frac * 0.07;
-      p.maxAge = 2.4 + Math.random() * 1.6;
-      p.x = cx + Math.cos(ang) * (0.35 + Math.random() * 1.0) * sc;
-      p.y = gy + 0.5 * sc;
-      p.z = cz + Math.sin(ang) * (0.35 + Math.random() * 1.0) * sc;
-      const outSpd = (1.6 + Math.random() * 4.0) * sc;
-      p.vx = Math.cos(ang) * outSpd + leanX * (1.8 + Math.random() * 1.6);
-      p.vy = (8.5 + Math.random() * 10.5) * sc;
-      p.vz = Math.sin(ang) * outSpd + leanZ * (1.8 + Math.random() * 1.6);
-      p.drag = 2.05;
-      p.gravity = 6.2; // Heavy dirt stalls and falls back down like real combat footage!
-      p.windFactor = 0.58;
-      p.hugGround = false;
-      p.groundBias = 0.35;
-      const r0 = (0.95 + Math.random() * 0.55) * sc;
-      const r1 = (3.2 + Math.random() * 1.8) * sc;
-      p.baseSx = r0 * 0.78;
-      p.baseSy = r0 * 1.38; // Vertically stretched jagged dirt jet!
-      p.endSx = r1 * 0.95;
-      p.endSy = r1 * 1.25;
-      p.growPow = 0.42;
-      p.rot = (Math.random() - 0.5) * 0.65;
       p.rotSpeed = (Math.random() - 0.5) * 0.55;
       p.tileAndFlip = this.randTile();
-      p.initHeat = i < 3 ? 0.65 : 0;
-      p.heatDecay = 4.6;
-      p.kind = 1; // Dark soil / gravel / biome dust
-      p.initBounce = 1.4;
-      p.bounceDecay = 3.2;
+      p.initHeat = 1.95 + Math.random() * 0.3;
+      p.heatDecay = 4.2 + Math.random() * 0.8;
+      p.kind = 0;
+      p.initBounce = 1.3;
+      p.bounceDecay = 3.4;
       p.maxOpacity = 0.96;
-      p.dissolveStart = 0.46;
+      p.dissolveStart = 0.34;
     }
 
-    // 4. Ground-Hugging Radial Blast Dust Wave Collar (12 flat dust clouds glued to terrain!)
-    for (let i = 0; i < 12; i++) {
+    // 3. Steep Jagged Dirt / Mud Ejecta Fountain (11 puffs, compact height, lingers smoothly!)
+    for (let i = 0; i < 11; i++) {
       const p = this.allocPuff();
-      const ang = (i / 12) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const ang = (i / 11) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      const frac = i / 10;
       p.active = true;
       p.age = 0;
-      p.delay = 0.02 + Math.random() * 0.06;
-      p.maxAge = 2.4 + Math.random() * 1.3;
-      p.x = cx + Math.cos(ang) * 1.2 * sc;
-      p.y = gy + 0.6 * sc;
-      p.z = cz + Math.sin(ang) * 1.2 * sc;
-      const spd = (6.2 + Math.random() * 5.2) * sc;
+      p.delay = 0.01 + frac * 0.06;
+      p.maxAge = 4.2 + Math.random() * 2.6;
+      p.x = cx + Math.cos(ang) * (0.25 + Math.random() * 0.75) * sc;
+      p.y = gy + 0.45 * sc;
+      p.z = cz + Math.sin(ang) * (0.25 + Math.random() * 0.75) * sc;
+      const outSpd = (1.4 + Math.random() * 3.0) * sc;
+      p.vx = Math.cos(ang) * outSpd + leanX * (1.2 + Math.random() * 1.1);
+      p.vy = (7.2 + Math.random() * 7.8) * sc;
+      p.vz = Math.sin(ang) * outSpd + leanZ * (1.2 + Math.random() * 1.1);
+      p.drag = 2.1;
+      p.gravity = 5.4;
+      p.windFactor = 0.52;
+      p.hugGround = false;
+      p.groundBias = 0.42;
+      const r0 = (0.8 + Math.random() * 0.45) * sc;
+      const r1 = (2.6 + Math.random() * 1.35) * sc;
+      p.baseSx = r0 * 0.78;
+      p.baseSy = r0 * 1.35;
+      p.endSx = r1 * 0.95;
+      p.endSy = r1 * 1.22;
+      p.growPow = 0.40;
+      p.rot = (Math.random() - 0.5) * 0.6;
+      p.rotSpeed = (Math.random() - 0.5) * 0.35;
+      p.tileAndFlip = this.randTile();
+      p.initHeat = i < 2 ? 0.55 : 0;
+      p.heatDecay = 4.8;
+      p.kind = 1;
+      p.initBounce = 1.1;
+      p.bounceDecay = 3.6;
+      p.maxOpacity = 0.92;
+      p.dissolveStart = 0.32;
+    }
+
+    // 4. Compact Ground-Hugging Dust Collar (8 puffs)
+    for (let i = 0; i < 8; i++) {
+      const p = this.allocPuff();
+      const ang = (i / 8) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      p.active = true;
+      p.age = 0;
+      p.delay = 0.02 + Math.random() * 0.05;
+      p.maxAge = 4.0 + Math.random() * 2.2;
+      p.x = cx + Math.cos(ang) * 0.9 * sc;
+      p.y = gy + 0.5 * sc;
+      p.z = cz + Math.sin(ang) * 0.9 * sc;
+      const spd = (4.8 + Math.random() * 4.0) * sc;
       p.vx = Math.cos(ang) * spd;
       p.vy = 0;
       p.vz = Math.sin(ang) * spd;
       p.drag = 2.2;
       p.gravity = 0;
-      p.windFactor = 0.5;
+      p.windFactor = 0.48;
       p.hugGround = true;
-      p.groundBias = 0.34;
-      p.baseSx = 1.6 * sc;
-      p.baseSy = 1.0 * sc;
-      p.endSx = (4.8 + Math.random() * 1.8) * sc;
-      p.endSy = (2.4 + Math.random() * 0.9) * sc;
-      p.growPow = 0.46;
-      p.rot = (Math.random() - 0.5) * 0.5;
-      p.rotSpeed = (Math.random() - 0.5) * 0.35;
+      p.groundBias = 0.46;
+      p.baseSx = 1.3 * sc;
+      p.baseSy = 0.85 * sc;
+      p.endSx = (3.8 + Math.random() * 1.4) * sc;
+      p.endSy = (2.0 + Math.random() * 0.7) * sc;
+      p.growPow = 0.44;
+      p.rot = (Math.random() - 0.5) * 0.45;
+      p.rotSpeed = (Math.random() - 0.5) * 0.25;
       p.tileAndFlip = this.randTile();
       p.initHeat = 0;
       p.heatDecay = 1;
       p.kind = 1;
-      p.initBounce = 1.0;
-      p.bounceDecay = 3.5;
-      p.maxOpacity = 0.88;
-      p.dissolveStart = 0.42;
+      p.initBounce = 0.8;
+      p.bounceDecay = 3.8;
+      p.maxOpacity = 0.84;
+      p.dissolveStart = 0.30;
     }
   }
 
   /**
-   * Archetype B: Catastrophic Armored Vehicle / Fuel-Tank Detonation.
-   * Massive, chaotic, ground-hugging rolling petroleum fireball + boiling wind-sheared pitch-black diesel smoke column!
-   * ZERO identical mushroom clouds, ZERO X-ray vehicles, ZERO floating!
+   * Archetype B: COLOSSAL Catastrophic Vehicle / Structure Death Detonation!
+   * WAY bigger (45m–85m towering petroleum inferno!) + lingers 14–22 seconds with silky gradual fade-out!
    */
   private spawnVehicleDetonation(cx: number, gy: number, cz: number, s: number, leanX: number, leanZ: number): void {
-    const sc = Math.min(3.1, s * 0.78);
+    // Huge cinematic death scale: jeep ~3.9, tank/jet ~5.2, warship ~5.8 (2.2x-2.8x larger than before!)
+    const sc = Math.min(5.8, Math.max(3.4, s * 1.12));
 
-    // 1. Huge Blinding Detonation Flash & Fire Halo (4 puffs, first 0.35s)
+    // 1. Sharp Intense Detonation Flash Core (4 puffs, crisp 0.36s burst — no wide yellow wash!)
     for (let i = 0; i < 4; i++) {
       const p = this.allocPuff();
       p.active = true;
       p.age = 0;
       p.delay = 0;
-      p.maxAge = 0.32 + i * 0.08;
-      p.x = cx + (Math.random() - 0.5) * 1.8 * sc;
-      p.y = gy + (1.6 + i * 1.1) * sc;
-      p.z = cz + (Math.random() - 0.5) * 1.8 * sc;
+      p.maxAge = 0.28 + i * 0.08;
+      p.x = cx + (Math.random() - 0.5) * 2.0 * sc;
+      p.y = gy + (1.6 + i * 1.2) * sc;
+      p.z = cz + (Math.random() - 0.5) * 2.0 * sc;
       p.vx = 0;
-      p.vy = 2.6 * sc;
+      p.vy = 2.8 * sc;
       p.vz = 0;
-      p.drag = 2.4;
+      p.drag = 2.2;
       p.gravity = 0;
       p.windFactor = 0.1;
       p.hugGround = false;
-      p.groundBias = 0.4;
-      p.baseSx = (2.6 + i * 0.8) * sc;
-      p.baseSy = (2.4 + i * 0.8) * sc;
-      p.endSx = (8.8 + i * 2.2) * sc;
-      p.endSy = (7.6 + i * 2.0) * sc;
-      p.growPow = 0.35;
+      p.groundBias = 0.45;
+      p.baseSx = (2.2 + i * 0.7) * sc;
+      p.baseSy = (2.0 + i * 0.7) * sc;
+      p.endSx = (6.6 + i * 1.5) * sc;
+      p.endSy = (5.8 + i * 1.3) * sc;
+      p.growPow = 0.34;
       p.rot = Math.random() * 6.28;
-      p.rotSpeed = (Math.random() - 0.5) * 0.6;
+      p.rotSpeed = (Math.random() - 0.5) * 0.45;
       p.tileAndFlip = this.randTile();
-      p.initHeat = 2.4;
-      p.heatDecay = 3.2;
+      p.initHeat = 2.35;
+      p.heatDecay = 2.8;
       p.kind = 3;
       p.initBounce = 0;
       p.bounceDecay = 1;
-      p.maxOpacity = 0.82;
+      p.maxOpacity = 0.52;
       p.dissolveStart = 0.12;
     }
 
-    // 2. Massive Ground-Hugging Churning Petroleum Fireball (22 dense opaque fire-and-soot puffs engulfing the entire vehicle!)
-    for (let i = 0; i < 22; i++) {
+    // 2. Colossal Ground-Hugging Churning Petroleum Fireball (24 huge opaque fire-and-soot puffs engulfing the wreck!)
+    // Burns fiercely for 3-5s, then lingers as thick smoldering black diesel smoke for 12-17s with silky smooth fade!
+    for (let i = 0; i < 24; i++) {
       const p = this.allocPuff();
-      const isCenterCore = i < 6;
-      const ang = (i / 22) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
-      const ring = isCenterCore ? Math.random() * 0.75 * sc : (1.2 + Math.random() * 2.5) * sc;
+      const isCenterCore = i < 7;
+      const ang = (i / 24) * Math.PI * 2 + (Math.random() - 0.5) * 0.42;
+      const ring = isCenterCore ? Math.random() * 0.9 * sc : (1.4 + Math.random() * 3.0) * sc;
       p.active = true;
       p.age = 0;
-      p.delay = i < 10 ? Math.random() * 0.03 : 0.03 + Math.random() * 0.14;
-      p.maxAge = isCenterCore ? 4.4 + Math.random() * 1.8 : 3.8 + Math.random() * 2.4;
+      p.delay = i < 10 ? Math.random() * 0.04 : 0.04 + Math.random() * 0.22;
+      p.maxAge = isCenterCore ? 13.5 + Math.random() * 4.5 : 11.5 + Math.random() * 5.0;
       p.x = cx + Math.cos(ang) * ring;
-      p.y = gy + (isCenterCore ? 1.1 + Math.random() * 1.1 : i < 12 ? 1.2 + Math.random() * 1.4 : 2.4 + Math.random() * 2.4) * sc;
+      p.y = gy + (isCenterCore ? 1.2 + Math.random() * 1.3 : i < 14 ? 1.5 + Math.random() * 1.8 : 2.8 + Math.random() * 2.8) * sc;
       p.z = cz + Math.sin(ang) * ring;
-      const outSpd = isCenterCore ? (0.4 + Math.random() * 1.0) * sc : (3.6 + Math.random() * 4.6) * sc;
-      p.vx = Math.cos(ang) * outSpd + leanX * (isCenterCore ? 0.4 : 1.5);
-      p.vy = (isCenterCore ? 0.6 + Math.random() * 1.2 : i < 12 ? 1.8 + Math.random() * 2.6 : 4.2 + Math.random() * 4.8) * sc;
-      p.vz = Math.sin(ang) * outSpd + leanZ * (isCenterCore ? 0.4 : 1.5);
-      p.drag = isCenterCore ? 3.2 : 2.35;
-      p.gravity = isCenterCore ? -0.35 : -0.85;
-      p.windFactor = isCenterCore ? 0.25 : 0.6;
-      p.hugGround = isCenterCore || i < 12;
+      const outSpd = isCenterCore ? (0.4 + Math.random() * 1.1) * sc : (3.6 + Math.random() * 4.8) * sc;
+      p.vx = Math.cos(ang) * outSpd + leanX * (isCenterCore ? 0.4 : 1.6);
+      p.vy = (isCenterCore ? 0.6 + Math.random() * 1.2 : i < 14 ? 1.8 + Math.random() * 2.8 : 4.2 + Math.random() * 4.8) * sc;
+      p.vz = Math.sin(ang) * outSpd + leanZ * (isCenterCore ? 0.4 : 1.6);
+      p.drag = isCenterCore ? 2.8 : 2.0;
+      p.gravity = isCenterCore ? -0.25 : -0.58;
+      p.windFactor = isCenterCore ? 0.35 : 0.72;
+      p.hugGround = isCenterCore || i < 14;
       p.groundBias = 0.48;
-      const r0 = (isCenterCore ? 2.1 + Math.random() * 0.7 : 1.6 + Math.random() * 0.9) * sc;
-      const r1 = (isCenterCore ? 5.2 + Math.random() * 1.6 : 4.8 + Math.random() * 2.4) * sc;
+      const r0 = (isCenterCore ? 2.4 + Math.random() * 0.8 : 1.8 + Math.random() * 1.0) * sc;
+      const r1 = (isCenterCore ? 6.6 + Math.random() * 2.0 : 6.4 + Math.random() * 2.8) * sc;
       p.baseSx = r0 * (0.95 + Math.random() * 0.25);
       p.baseSy = r0 * (0.85 + Math.random() * 0.30);
       p.endSx = r1 * (0.95 + Math.random() * 0.30);
       p.endSy = r1 * (0.88 + Math.random() * 0.30);
-      p.growPow = 0.38;
+      p.growPow = 0.34;
       p.rot = Math.random() * 6.28;
-      p.rotSpeed = (Math.random() - 0.5) * 0.75;
+      p.rotSpeed = (Math.random() - 0.5) * 0.35;
       p.tileAndFlip = this.randTile();
-      p.initHeat = 2.15 + Math.random() * 0.35;
-      p.heatDecay = 1.75 + Math.random() * 0.75; // Outer domes cool to jet-black soot while fissures blaze orange for 1.2-1.6s!
+      p.initHeat = 2.35 + Math.random() * 0.35;
+      p.heatDecay = 0.72 + Math.random() * 0.38; // Blazing molten fire lingers 2.8-4.5s inside black soot billows!
       p.kind = 0;
-      p.initBounce = 2.2;
-      p.bounceDecay = 1.3;
+      p.initBounce = 2.4;
+      p.bounceDecay = 0.55;
       p.maxOpacity = 0.995;
-      p.dissolveStart = 0.54;
+      p.dissolveStart = 0.42;
     }
 
-    // 3. Chaotic Wind-Sheared Boiling Pitch-Black Diesel Smoke Column (24 staggered turbulent plumes!)
-    // Rises in an irregular, wind-leaning oily smoke column directly from the burning wreck — NOT a mushroom stem+cap!
-    for (let i = 0; i < 24; i++) {
+    // 3. Towering Boiling Pitch-Black Diesel Smoke Column (28 staggered plumes lingering 15-22 seconds!)
+    // Drifts dramatically downwind across the battlefield and gradually fades to zero!
+    for (let i = 0; i < 28; i++) {
       const p = this.allocPuff();
-      const frac = i / 23;
+      const frac = i / 27;
       const ang = Math.random() * Math.PI * 2;
-      const jitter = (0.6 + Math.random() * 2.2) * sc;
+      const jitter = (0.7 + Math.random() * 2.4) * sc;
       p.active = true;
       p.age = 0;
-      p.delay = 0.06 + frac * 1.05;
-      p.maxAge = 4.8 + Math.random() * 3.0;
-      p.x = cx + Math.cos(ang) * jitter + leanX * frac * 2.2 * sc;
-      p.y = gy + (1.0 + frac * 2.4) * sc;
-      p.z = cz + Math.sin(ang) * jitter + leanZ * frac * 2.2 * sc;
-      p.vx = Math.cos(ang) * (1.8 + Math.random() * 2.6) * sc + leanX * 2.6;
-      p.vy = (5.4 + Math.random() * 5.2 + frac * 2.4) * sc;
-      p.vz = Math.sin(ang) * (1.8 + Math.random() * 2.6) * sc + leanZ * 2.6;
-      p.drag = 1.5;
-      p.gravity = -1.35;
-      p.windFactor = 0.9 + frac * 0.55;
+      p.delay = 0.06 + frac * 2.6; // Continuous boiling eruption out of the burning wreck over 2.6 seconds!
+      p.maxAge = 15.0 + Math.random() * 7.0;
+      p.x = cx + Math.cos(ang) * jitter + leanX * frac * 2.4 * sc;
+      p.y = gy + (1.2 + frac * 2.6) * sc;
+      p.z = cz + Math.sin(ang) * jitter + leanZ * frac * 2.4 * sc;
+      p.vx = Math.cos(ang) * (1.8 + Math.random() * 2.8) * sc + leanX * 2.8;
+      p.vy = (5.4 + Math.random() * 5.6 + frac * 2.4) * sc;
+      p.vz = Math.sin(ang) * (1.8 + Math.random() * 2.8) * sc + leanZ * 2.8;
+      p.drag = 1.25;
+      p.gravity = -0.82; // Slow majestic buoyant rise towering into the sky!
+      p.windFactor = 0.95 + frac * 0.55;
       p.hugGround = false;
-      p.groundBias = 0.35;
-      const r0 = (1.5 + Math.random() * 0.9) * sc;
-      const r1 = (4.8 + Math.random() * 2.6 + frac * 1.4) * sc;
+      p.groundBias = 0.42;
+      const r0 = (1.8 + Math.random() * 1.0) * sc;
+      const r1 = (6.6 + Math.random() * 3.2 + frac * 2.0) * sc;
       p.baseSx = r0;
       p.baseSy = r0 * (0.9 + Math.random() * 0.3);
       p.endSx = r1 * (0.95 + Math.random() * 0.25);
       p.endSy = r1 * (0.92 + Math.random() * 0.30);
-      p.growPow = 0.44;
+      p.growPow = 0.40;
       p.rot = Math.random() * 6.28;
-      p.rotSpeed = (Math.random() - 0.5) * 0.65;
+      p.rotSpeed = (Math.random() - 0.5) * 0.28;
       p.tileAndFlip = this.randTile();
-      p.initHeat = i < 9 ? 1.55 - i * 0.14 : 0.32;
-      p.heatDecay = 2.0 + Math.random() * 0.6;
+      p.initHeat = i < 12 ? 1.85 - i * 0.12 : 0.40;
+      p.heatDecay = 0.85 + Math.random() * 0.40;
       p.kind = 0;
-      p.initBounce = 1.9;
-      p.bounceDecay = 1.15;
-      p.maxOpacity = 0.985;
-      p.dissolveStart = 0.52;
+      p.initBounce = 2.1;
+      p.bounceDecay = 0.48;
+      p.maxOpacity = 0.99;
+      p.dissolveStart = 0.38;
     }
 
-    // 4. Wide Ground-Scouring Biome Dust & Dirt Shockwave Skirt (18 wide low puffs racing across terrain!)
-    for (let i = 0; i < 18; i++) {
+    // 4. Massive Ground-Scouring Biome Dust & Dirt Shockwave Skirt (20 puffs lingering 9-14s!)
+    for (let i = 0; i < 20; i++) {
       const p = this.allocPuff();
-      const ang = (i / 18) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const ang = (i / 20) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
       p.active = true;
       p.age = 0;
-      p.delay = 0.02 + Math.random() * 0.08;
-      p.maxAge = 3.4 + Math.random() * 1.8;
-      p.x = cx + Math.cos(ang) * 1.8 * sc;
-      p.y = gy + 0.8 * sc;
-      p.z = cz + Math.sin(ang) * 1.8 * sc;
-      const spd = (7.6 + Math.random() * 5.8) * sc;
+      p.delay = 0.02 + Math.random() * 0.12;
+      p.maxAge = 9.0 + Math.random() * 5.0;
+      p.x = cx + Math.cos(ang) * 2.0 * sc;
+      p.y = gy + 1.0 * sc;
+      p.z = cz + Math.sin(ang) * 2.0 * sc;
+      const spd = (7.2 + Math.random() * 5.8) * sc;
       p.vx = Math.cos(ang) * spd;
       p.vy = 0;
       p.vz = Math.sin(ang) * spd;
-      p.drag = 1.95;
+      p.drag = 1.65;
       p.gravity = 0;
-      p.windFactor = 0.45;
+      p.windFactor = 0.55;
       p.hugGround = true;
       p.groundBias = 0.46;
-      p.baseSx = 2.1 * sc;
-      p.baseSy = 1.2 * sc;
-      p.endSx = (6.2 + Math.random() * 2.2) * sc;
-      p.endSy = (3.1 + Math.random() * 1.1) * sc;
-      p.growPow = 0.46;
+      p.baseSx = 2.4 * sc;
+      p.baseSy = 1.4 * sc;
+      p.endSx = (7.8 + Math.random() * 2.6) * sc;
+      p.endSy = (3.8 + Math.random() * 1.4) * sc;
+      p.growPow = 0.42;
       p.rot = (Math.random() - 0.5) * 0.5;
-      p.rotSpeed = (Math.random() - 0.5) * 0.32;
+      p.rotSpeed = (Math.random() - 0.5) * 0.22;
       p.tileAndFlip = this.randTile();
       p.initHeat = 0;
       p.heatDecay = 1;
-      p.kind = 1; // Biome soil / dirt / dust
-      p.initBounce = 1.4;
-      p.bounceDecay = 2.1;
+      p.kind = 1;
+      p.initBounce = 1.5;
+      p.bounceDecay = 1.0;
       p.maxOpacity = 0.90;
-      p.dissolveStart = 0.44;
+      p.dissolveStart = 0.34;
     }
   }
 
   /**
    * Archetype C: Mid-Air Aircraft / Flak Airburst (`pos.y - groundY > 7.5`).
-   * 360° irregular spherical kerosene fireball + billowing jet-black smoke cloud in open sky — ZERO ground skirt!
+   * Compact flak burst for damage hits; COLOSSAL 45-60m kerosene fireball lingering 14-18s for aircraft deaths!
    */
-  private spawnAirburst(cx: number, cy: number, cz: number, s: number): void {
-    const sc = Math.min(3.0, s * 0.82);
+  private spawnAirburst(cx: number, cy: number, cz: number, s: number, isDeath: boolean): void {
+    const sc = isDeath ? Math.min(5.2, Math.max(3.4, s * 1.08)) : Math.min(1.25, Math.max(0.5, s * 0.6));
+    const puffCount = isDeath ? 44 : 18;
+    const lingerBase = isDeath ? 13.5 : 4.2;
+    const lingerSpread = isDeath ? 5.5 : 2.2;
 
-    // Core blinding flash
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < (isDeath ? 4 : 2); i++) {
       const p = this.allocPuff();
       p.active = true;
       p.age = 0;
       p.delay = 0;
-      p.maxAge = 0.28 + i * 0.06;
+      p.maxAge = (isDeath ? 0.45 : 0.20) + i * 0.08;
       p.x = cx;
       p.y = cy;
       p.z = cz;
@@ -1293,24 +1420,24 @@ export class VolumetricExplosionSystem {
       p.windFactor = 0.1;
       p.hugGround = false;
       p.groundBias = 0;
-      p.baseSx = 2.5 * sc;
-      p.baseSy = 2.5 * sc;
-      p.endSx = (8.5 + i * 1.8) * sc;
-      p.endSy = (8.5 + i * 1.8) * sc;
-      p.growPow = 0.35;
+      p.baseSx = 2.8 * sc;
+      p.baseSy = 2.8 * sc;
+      p.endSx = (10.0 + i * 2.2) * sc;
+      p.endSy = (10.0 + i * 2.2) * sc;
+      p.growPow = 0.34;
       p.rot = Math.random() * 6.28;
-      p.rotSpeed = 0.4;
+      p.rotSpeed = 0.35;
       p.tileAndFlip = this.randTile();
       p.initHeat = 2.4;
-      p.heatDecay = 3.5;
+      p.heatDecay = isDeath ? 2.4 : 4.5;
       p.kind = 3;
       p.initBounce = 0;
       p.bounceDecay = 1;
-      p.maxOpacity = 0.80;
+      p.maxOpacity = 0.84;
       p.dissolveStart = 0.15;
     }
 
-    for (let i = 0; i < 36; i++) {
+    for (let i = 0; i < puffCount; i++) {
       const p = this.allocPuff();
       const u = Math.random() * 2 - 1;
       const phi = Math.random() * Math.PI * 2;
@@ -1318,118 +1445,119 @@ export class VolumetricExplosionSystem {
       const dx = sxy * Math.cos(phi);
       const dy = u;
       const dz = sxy * Math.sin(phi);
-      const isCore = i < 14;
+      const isCore = i < Math.round(puffCount * 0.42);
 
       p.active = true;
       p.age = 0;
-      p.delay = isCore ? 0 : 0.02 + Math.random() * 0.12;
-      p.maxAge = 3.5 + Math.random() * 2.4;
-      p.x = cx + dx * (isCore ? 0.8 : 1.8) * sc;
-      p.y = cy + dy * (isCore ? 0.8 : 1.8) * sc;
-      p.z = cz + dz * (isCore ? 0.8 : 1.8) * sc;
-      const spd = (isCore ? 3.2 + Math.random() * 2.8 : 5.8 + Math.random() * 6.2) * sc;
+      p.delay = isCore ? 0 : 0.02 + Math.random() * (isDeath ? 0.22 : 0.08);
+      p.maxAge = lingerBase + Math.random() * lingerSpread;
+      p.x = cx + dx * (isCore ? 0.8 : 2.0) * sc;
+      p.y = cy + dy * (isCore ? 0.8 : 2.0) * sc;
+      p.z = cz + dz * (isCore ? 0.8 : 2.0) * sc;
+      const spd = (isCore ? 3.2 + Math.random() * 2.8 : 5.8 + Math.random() * 6.4) * sc;
       p.vx = dx * spd;
       p.vy = dy * spd;
       p.vz = dz * spd;
-      p.drag = 2.2;
-      p.gravity = -0.35;
-      p.windFactor = 0.9;
+      p.drag = 1.9;
+      p.gravity = -0.22;
+      p.windFactor = 0.85;
       p.hugGround = false;
       p.groundBias = 0;
-      const r0 = (1.5 + Math.random() * 0.7) * sc;
-      const r1 = (4.5 + Math.random() * 2.2) * sc;
+      const r0 = (1.6 + Math.random() * 0.8) * sc;
+      const r1 = (5.4 + Math.random() * 2.6) * sc;
       p.baseSx = r0;
       p.baseSy = r0 * (0.9 + Math.random() * 0.25);
       p.endSx = r1;
       p.endSy = r1 * (0.9 + Math.random() * 0.25);
-      p.growPow = 0.38;
+      p.growPow = 0.36;
       p.rot = Math.random() * 6.28;
-      p.rotSpeed = (Math.random() - 0.5) * 0.85;
+      p.rotSpeed = (Math.random() - 0.5) * 0.42;
       p.tileAndFlip = this.randTile();
-      p.initHeat = isCore ? 2.15 : 1.45;
-      p.heatDecay = isCore ? 1.9 : 2.6;
+      p.initHeat = isCore ? 2.25 : 1.5;
+      p.heatDecay = isDeath ? (isCore ? 0.85 : 1.25) : 3.2;
       p.kind = 0;
-      p.initBounce = 1.8;
-      p.bounceDecay = 1.6;
-      p.maxOpacity = 0.985;
-      p.dissolveStart = 0.50;
+      p.initBounce = isDeath ? 2.0 : 1.2;
+      p.bounceDecay = isDeath ? 0.7 : 2.2;
+      p.maxOpacity = 0.99;
+      p.dissolveStart = 0.38;
     }
   }
 
   /**
    * Archetype D: Naval / Ocean Detonation.
-   * Towering foaming white-blue sea-water geyser column + foaming surface splash collar + drifting sea-mist!
+   * Crisp water splash for damage hits; towering 55m foaming sea-geyser + dark oil/fire plume lingering 11-16s for ship deaths!
    */
-  private spawnWaterGeyser(cx: number, wy: number, cz: number, s: number): void {
-    const sc = Math.min(3.0, s * 0.88);
-    const isBigShip = s >= 2.8;
+  private spawnWaterGeyser(cx: number, wy: number, cz: number, s: number, isDeath: boolean): void {
+    const sc = isDeath ? Math.min(5.2, Math.max(3.2, s * 1.05)) : Math.min(1.4, Math.max(0.55, s * 0.62));
+    const colCount = isDeath ? 24 : 12;
+    const ringCount = isDeath ? 16 : 8;
 
-    // 1. Towering Vertical Sea-Water Spray Column (22 vertical frothy puffs shooting skyward & raining back down!)
-    for (let i = 0; i < 22; i++) {
+    // 1. Towering Vertical Sea-Water Spray Column
+    for (let i = 0; i < colCount; i++) {
       const p = this.allocPuff();
-      const frac = i / 21;
+      const frac = i / Math.max(1, colCount - 1);
       const ang = Math.random() * Math.PI * 2;
       p.active = true;
       p.age = 0;
-      p.delay = frac * 0.14;
-      p.maxAge = 2.6 + Math.random() * 1.4;
-      p.x = cx + Math.cos(ang) * (0.35 + Math.random() * 1.1) * sc;
+      p.delay = frac * (isDeath ? 0.22 : 0.10);
+      p.maxAge = (isDeath ? 9.5 : 3.4) + Math.random() * (isDeath ? 5.5 : 1.6);
+      p.x = cx + Math.cos(ang) * (0.4 + Math.random() * 1.2) * sc;
       p.y = wy + 0.5 * sc;
-      p.z = cz + Math.sin(ang) * (0.35 + Math.random() * 1.1) * sc;
-      p.vx = Math.cos(ang) * (1.2 + Math.random() * 2.4) * sc;
-      p.vy = (10.5 + frac * 13.5 + Math.random() * 4.5) * sc;
-      p.vz = Math.sin(ang) * (1.2 + Math.random() * 2.4) * sc;
-      p.drag = 1.6;
-      p.gravity = 12.0; // Heavy ocean spray falls back into the water!
-      p.windFactor = 0.5;
+      p.z = cz + Math.sin(ang) * (0.4 + Math.random() * 1.2) * sc;
+      p.vx = Math.cos(ang) * (1.2 + Math.random() * 2.5) * sc;
+      p.vy = (10.0 + frac * 13.5 + Math.random() * 4.5) * sc;
+      p.vz = Math.sin(ang) * (1.2 + Math.random() * 2.5) * sc;
+      p.drag = 1.45;
+      p.gravity = isDeath ? 6.8 : 11.0;
+      p.windFactor = 0.55;
       p.hugGround = false;
-      p.groundBias = 0.35;
-      const r0 = (1.15 + Math.random() * 0.55) * sc;
-      const r1 = (3.4 + Math.random() * 1.6) * sc;
-      p.baseSx = r0 * 0.78;
-      p.baseSy = r0 * 1.55;
+      p.groundBias = 0.42;
+      const r0 = (1.2 + Math.random() * 0.55) * sc;
+      const r1 = (3.8 + Math.random() * 1.8) * sc;
+      p.baseSx = r0 * 0.80;
+      p.baseSy = r0 * 1.50;
       p.endSx = r1 * 0.95;
-      p.endSy = r1 * 1.45;
-      p.growPow = 0.42;
+      p.endSy = r1 * 1.40;
+      p.growPow = 0.40;
       p.rot = (Math.random() - 0.5) * 0.55;
-      p.rotSpeed = (Math.random() - 0.5) * 0.5;
+      p.rotSpeed = (Math.random() - 0.5) * 0.35;
       p.tileAndFlip = this.randTile();
-      p.initHeat = isBigShip && i < 3 ? 1.15 : 0;
-      p.heatDecay = 4.0;
-      p.kind = 2; // Foaming seawater!
-      p.initBounce = isBigShip ? 0.95 : 0;
-      p.bounceDecay = 3.2;
+      p.initHeat = isDeath && i < 6 ? 1.55 : 0;
+      p.heatDecay = 1.8;
+      p.kind = isDeath && i >= colCount - 8 ? 0 : 2; // Warship/boat death adds thick black fuel smoke over white spray!
+      p.initBounce = isDeath ? 1.15 : 0;
+      p.bounceDecay = 1.6;
       p.maxOpacity = 0.94;
-      p.dissolveStart = 0.44;
+      p.dissolveStart = 0.36;
     }
 
-    // 2. Wide Foaming Surface Splash Collar (14 low frothy puffs expanding across the waves!)
-    for (let i = 0; i < 14; i++) {
+    // 2. Wide Foaming Surface Splash Collar
+    for (let i = 0; i < ringCount; i++) {
       const p = this.allocPuff();
-      const ang = (i / 14) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+      const ang = (i / ringCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
       p.active = true;
       p.age = 0;
-      p.delay = 0.02 + Math.random() * 0.06;
-      p.maxAge = 2.2 + Math.random() * 1.2;
-      p.x = cx + Math.cos(ang) * 1.4 * sc;
-      p.y = wy + 0.6 * sc;
-      p.z = cz + Math.sin(ang) * 1.4 * sc;
-      const spd = (5.8 + Math.random() * 4.2) * sc;
+      p.delay = 0.02 + Math.random() * 0.08;
+      p.maxAge = (isDeath ? 7.5 : 2.8) + Math.random() * (isDeath ? 4.0 : 1.4);
+      p.x = cx + Math.cos(ang) * 1.5 * sc;
+      p.y = wy + 0.65 * sc;
+      p.z = cz + Math.sin(ang) * 1.5 * sc;
+      const spd = (5.8 + Math.random() * 4.4) * sc;
       p.vx = Math.cos(ang) * spd;
       p.vy = 0;
       p.vz = Math.sin(ang) * spd;
-      p.drag = 2.0;
+      p.drag = 1.85;
       p.gravity = 0;
-      p.windFactor = 0.4;
+      p.windFactor = 0.42;
       p.hugGround = false;
-      p.groundBias = 0.35;
-      p.baseSx = 1.6 * sc;
+      p.groundBias = 0.44;
+      p.baseSx = 1.7 * sc;
       p.baseSy = 1.0 * sc;
-      p.endSx = (5.2 + Math.random() * 1.6) * sc;
-      p.endSy = (2.4 + Math.random() * 0.8) * sc;
-      p.growPow = 0.44;
+      p.endSx = (5.6 + Math.random() * 1.8) * sc;
+      p.endSy = (2.6 + Math.random() * 0.9) * sc;
+      p.growPow = 0.42;
       p.rot = (Math.random() - 0.5) * 0.45;
-      p.rotSpeed = (Math.random() - 0.5) * 0.35;
+      p.rotSpeed = (Math.random() - 0.5) * 0.25;
       p.tileAndFlip = this.randTile();
       p.initHeat = 0;
       p.heatDecay = 1;
@@ -1437,47 +1565,47 @@ export class VolumetricExplosionSystem {
       p.initBounce = 0;
       p.bounceDecay = 1;
       p.maxOpacity = 0.88;
-      p.dissolveStart = 0.42;
+      p.dissolveStart = 0.34;
     }
   }
 
-  /** Spawns secondary grounded ammo-rack / fuel-tank cook-off fire jets & black soot puffs at a burning wreck! */
+  /** Spawns secondary grounded ammo-rack / fuel-tank cook-off fire jets & lingering black soot puffs at a burning wreck! */
   public pulseCookoffNear(x: number, z: number, groundY?: number): void {
     const gy = groundY ?? 0;
     this.currentSpawnGroundY = gy;
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 10; i++) {
       const p = this.allocPuff();
       const ang = Math.random() * Math.PI * 2;
       p.active = true;
       p.age = 0;
-      p.delay = i * 0.03;
-      p.maxAge = 2.4 + Math.random() * 1.4;
-      p.x = x + Math.cos(ang) * (0.4 + Math.random() * 1.2);
-      p.y = gy + 0.9;
-      p.z = z + Math.sin(ang) * (0.4 + Math.random() * 1.2);
-      p.vx = Math.cos(ang) * (2.2 + Math.random() * 3.4);
-      p.vy = 6.2 + Math.random() * 6.8;
-      p.vz = Math.sin(ang) * (2.2 + Math.random() * 3.4);
-      p.drag = 1.9;
-      p.gravity = -0.9;
-      p.windFactor = 0.75;
-      p.hugGround = i < 2;
-      p.groundBias = 0.38;
-      p.baseSx = 1.6;
-      p.baseSy = 1.8;
-      p.endSx = 4.6 + Math.random() * 1.8;
-      p.endSy = 5.2 + Math.random() * 2.0;
-      p.growPow = 0.40;
+      p.delay = i * 0.04;
+      p.maxAge = 8.5 + Math.random() * 4.5;
+      p.x = x + Math.cos(ang) * (0.6 + Math.random() * 2.2);
+      p.y = gy + 1.4;
+      p.z = z + Math.sin(ang) * (0.6 + Math.random() * 2.2);
+      p.vx = Math.cos(ang) * (3.2 + Math.random() * 4.8);
+      p.vy = 8.5 + Math.random() * 9.5;
+      p.vz = Math.sin(ang) * (3.2 + Math.random() * 4.8);
+      p.drag = 1.5;
+      p.gravity = -0.65;
+      p.windFactor = 0.85;
+      p.hugGround = i < 3;
+      p.groundBias = 0.46;
+      p.baseSx = 2.6;
+      p.baseSy = 2.8;
+      p.endSx = 8.8 + Math.random() * 3.4;
+      p.endSy = 9.6 + Math.random() * 3.8;
+      p.growPow = 0.38;
       p.rot = Math.random() * 6.28;
-      p.rotSpeed = (Math.random() - 0.5) * 0.8;
+      p.rotSpeed = (Math.random() - 0.5) * 0.42;
       p.tileAndFlip = this.randTile();
-      p.initHeat = i < 5 ? 2.1 : 0.7;
-      p.heatDecay = 2.4;
+      p.initHeat = i < 6 ? 2.25 : 0.8;
+      p.heatDecay = 1.45;
       p.kind = 0;
-      p.initBounce = 1.8;
-      p.bounceDecay = 2.0;
-      p.maxOpacity = 0.985;
-      p.dissolveStart = 0.48;
+      p.initBounce = 2.0;
+      p.bounceDecay = 1.0;
+      p.maxOpacity = 0.99;
+      p.dissolveStart = 0.38;
     }
   }
 
@@ -1494,6 +1622,7 @@ export class VolumetricExplosionSystem {
       this.tmpFwd.set(m[2], m[6], m[10]).normalize();
     }
 
+    this.quadMat.setVector3('uCamPos', camPos);
     this.quadMat.setVector3('uCamRight', this.tmpRight);
     this.quadMat.setVector3('uCamUp', this.tmpUp);
     this.quadMat.setVector3('uCamFwd', this.tmpFwd);
@@ -1531,13 +1660,15 @@ export class VolumetricExplosionSystem {
       const sy = p.baseSy + (p.endSy - p.baseSy) * grow;
 
       const heat = p.initHeat * Math.exp(-p.age * p.heatDecay);
-      const fadeIn = Math.min(1, p.age / 0.08);
-      const dissolve = ageNorm <= p.dissolveStart ? 0 : (ageNorm - p.dissolveStart) / (1 - p.dissolveStart);
+      const fadeIn = Math.min(1, p.age / 0.12);
+      const rawDissolve = ageNorm <= p.dissolveStart ? 0 : (ageNorm - p.dissolveStart) / (1 - p.dissolveStart);
+      // Smooth S-curve dissolve so smoke eases gradually into translucent wisps & fades completely to 0!
+      const dissolve = rawDissolve * rawDissolve * (3 - 2 * rawDissolve);
       const bounce = p.initBounce * Math.exp(-p.age * p.bounceDecay);
 
-      // Pack bounce (quantized 0..24 steps * 0.12 = 0..2.88) + ageFrac (0..0.999 -> 0..10s)
+      // Pack bounce (quantized 0..24 steps * 0.12 = 0..2.88) + ageFrac (0..0.998 -> 0..24s)
       const bounceInt = Math.min(24, Math.max(0, Math.round(bounce / 0.12)));
-      const ageFrac = Math.min(0.998, p.age * 0.1);
+      const ageFrac = Math.min(0.998, p.age / 24.0);
 
       const o = idx * 4;
       this.puffData1[o] = p.x;

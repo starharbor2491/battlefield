@@ -30,6 +30,7 @@ import {
   VehicleType,
   WEAPONS,
   WeaponDef,
+  getAltitudeGravityScale,
   getDefaultLoadout,
   isAirVehicle,
   isNavalVehicle,
@@ -1782,6 +1783,11 @@ export class PlayerController {
     veh.lastPilotId = 'player';
     veh.lastPilotTeam = this.stats.team;
     veh.pilotLingerTimer = 0;
+    if (!veh.playerHpBoosted) {
+      veh.playerHpBoosted = true;
+      veh.maxHp = veh.baseMaxHp * 3;
+      veh.hp = Math.min(veh.maxHp, veh.hp * 3);
+    }
     veh.turretYaw = veh.yaw;
     veh.turretPitch = 0;
     veh.isThermalOptic = false;
@@ -2346,9 +2352,13 @@ export class PlayerController {
       this.recoilPitchAccum -= rec;
     }
 
-    // Battlefield health regeneration after 5 seconds out of combat
+    // Battlefield health regeneration (fast smooth regen inside vehicles after 1.5s, infantry after 5.0s)
     this.outOfCombatTimer += dt;
-    if (this.outOfCombatTimer > 5.0 && this.hp < this.maxHp) {
+    if (this.currentVehicle && this.hp < this.maxHp) {
+      if (this.outOfCombatTimer > 1.5) {
+        this.hp = Math.min(this.maxHp, this.hp + 18 * dt);
+      }
+    } else if (this.outOfCombatTimer > 5.0 && this.hp < this.maxHp) {
       this.hp = Math.min(this.maxHp, this.hp + 12 * dt);
     }
 
@@ -2857,15 +2867,15 @@ export class PlayerController {
       const wasGrounded = this.grounded;
       const wasParachuting = this.isParachuting;
       this.isSwimming = false;
-      const grav = this.isParachuting ? 3.8 : 20.5;
+      const gravScale = getAltitudeGravityScale(this.position.y);
+      const grav = (this.isParachuting ? 3.8 : 20.5) * gravScale;
       this.velocity.y -= grav * dt;
       if (this.isParachuting) {
         this.freefallRoll *= Math.exp(-3.5 * dt);
       }
-      if (this.isParachuting && this.velocity.y < -4.4) {
-        this.velocity.y = -4.4;
-      } else if (!this.isParachuting && this.velocity.y < -56) {
-        this.velocity.y = -56;
+      const termFall = this.isParachuting ? -4.4 : -56 * Math.max(0.45, Math.sqrt(gravScale));
+      if (this.velocity.y < termFall) {
+        this.velocity.y = termFall;
       }
       const preImpactVy = this.velocity.y;
       const zy = stepZenoCeiling(this.position.y, this.velocity.y, dt, JET_CEILING_START, JET_CEILING_LIMIT);

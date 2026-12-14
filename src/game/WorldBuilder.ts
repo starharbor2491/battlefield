@@ -235,6 +235,12 @@ export class WorldBuilder {
       mark('plumesF15', t);
     } finally {
       this.ownedMeshes = this.scene.meshes.filter((m) => !preMeshes.has(m)) as Mesh[];
+      for (let i = 0; i < this.ownedMeshes.length; i++) {
+        const m = this.ownedMeshes[i];
+        if (m.isWorldMatrixFrozen) {
+          m.doNotSyncBoundingInfo = true;
+        }
+      }
       this.ownedNodes = this.scene.transformNodes.filter((n) => !preNodes.has(n));
       this.ownedMaterials = this.scene.materials.filter((m) => !preMats.has(m));
       this.ownedTextures = this.scene.textures.filter((t) => !preTexs.has(t));

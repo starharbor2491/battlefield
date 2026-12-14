@@ -791,7 +791,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 750,
     magSize: 30,
     reserveAmmo: 150,
-    reloadTime: 2.1,
+    reloadTime: 1.05,
     muzzleVelocity: 260,
     gravityScale: 0.45,
     hipSpread: 0.026,
@@ -815,7 +815,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 900,
     magSize: 40,
     reserveAmmo: 160,
-    reloadTime: 1.85,
+    reloadTime: 0.925,
     muzzleVelocity: 225,
     gravityScale: 0.55,
     hipSpread: 0.018,
@@ -838,7 +838,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 780,
     magSize: 100,
     reserveAmmo: 200,
-    reloadTime: 3.4,
+    reloadTime: 1.7,
     muzzleVelocity: 265,
     gravityScale: 0.48,
     hipSpread: 0.036,
@@ -862,7 +862,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 46,
     magSize: 5,
     reserveAmmo: 30,
-    reloadTime: 2.8,
+    reloadTime: 1.4,
     muzzleVelocity: 380,
     gravityScale: 0.36,
     hipSpread: 0.055,
@@ -890,7 +890,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 420,
     magSize: 15,
     reserveAmmo: 60,
-    reloadTime: 1.5,
+    reloadTime: 0.75,
     muzzleVelocity: 195,
     gravityScale: 0.65,
     hipSpread: 0.022,
@@ -914,7 +914,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 28,
     magSize: 1,
     reserveAmmo: 4,
-    reloadTime: 2.5,
+    reloadTime: 1.25,
     muzzleVelocity: 78,
     gravityScale: 0.42,
     hipSpread: 0.016,
@@ -941,7 +941,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 24,
     magSize: 1,
     reserveAmmo: 4,
-    reloadTime: 2.75,
+    reloadTime: 1.375,
     muzzleVelocity: 64,
     gravityScale: 0.54,
     hipSpread: 0.018,
@@ -971,7 +971,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 24,
     magSize: 1,
     reserveAmmo: 4,
-    reloadTime: 2.85,
+    reloadTime: 1.425,
     muzzleVelocity: 120,
     gravityScale: 0.04,
     hipSpread: 0.012,
@@ -1001,7 +1001,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 20,
     magSize: 1,
     reserveAmmo: 3,
-    reloadTime: 3.1,
+    reloadTime: 1.55,
     muzzleVelocity: 52,
     gravityScale: 0.12,
     hipSpread: 0.014,
@@ -1028,7 +1028,7 @@ export const WEAPONS: Record<string, WeaponDef> = {
     rpm: 125,
     magSize: 1,
     reserveAmmo: 0,
-    reloadTime: 0.35,
+    reloadTime: 0.18,
     muzzleVelocity: 15,
     gravityScale: 0,
     hipSpread: 0,
@@ -1160,13 +1160,33 @@ export const RU_CALLSIGNS = [
   'CPL. ZHUKOV', 'PVT. SOLOVIEV', 'SPC. BOGDANOV', 'LT. MIKHAILOV', 'SGT. CHERNOV', 'CPL. MEDVEDEV',
 ];
 
-/** Quadrupled Zeno's Paradox Altitude Ceilings */
-export const HELI_CEILING_START = 560;
-export const HELI_CEILING_LIMIT = 720;
-export const JET_CEILING_START = 800;
-export const JET_CEILING_LIMIT = 1040;
+/** Quadrupled Stratosphere-to-Space Zeno's Paradox (Gojo Infinity) Altitude Ceilings */
+export const HELI_CEILING_START = 2240;
+export const HELI_CEILING_LIMIT = 2880;
+export const JET_CEILING_START = 3200;
+export const JET_CEILING_LIMIT = 4160;
 export const AI_HELI_CEILING_START = 320;
 export const AI_HELI_CEILING_LIMIT = 420;
+
+/**
+ * Smoothly reduces gravity as altitude climbs toward the 4,160m edge-of-space ceiling:
+ * - Below 350m: full 1.00g gravity
+ * - Stratosphere (~2,200m): ~0.55g reduced gravity
+ * - Near-space (~4,000m+): 0.14g low-gravity space float!
+ */
+export function getAltitudeGravityScale(y: number): number {
+  const t = Math.max(0, Math.min(1, (y - 350) / (JET_CEILING_LIMIT - 350)));
+  const smooth = t * t * (3 - 2 * t);
+  return 1.0 - smooth * 0.86;
+}
+
+/**
+ * Smooth atmospheric-to-outer-space transition factor (0 = daylight sky, 1 = pitch-black starlit space).
+ */
+export function getSpaceSkyFactor(y: number): number {
+  const t = Math.max(0, Math.min(1, (y - 380) / (JET_CEILING_START - 380)));
+  return t * t * (3 - 2 * t);
+}
 
 /** Wraps an angle in radians cleanly into [-PI, PI] for unclamped 360-degree aircraft & orbital cameras. */
 export function wrapAnglePi(a: number): number {

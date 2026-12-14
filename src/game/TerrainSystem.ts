@@ -18,6 +18,7 @@ import {
   ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
   BridgeDef,
+  getSpaceSkyFactor,
   HQ_SPAWNS,
   ISLAND_DEFS,
   IslandDef,
@@ -1507,6 +1508,7 @@ export class TerrainSystem {
       uniform float time;
       uniform float uThermal;
       uniform float uUnderwater;
+      uniform float uSpaceFactor;
       uniform vec3 uSkyZenith;
       uniform vec3 uSkyMidCool;
       uniform vec3 uSkyMidWarm;
@@ -1542,9 +1544,24 @@ export class TerrainSystem {
         return v;
       }
 
+      vec3 starLayer(vec2 uv, float densityThresh, float sizeRad, float t) {
+        vec2 cell = floor(uv);
+        vec2 f = fract(uv);
+        float h = hash(cell);
+        if (h < densityThresh) return vec3(0.0);
+        vec2 pos = vec2(hash(cell + vec2(13.7, 29.1)), hash(cell + vec2(71.3, 5.9))) * 0.72 + 0.14;
+        float d = length(f - pos);
+        float core = smoothstep(sizeRad, sizeRad * 0.12, d);
+        float twinkle = 0.72 + 0.28 * sin(t * (1.8 + h * 4.5) + h * 62.8);
+        float bright = pow((h - densityThresh) / max(0.001, 1.0 - densityThresh), 1.45) * twinkle;
+        vec3 tint = mix(vec3(0.76, 0.86, 1.0), vec3(1.0, 0.90, 0.74), hash(cell + vec2(41.2, 17.8)));
+        return tint * core * bright;
+      }
+
       void main(void) {
         vec3 dir = normalize(vDir);
         float y = clamp(dir.y, 0.0, 1.0);
+        float sf = clamp(uSpaceFactor, 0.0, 1.0);
 
         if (uThermal > 0.5) {
           vec3 flirHorizon = vec3(0.23, 0.27, 0.25);
@@ -1578,26 +1595,52 @@ export class TerrainSystem {
         float sunAz = clamp(dot(normalize(vec3(dir.x, 0.0, dir.z) + vec3(0.0001)), normalize(vec3(L.x, 0.0, L.z))), -1.0, 1.0);
         float sunSide = sunAz * 0.5 + 0.5;
 
-        // Biome-driven Sun-coupled Rayleigh + directional Mie horizon
-        vec3 zenithCol     = uSkyZenith;
-        vec3 midSkyCol     = mix(uSkyMidCool, uSkyMidWarm, sunSide);
-        vec3 horizonCol    = mix(uSkyAntiHorizon, uSkySunHorizon, pow(sunSide, 1.45));
+        // Biome-driven Sun-coupled Rayleigh + directional Mie horizon, darkening seamlessly into deep outer space!
+        vec3 spaceBlack    = vec3(0.002, 0.004, 0.012);
+        vec3 spaceDeepBlue = vec3(0.009, 0.022, 0.058);
+        vec3 spaceLimbCol  = vec3(0.13, 0.38, 0.82);
 
-        vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, 0.26, y));
-        sky = mix(sky, zenithCol, smoothstep(0.18, 0.82, y));
+        vec3 zenithCol     = mix(uSkyZenith, spaceBlack, smoothstep(0.0, 0.72, sf));
+        vec3 midSkyCol     = mix(mix(uSkyMidCool, uSkyMidWarm, sunSide), mix(spaceDeepBlue, spaceBlack, smoothstep(0.35, 0.95, sf)), smoothstep(0.05, 0.88, sf));
+        vec3 horizonCol    = mix(mix(uSkyAntiHorizon, uSkySunHorizon, pow(sunSide, 1.45)), spaceLimbCol, smoothstep(0.15, 0.95, sf));
 
-        float horizonGlow = exp(-y * 5.2) * pow(sunSide, 2.2);
+        vec3 sky = mix(horizonCol, midSkyCol, smoothstep(0.0, mix(0.26, 0.14, sf), y));
+        sky = mix(sky, zenithCol, smoothstep(mix(0.18, 0.07, sf), mix(0.82, 0.36, sf), y));
+
+        // Thin glowing electric-blue Earth atmospheric limb when viewing from high near-space altitude!
+        if (sf > 0.05) {
+          float limbBand = exp(-abs(dir.y + 0.015) * mix(10.0, 22.0, sf)) * sf;
+          sky += vec3(0.16, 0.46, 0.92) * limbBand * 0.42;
+        }
+
+        float atmosMult = 1.0 - sf * 0.78;
+        float horizonGlow = exp(-y * 5.2) * pow(sunSide, 2.2) * atmosMult;
         sky += uSkyGlowTint * horizonGlow * 0.34;
-        vec3 sunHalo = uSkySunHorizon * pow(sunDot, 7.0) * 0.17;
-        vec3 sunGlow = uSkyCloudLit * pow(sunDot, 34.0) * 0.32;
-        vec3 sunCore = vec3(1.0, 0.97, 0.92) * smoothstep(0.99982, 0.99995, sunDot) * 2.2;
+        vec3 sunHalo = uSkySunHorizon * pow(sunDot, 7.0) * 0.17 * atmosMult;
+        vec3 sunGlow = uSkyCloudLit * pow(sunDot, 34.0) * 0.32 * (1.0 - sf * 0.45);
+        vec3 sunCore = vec3(1.0, 0.98, 0.94) * smoothstep(0.99982, 0.99995, sunDot) * (2.2 + sf * 1.4);
         sky += sunHalo + sunGlow + sunCore;
 
-        if (dir.y > 0.015) {
+        // Crisp multi-layer twinkling starfield emerging as the sky darkens into outer space!
+        if (sf > 0.10 && dir.y > -0.02) {
+          float starVis = smoothstep(0.10, 0.76, sf) * smoothstep(-0.02, 0.16, dir.y) * (1.0 - smoothstep(0.985, 0.999, sunDot));
+          if (starVis > 0.01) {
+            float phi = atan(dir.x, dir.z);
+            float theta = asin(clamp(dir.y, -1.0, 1.0));
+            vec2 sUv1 = vec2(phi * 28.0, theta * 28.0);
+            vec2 sUv2 = vec2(phi * 58.0 + 19.3, theta * 58.0 + 7.1);
+            vec3 stars = starLayer(sUv1, 0.945, 0.14, time) * 1.35 + starLayer(sUv2, 0.925, 0.12, time) * 0.85;
+            sky += stars * starVis;
+          }
+        }
+
+        // Fade clouds out above the troposphere and branch-skip the entire fbm cloud loop in space!
+        float cloudFade = 1.0 - smoothstep(0.16, 0.62, sf);
+        if (dir.y > 0.015 && cloudFade > 0.01) {
           // 1. Lightweight high-altitude wispy cirrus streaks (1 noise eval!)
           vec2 cirrusUv = dir.xz / (dir.y + 0.26) * vec2(0.95, 2.2) + vec2(time * 0.004, time * 0.002);
           float cir = noise(cirrusUv * 1.4) * noise(cirrusUv * 3.1 + vec2(2.4, -1.3));
-          float cirMask = smoothstep(0.32, 0.66, cir) * smoothstep(0.04, 0.28, dir.y) * 0.32;
+          float cirMask = smoothstep(0.32, 0.66, cir) * smoothstep(0.04, 0.28, dir.y) * 0.32 * cloudFade;
           vec3 cirCol = mix(uSkyAntiHorizon * 1.18, uSkyCloudLit, pow(sunSide, 1.6));
           sky = mix(sky, cirCol, cirMask);
 
@@ -1616,16 +1659,17 @@ export class TerrainSystem {
           vec3 cloudShadow = mix(uSkyCloudShadow, uSkyCloudShadow * 1.18 + uSkyGlowTint * 0.18, sunSide * 0.55);
           vec3 cloudLit    = uSkyCloudLit + uSkyGlowTint * (pow(sunDot, 4.0) + silverLining);
           vec3 cloudCol    = mix(cloudShadow, cloudLit, clamp(selfShadow * 0.78 + c2 * 0.24, 0.0, 1.0));
-          sky = mix(sky, cloudCol, cloudDensity * horizonFade * 0.84);
+          sky = mix(sky, cloudCol, cloudDensity * horizonFade * 0.84 * cloudFade);
         }
 
-        vec3 fogMatch = mix(uSkyFogMatch * 0.94, uSkyFogMatch * 1.05, sunSide * 0.55);
+        vec3 fogMatchBase = mix(uSkyFogMatch * 0.94, uSkyFogMatch * 1.05, sunSide * 0.55);
+        vec3 fogMatch = mix(fogMatchBase, vec3(0.025, 0.075, 0.17), smoothstep(0.15, 0.92, sf));
         sky = mix(fogMatch, sky, smoothstep(-0.04, 0.11, dir.y));
         gl_FragColor = vec4(sky, 1.0);
       }
     `;
 
-    const sky = MeshBuilder.CreateSphere('bf_sky_dome', { diameter: 16000, segments: 24 }, this.scene);
+    const sky = MeshBuilder.CreateSphere('bf_sky_dome', { diameter: 24000, segments: 24 }, this.scene);
     const mat = new ShaderMaterial(
       'bf_sky_mat',
       this.scene,
@@ -1638,6 +1682,7 @@ export class TerrainSystem {
           'time',
           'uThermal',
           'uUnderwater',
+          'uSpaceFactor',
           'uSkyZenith',
           'uSkyMidCool',
           'uSkyMidWarm',
@@ -1655,6 +1700,7 @@ export class TerrainSystem {
     mat.setFloat('time', 0);
     mat.setFloat('uThermal', 0);
     mat.setFloat('uUnderwater', 0);
+    mat.setFloat('uSpaceFactor', 0);
     sky.material = mat;
     sky.infiniteDistance = true;
     sky.isPickable = false;
@@ -1867,9 +1913,10 @@ export class TerrainSystem {
         color = mix(color, foamCol, totalFoam);
         edgeAlpha = clamp(edgeAlpha + totalFoam * 0.45, 0.0, 1.0);
 
-        // Match live scene exponential aerial perspective fog cleanly from sea level up to 1040m stratosphere!
+        // Match live scene exponential aerial perspective fog cleanly from sea level up to 4160m near-space!
         float fogFactor = clamp(1.0 - exp(-pow(dist * uFogDensity, 2.0)), 0.0, 1.0);
-        float distFog = smoothstep(3500.0, 5150.0, dist);
+        float horizDist = length(vWorldPos.xz - cameraPos.xz);
+        float distFog = smoothstep(3500.0, 5150.0, horizDist);
         fogFactor = max(fogFactor, distFog);
         color = mix(color, uWaterFogMatch, fogFactor);
         float horizonFade = 1.0 - smoothstep(4650.0, 5500.0, length(vWorldPos.xz));
@@ -2003,17 +2050,30 @@ export class TerrainSystem {
     this.splatPlugin.resetCraters();
   }
 
+  private tmpSpaceWaterFog = new Color3();
+
   public update(elapsedSec: number, cameraPos: Vector3, fogDensity = 0.00044): void {
     this.oceanTime = elapsedSec;
     const submerged = cameraPos.y < this.waterLevel - 0.08;
     if (this.horizonSkirtMesh && this.horizonSkirtMesh.isEnabled() === submerged) {
       this.horizonSkirtMesh.setEnabled(!submerged);
     }
+    const spaceF = getSpaceSkyFactor(cameraPos.y);
+    const spaceBlend = Math.max(0, Math.min(1, (spaceF - 0.15) / 0.77));
+    const sb = spaceBlend * spaceBlend * (3 - 2 * spaceBlend);
+    const wf = ACTIVE_MAP.atmosphere.waterFogMatch;
+    this.tmpSpaceWaterFog.set(
+      wf[0] + (0.025 - wf[0]) * sb,
+      wf[1] + (0.075 - wf[1]) * sb,
+      wf[2] + (0.17 - wf[2]) * sb
+    );
     this.splatPlugin.timeSec = elapsedSec;
     this.skyMat.setFloat('time', elapsedSec);
     this.skyMat.setFloat('uUnderwater', submerged ? 1.0 : 0.0);
+    this.skyMat.setFloat('uSpaceFactor', spaceF);
     this.waterMat.setFloat('time', elapsedSec);
     this.waterMat.setFloat('uFogDensity', fogDensity);
+    this.waterMat.setColor3('uWaterFogMatch', this.tmpSpaceWaterFog);
     this.waterMat.setVector3('cameraPos', cameraPos);
   }
 

@@ -128,6 +128,12 @@ export class AISystem {
   private tmpProbeEnd = new Vector3();
   private tmpWalkSurfA = { y: 0, onBridge: false };
   private tmpWalkSurfB = { y: 0, onBridge: false };
+  private usCentX = new Float64Array(4);
+  private usCentZ = new Float64Array(4);
+  private usCentCnt = new Int32Array(4);
+  private ruCentX = new Float64Array(6);
+  private ruCentZ = new Float64Array(6);
+  private ruCentCnt = new Int32Array(6);
   public enemyShotsTotal = 0;
   public enemyShotsIntentionalMiss = 0;
   public enemyMissilesTotal = 0;
@@ -779,12 +785,12 @@ export class AISystem {
   }
 
   private assignInitialMidfieldPosition(bot: BotAgent, idx: number): void {
-    if (idx < 4) {
+    const isEnemy = bot.stats.team !== this.lastPlayerTeam;
+    if (isEnemy || idx < 4) {
       const p = this.pickSpawnPos(bot.stats.team, idx);
       bot.position.copyFrom(p);
     } else {
-      // Stage opening midfield squads on faction-balanced sectors across all 7 flags (A–G):
-      // US contests A/B/C/D; RU contests G/F/E/C (keeping squadmates grouped on the same sector!)
+      // Stage opening friendly midfield squads across friendly-side sectors (A/B/C/D)
       const pool = bot.stats.team === 'US' ? [0, 1, 2, 3] : [6, 5, 4, 2];
       const objIdx = pool[bot.squadId % pool.length] ?? 2;
       const obj = this.conquest.objectives[objIdx] ?? this.conquest.objectives[0];
@@ -805,9 +811,14 @@ export class AISystem {
   }
 
   private pickSpawnPos(team: Team, salt = 0): Vector3 {
-    const owned = this.conquest.objectives.filter((o) => o.owner === team);
+    const isEnemy = team !== this.lastPlayerTeam;
     let cx = HQ_SPAWNS[team].x;
     let cz = HQ_SPAWNS[team].z;
+    if (isEnemy) {
+      // All enemies ALWAYS spawn inside their main HQ base (right beside their HQ vehicles!)
+      return this.pickDryPointNear(cx, cz, 6, 28, salt);
+    }
+    const owned = this.conquest.objectives.filter((o) => o.owner === team);
     if (owned.length > 0 && Math.random() < 0.72) {
       const pick = owned[Math.floor(Math.random() * owned.length)];
       cx = pick.def.x;
@@ -1151,12 +1162,18 @@ export class AISystem {
     }
 
     // Precompute zero-GC per-squad infantry centroids once per tick for natural fireteam clumping
-    const usCentX = [0, 0, 0, 0];
-    const usCentZ = [0, 0, 0, 0];
-    const usCentCnt = [0, 0, 0, 0];
-    const ruCentX = [0, 0, 0, 0, 0, 0];
-    const ruCentZ = [0, 0, 0, 0, 0, 0];
-    const ruCentCnt = [0, 0, 0, 0, 0, 0];
+    const usCentX = this.usCentX;
+    const usCentZ = this.usCentZ;
+    const usCentCnt = this.usCentCnt;
+    const ruCentX = this.ruCentX;
+    const ruCentZ = this.ruCentZ;
+    const ruCentCnt = this.ruCentCnt;
+    usCentX.fill(0);
+    usCentZ.fill(0);
+    usCentCnt.fill(0);
+    ruCentX.fill(0);
+    ruCentZ.fill(0);
+    ruCentCnt.fill(0);
     for (let bi = 0; bi < this.bots.length; bi++) {
       const b = this.bots[bi];
       if (!b.alive || b.vehicle) continue;

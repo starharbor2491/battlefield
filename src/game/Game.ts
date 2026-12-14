@@ -35,6 +35,8 @@ import {
   PlayerLoadout,
   Team,
   VehicleType,
+  getAltitudeGravityScale,
+  getSpaceSkyFactor,
   isNavalVehicle,
   setActiveMap,
 } from './Config';
@@ -149,10 +151,15 @@ export class BattlefieldGame {
     this.scene.fogMode = Scene.FOGMODE_EXP2;
     this.scene.fogColor = new Color3(0.68, 0.74, 0.79);
     this.scene.fogDensity = 0.00044;
+    // Zero-compromise Babylon.js render optimizations: game uses custom FPS/vehicle raycasts (not scene pointer picking!)
+    this.scene.skipPointerMovePicking = true;
+    this.scene.skipPointerDownPicking = true;
+    this.scene.skipPointerUpPicking = true;
+    this.scene.constantlyUpdateMeshUnderPointer = false;
 
     this.camera = new FreeCamera('main_cam', new Vector3(-160, 78, -200), this.scene);
     this.camera.minZ = 0.08;
-    this.camera.maxZ = 9000;
+    this.camera.maxZ = 14000;
     this.camera.fov = (this.settings.fov * Math.PI) / 180;
     this.camera.setTarget(new Vector3(4, 6, -6));
 
@@ -869,6 +876,8 @@ export class BattlefieldGame {
       this.csm.bias = 0.0005;
       this.csm.normalBias = 0.015;
       this.csm.darkness = 0.10;
+      const sm = this.csm.getShadowMap();
+      if (sm) sm.refreshRate = 2;
 
       this.rebuildShadowCasters();
     } catch (err) {
@@ -1887,11 +1896,21 @@ export class BattlefieldGame {
     this.elapsedSec += dt;
     const baseFog = ACTIVE_MAP.atmosphere.fogDensity;
     let liveFogDensity = baseFog;
+    const spaceF = getSpaceSkyFactor(this.camera.position.y);
     if (!this.lastThermalState && !this.lastUnderwaterState) {
-      const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 1200));
-      liveFogDensity = baseFog * (1 - altT * 0.48);
+      const altT = Math.max(0, Math.min(1, (this.camera.position.y - 160) / 2200));
+      liveFogDensity = baseFog * (1 - altT * 0.94);
       if (Math.abs(this.scene.fogDensity - liveFogDensity) > 1e-6) {
         this.scene.fogDensity = liveFogDensity;
+      }
+      // Subtly dim atmospheric sky hemisphere fill in near-space while preserving crisp direct sunlight
+      if (this.hemiLight) {
+        const a = ACTIVE_MAP.atmosphere;
+        const baseHemi = this.scene.environmentTexture ? a.hemiIntensity : a.hemiIntensity + 0.26;
+        const targetHemi = baseHemi * (1 - spaceF * 0.58);
+        if (Math.abs(this.hemiLight.intensity - targetHemi) > 0.005) {
+          this.hemiLight.intensity = targetHemi;
+        }
       }
     }
     this.terrain.update(this.elapsedSec, this.camera.position, liveFogDensity);
@@ -1930,30 +1949,33 @@ export class BattlefieldGame {
         this.lastShadowSnapZ = snapZ;
         this.shadowListTimer = 0.25;
         smList.length = 0;
-        for (let i = 0; i < this.globalShadowCasters.length; i++) {
-          const gm = this.globalShadowCasters[i];
-          if (gm.isEnabled()) smList.push(gm);
-        }
-        const isGL2 = this.engine.webGLVersion >= 2;
-        const shadowRad = isGL2 ? 78 : 64;
-        const canopyRad = isGL2 ? 64 : 48;
-        for (let i = 0; i < this.localShadowCasters.length; i++) {
-          const lm = this.localShadowCasters[i];
-          if (!lm.isEnabled()) continue;
-          if (lm.hasThinInstances) {
-            const bs = lm.getBoundingInfo().boundingSphere;
-            const dx = bs.centerWorld.x - snapX;
-            const dz = bs.centerWorld.z - snapZ;
-            const lim = canopyRad + bs.radiusWorld;
-            if (dx * dx + dz * dz <= lim * lim) {
-              smList.push(lm);
-            }
-          } else {
-            const pos = lm.getAbsolutePosition();
-            const dx = pos.x - snapX;
-            const dz = pos.z - snapZ;
-            if (dx * dx + dz * dz <= shadowRad * shadowRad) {
-              smList.push(lm);
+        // Skip ground shadow caster pass when flying high above 220m (shadows are sub-pixel at altitude!)
+        if (this.camera.position.y < 220) {
+          for (let i = 0; i < this.globalShadowCasters.length; i++) {
+            const gm = this.globalShadowCasters[i];
+            if (gm.isEnabled()) smList.push(gm);
+          }
+          const isGL2 = this.engine.webGLVersion >= 2;
+          const shadowRad = isGL2 ? 78 : 64;
+          const canopyRad = isGL2 ? 64 : 48;
+          for (let i = 0; i < this.localShadowCasters.length; i++) {
+            const lm = this.localShadowCasters[i];
+            if (!lm.isEnabled()) continue;
+            if (lm.hasThinInstances) {
+              const bs = lm.getBoundingInfo().boundingSphere;
+              const dx = bs.centerWorld.x - snapX;
+              const dz = bs.centerWorld.z - snapZ;
+              const lim = canopyRad + bs.radiusWorld;
+              if (dx * dx + dz * dz <= lim * lim) {
+                smList.push(lm);
+              }
+            } else {
+              const pos = lm.getAbsolutePosition();
+              const dx = pos.x - snapX;
+              const dz = pos.z - snapZ;
+              if (dx * dx + dz * dz <= shadowRad * shadowRad) {
+                smList.push(lm);
+              }
             }
           }
         }
@@ -2975,9 +2997,63 @@ export class BattlefieldGame {
         return this.player.getActiveWeapon().id;
       },
       performKnifeAttack: (heavy = false, quick = false) => this.player.performKnifeAttack(heavy, quick),
-      spawnExplosionAt: (x: number, y: number, z: number, scale = 2.6, isWater = false) => {
-        this.vfx.spawnExplosion(new Vector3(x, y, z), scale, isWater);
+      spawnExplosionAt: (x: number, y: number, z: number, scale = 2.6, isWater = false, isDeath = false) => {
+        this.vfx.spawnExplosion(new Vector3(x, y, z), scale, isWater, isDeath);
         return true;
+      },
+      spawnSmokeScreenAt: (x: number, y: number, z: number) => {
+        this.vfx.spawnSmokeScreen(new Vector3(x, y, z));
+        return true;
+      },
+      getAltitudePhysics: (y: number) => ({
+        gravityScale: getAltitudeGravityScale(y),
+        spaceFactor: getSpaceSkyFactor(y),
+      }),
+      stressEndlessConquest: () => {
+        this.conquest.deductTicket('US', 99999);
+        this.conquest.deductTicket('RU', 99999);
+        this.conquest.update(7200, this.elapsedSec + 7200, [], () => {});
+        return {
+          phase: this.phase,
+          winner: this.conquest.winner,
+          tickets: { ...this.conquest.tickets },
+          timeRemaining: this.conquest.timeRemaining,
+        };
+      },
+      damageCurrentVehicle: (dmg: number) => {
+        const cv = this.player.currentVehicle;
+        if (!cv) return null;
+        cv.hp = Math.max(1, cv.hp - dmg);
+        cv.timeSinceDamage = 0;
+        return { hp: cv.hp, maxHp: cv.maxHp, baseMaxHp: cv.baseMaxHp, playerHpBoosted: cv.playerHpBoosted };
+      },
+      getVehicleRegenState: () => {
+        const cv = this.player.currentVehicle;
+        return {
+          playerHp: this.player.hp,
+          playerMaxHp: this.player.maxHp,
+          vehHp: cv?.hp ?? null,
+          vehMaxHp: cv?.maxHp ?? null,
+          vehBaseMaxHp: cv?.baseMaxHp ?? null,
+          vehBoosted: cv?.playerHpBoosted ?? null,
+          vehTimeSinceDamage: cv?.timeSinceDamage ?? null,
+        };
+      },
+      getReloadAndSpawnAudit: () => {
+        const enemyTeam: Team = this.player.stats.team === 'US' ? 'RU' : 'US';
+        const enemyHq = HQ_SPAWNS[enemyTeam];
+        const enemyBots = this.ai.bots.filter((b) => b.stats.team === enemyTeam);
+        const maxDistFromBase = enemyBots.reduce(
+          (m, b) => Math.max(m, Math.hypot(b.position.x - enemyHq.x, b.position.z - enemyHq.z)),
+          0
+        );
+        const tank = this.vehicles.vehicles.find((v) => v.type === 'tank');
+        return {
+          activeWeaponReload: this.player.getActiveWeapon().reloadTime,
+          tankReload: tank?.primaryReloadTime ?? null,
+          enemyCount: enemyBots.length,
+          enemyMaxDistFromBase: Math.round(maxDistFromBase * 10) / 10,
+        };
       },
       exitVehicleNow: () => {
         this.player.vehicleToggleCooldown = 0;

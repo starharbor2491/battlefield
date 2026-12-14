@@ -1636,7 +1636,7 @@ export class DestructionSystem {
 
     if (item.kind === 'barrel') {
       // Explosive red fuel barrel chain reaction + charred shrapnel + scorch crater!
-      this.vfx.spawnExplosion(item.position, 1.35);
+      this.vfx.spawnExplosion(item.position, 1.15, false, false);
       this.vfx.spawnDirectionalDebrisBurst(item.position, hitDir ?? null, 14, 'metal', 14.5, 1.0, 0.7);
       this.vfx.spawnRubblePile(item.position, 1.15, 'metal', getGround, 2);
       this.terrain.addBlastScorch(item.position.x, item.position.z, 5.5);
@@ -1660,7 +1660,7 @@ export class DestructionSystem {
       this.vfx.spawnRubblePile(item.position, 0.95, 'wood', getGround, 2);
       this.audio.playExplosion(dist, 0.42);
     } else if (item.kind === 'tower_leg') {
-      this.vfx.spawnExplosion(item.position, 1.45);
+      this.vfx.spawnExplosion(item.position, 2.8, false, true);
       this.vfx.spawnDirectionalDebrisBurst(item.position, hitDir ?? null, 16, 'metal', 14, 1.2, 1.1);
       this.vfx.spawnRubblePile(item.position, 1.5, 'concrete', getGround, 2);
       this.audio.playExplosion(dist, 1.25);

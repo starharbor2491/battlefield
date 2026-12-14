@@ -13,7 +13,7 @@ import {
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
-import { Team, VehicleType } from './Config';
+import { getAltitudeGravityScale, Team, VehicleType } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
@@ -969,26 +969,27 @@ export class WeaponBallistics {
     damageAllTeams = false,
     isWaterSurface = false,
     onPlayerSuppressed?: (intensity: number) => void,
-    noEntityDamage = false
+    noEntityDamage = false,
+    isDeath = false
   ): void {
-    const scale = fxScaleOverride ?? Math.max(1.25, radius / 6.0);
+    const scale = fxScaleOverride ?? (isDeath ? Math.max(2.8, radius / 6.0) : Math.min(1.35, Math.max(0.55, radius / 12.0)));
     const groundY = this.terrain.getGroundHeightOnly(center.x, center.z);
     const inOpenWater =
       isWaterSurface ||
       (center.y <= this.terrain.waterLevel + 1.1 && this.terrain.waterLevel - groundY > 0.8);
 
     if (inOpenWater) {
-      // Open-water explosive impact: tall frothy white water geyser + clean mist flash (ZERO dirt clods or metal cubes!)
-      const geyserScale = Math.min(4.8, Math.max(1.35, radius / 4.2));
+      // Open-water explosive impact: frothy white water geyser (compact on damage hits, massive towering geyser on naval deaths!)
+      const geyserScale = isDeath ? Math.min(5.2, Math.max(2.6, radius / 4.0)) : Math.min(2.2, Math.max(0.85, radius / 6.5));
       this.tmpBlastOrigin.set(center.x, this.terrain.waterLevel, center.z);
       this.vfx.spawnWaterSplash(this.tmpBlastOrigin, geyserScale);
-      if (scale >= 2.0 || radius >= 10.0) {
-        this.vfx.spawnExplosion(center, Math.min(3.8, scale * 0.78), true);
+      if (isDeath || scale >= 0.95 || radius >= 9.0) {
+        this.vfx.spawnExplosion(center, isDeath ? Math.min(4.2, scale) : Math.min(1.4, scale * 0.82), true, isDeath);
       }
     } else {
-      this.vfx.spawnExplosion(center, scale, false);
+      this.vfx.spawnExplosion(center, scale, false, isDeath);
       if (center.y - groundY < Math.max(14, radius * 0.9)) {
-        this.terrain.addBlastScorch(center.x, center.z, radius * 0.72);
+        this.terrain.addBlastScorch(center.x, center.z, radius * (isDeath ? 0.92 : 0.48));
       }
     }
 
@@ -1105,12 +1106,13 @@ export class WeaponBallistics {
       p.prevPos.copyFrom(p.pos);
 
       // 1. Realistic Aerodynamic Drag, Rocket Motor Boost & Guided Stinger/Javelin Flight Profiles!
+      const altGrav = p.gravity * getAltitudeGravityScale(p.pos.y);
       if (p.kind === 'bullet') {
         // Subtle aerodynamic drag + realistic ballistic gravity curve
         const drag = Math.exp(-0.08 * dt);
         p.vel.x *= drag;
         p.vel.z *= drag;
-        p.vel.y = p.vel.y * drag - p.gravity * dt;
+        p.vel.y = p.vel.y * drag - altGrav * dt;
       } else if (p.kind === 'rocket') {
         // Rocket motor boost acceleration over first 0.45s, then smooth ballistic coast!
         if (p.age < 0.45) {
@@ -1120,7 +1122,7 @@ export class WeaponBallistics {
             p.vel.scaleInPlace(targetSpd / curSpd);
           }
         }
-        p.vel.y -= p.gravity * dt;
+        p.vel.y -= altGrav * dt;
       } else if (p.kind === 'missile') {
         // Guided FIM-92 Stinger IR SAM & FGM-148 Javelin Top-Attack ATGM (with real flare / IR smoke countermeasure spoofing!)
         let targetVeh: HitTargetVehicle | null = null;
@@ -1283,10 +1285,10 @@ export class WeaponBallistics {
               p.vel.scaleInPlace(nextSpd / curSpd);
             }
           }
-          p.vel.y -= p.gravity * dt;
+          p.vel.y -= altGrav * dt;
         }
       } else {
-        p.vel.y -= p.gravity * dt;
+        p.vel.y -= altGrav * dt;
       }
 
       p.pos.x += p.vel.x * dt;

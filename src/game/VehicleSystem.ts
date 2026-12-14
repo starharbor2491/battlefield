@@ -24,6 +24,7 @@ import {
   ACTIVE_MAP,
   AI_HELI_CEILING_LIMIT,
   AI_HELI_CEILING_START,
+  getAltitudeGravityScale,
   HELI_CEILING_LIMIT,
   HELI_CEILING_START,
   HQ_SPAWNS,
@@ -90,6 +91,9 @@ export interface VehicleInstance {
   skidTimer: number;
   hp: number;
   maxHp: number;
+  baseMaxHp: number;
+  playerHpBoosted: boolean;
+  timeSinceDamage: number;
   alive: boolean;
   wreckTimer: number;
   wreckSmoke: { dispose: () => void } | null;
@@ -1619,6 +1623,9 @@ export class VehicleSystem {
       skidTimer: 0,
       hp: type === 'tank' ? 650 : type === 'jet' ? 380 : type === 'helicopter' ? 420 : 280,
       maxHp: type === 'tank' ? 650 : type === 'jet' ? 380 : type === 'helicopter' ? 420 : 280,
+      baseMaxHp: type === 'tank' ? 650 : type === 'jet' ? 380 : type === 'helicopter' ? 420 : 280,
+      playerHpBoosted: false,
+      timeSinceDamage: 99,
       alive: true,
       wreckTimer: 0,
       wreckSmoke: null,
@@ -1632,7 +1639,7 @@ export class VehicleSystem {
       hitboxParts: this.buildCompoundHitboxes(type, turretNode ? turretNode.position.y : 0),
       driverId: null,
       primaryCooldown: 0,
-      primaryReloadTime: type === 'tank' ? 3.2 : type === 'jet' ? 0.055 : type === 'jeep' ? 0.095 : 0.11,
+      primaryReloadTime: type === 'tank' ? 1.6 : type === 'jet' ? 0.055 : type === 'jeep' ? 0.095 : 0.11,
       secondaryCooldown: 0,
       cmCooldown: 0,
       cmActiveTimer: 0,
@@ -1779,7 +1786,7 @@ export class VehicleSystem {
     this.assets.forceUpdateHierarchy(root);
 
     const maxHp = type === 'warship' ? 1450 : type === 'submarine' ? 1050 : 480;
-    const primaryReload = type === 'warship' ? 2.6 : type === 'submarine' ? 3.4 : 0.12;
+    const primaryReload = type === 'warship' ? 1.3 : type === 'submarine' ? 1.7 : 0.12;
     const maxOrd = type === 'submarine' ? 8 : type === 'warship' ? 0 : 0;
 
     const veh: VehicleInstance = {
@@ -1827,6 +1834,9 @@ export class VehicleSystem {
       skidTimer: 0,
       hp: maxHp,
       maxHp,
+      baseMaxHp: maxHp,
+      playerHpBoosted: false,
+      timeSinceDamage: 99,
       alive: true,
       wreckTimer: 0,
       wreckSmoke: null,
@@ -2039,8 +2049,11 @@ export class VehicleSystem {
       suspRoll: 0,
       airborneTime: 0,
       skidTimer: 0,
-      hp: t.maxHp,
-      maxHp: t.maxHp,
+      hp: t.baseMaxHp,
+      maxHp: t.baseMaxHp,
+      baseMaxHp: t.baseMaxHp,
+      playerHpBoosted: false,
+      timeSinceDamage: 99,
       alive: true,
       wreckTimer: 0,
       wreckSmoke: null,
@@ -2123,7 +2136,10 @@ export class VehicleSystem {
     for (const v of this.vehicles) {
       for (const ag of v.animations) ag.stop();
       v.alive = true;
-      v.hp = v.maxHp;
+      v.playerHpBoosted = false;
+      v.maxHp = v.baseMaxHp;
+      v.hp = v.baseMaxHp;
+      v.timeSinceDamage = 99;
       v.team = v.homeTeam;
       v.driverId = null;
       v.wreckTimer = 0;
@@ -2306,6 +2322,7 @@ export class VehicleSystem {
           onHit: (damage, attackerId, weaponName, _hitPos, isRearHit, zoneLabel) => {
             if (!v.alive) return;
             v.hp -= damage;
+            v.timeSinceDamage = 0;
             v.lastAttackerId = attackerId;
             v.lastWeaponName = weaponName;
             this.activeDamageCb?.(v, damage, attackerId, weaponName, isRearHit, zoneLabel);
@@ -2391,7 +2408,7 @@ export class VehicleSystem {
     v.root.rotation.set(0.14, v.yaw, -0.11);
 
     this.tmpFxPos.set(v.position.x, v.position.y + 1.4, v.position.z);
-    v.wreckSmoke = this.vfx.spawnPersistentSmokePlume(this.tmpFxPos, 0.95);
+    v.wreckSmoke = this.vfx.spawnWreckSmokePlume(this.tmpFxPos, 0.95);
 
     // Massive per-class ammo-rack & fuel-tank detonation on EVERY vehicle death!
     const blastRadius =
@@ -2434,16 +2451,16 @@ export class VehicleSystem {
         : 2.2;
     const fxScale =
       v.type === 'warship'
-        ? 5.4
+        ? 5.6
         : v.type === 'submarine'
-        ? 5.0
+        ? 5.2
         : v.type === 'tank' || v.type === 'jet'
-        ? 4.8
+        ? 4.9
         : v.type === 'helicopter'
-        ? 4.4
+        ? 4.5
         : v.type === 'patrol_boat'
-        ? 4.0
-        : 3.8;
+        ? 4.1
+        : 3.9;
 
     const attackerId = v.lastAttackerId ?? v.lastPilotId ?? 'environment';
     const attackerTeam: Team =
@@ -2472,13 +2489,17 @@ export class VehicleSystem {
           this.lastCamPos,
           this.onPlayerShake ?? (() => {}),
           fxScale,
-          false
+          false,
+          false,
+          undefined,
+          false,
+          true
         );
       } finally {
         this.explosionDepth--;
       }
     } else {
-      this.vfx.spawnExplosion(boomPos, fxScale);
+      this.vfx.spawnExplosion(boomPos, fxScale, false, true);
       const camPos = this.scene.activeCamera?.globalPosition;
       const dist = camPos ? Vector3.Distance(boomPos, camPos) : 0;
       this.audio.playExplosion(dist, Math.min(2.6, fxScale));
@@ -2606,6 +2627,7 @@ export class VehicleSystem {
       !isJet && !isHeli && impactSpeed < instaBoomThresh ? Math.min(135, rawSelfDmg) : rawSelfDmg;
 
     v.hp -= selfDmg;
+    v.timeSinceDamage = 0;
     v.lastAttackerId = pilotId;
     v.lastWeaponName = weaponTag;
 
@@ -2615,10 +2637,10 @@ export class VehicleSystem {
       return true;
     }
 
-    // Non-lethal hard high-speed impact: sparks + shock bang!
+    // Non-lethal hard high-speed impact: sparks + compact shock bang!
     this.vfx.spawnImpact(fxPos, Vector3.Up(), 'metal');
     if (impactSpeed >= dmgThresh + 3) {
-      this.vfx.spawnExplosion(fxPos, 0.72);
+      this.vfx.spawnExplosion(fxPos, 0.48, false, false);
       const dist = Vector3.Distance(fxPos, this.lastCamPos);
       this.audio.playExplosion(dist, 0.62);
     }
@@ -3689,6 +3711,7 @@ export class VehicleSystem {
       v.lastAttackerId = v.driverId === 'player' ? 'player' : null;
       v.lastWeaponName = 'DEEP WATER SUBMERSION';
       v.hp -= 210 * dt;
+      v.timeSinceDamage = 0;
       if (v.hp <= 0) {
         this.destroyVehicle(v);
         return;
@@ -4117,7 +4140,8 @@ export class VehicleSystem {
     const fwdSpeed = v.velocity.x * sinY + v.velocity.z * cosY;
     const sideSpeed = v.velocity.x * cosY - v.velocity.z * sinY;
 
-    const gravity = 9.81;
+    const gravScale = getAltitudeGravityScale(v.position.y);
+    const gravity = 9.81 * gravScale;
     const collective = v.flightThrottle * 23.0;
     const agl = Math.max(0, v.position.y - groundY);
     const groundEffect = agl < 9.0 ? 1.0 + 0.18 * (1.0 - agl / 9.0) * (1.0 - agl / 9.0) : 1.0;
@@ -4517,8 +4541,10 @@ export class VehicleSystem {
       const cosAoA = airSpeed > 1.5 ? Math.max(-1, Math.min(1, dotNose / airSpeed)) : 1;
       const sinAoASq = Math.max(0, 1 - cosAoA * cosAoA);
 
-      // (a) Gravity ALWAYS acts (climbing trades kinetic energy for altitude; diving accelerates strongly!)
-      v.velocity.y -= 9.81 * dt;
+      // (a) Gravity decreases smoothly in the upper stratosphere / near-space (1.0g -> 0.14g)
+      const gravScale = getAltitudeGravityScale(v.position.y);
+      const localGrav = 9.81 * gravScale;
+      v.velocity.y -= localGrav * dt;
 
       // (b) Engine thrust strictly along nose forward vector (0 when throttle = 0!)
       const thrustAcc = v.flightThrottle * 31.0;
@@ -4526,12 +4552,12 @@ export class VehicleSystem {
       v.velocity.y += noseY * thrustAcc * dt;
       v.velocity.z += noseZ * thrustAcc * dt;
 
-      // (c) Dynamic-pressure aerodynamic wing lift along wingUp (zero vertical lift when pitched vertical!)
+      // (c) Dynamic-pressure aerodynamic wing lift along wingUp (balanced to local gravity so level flight stays smooth!)
       const qDyn = Math.max(0, Math.min(1.25, (vFwd / 32) * (vFwd / 32)));
-      const rawLift = 9.81 * qDyn * Math.max(-0.3, Math.min(1.0, upY));
+      const rawLift = localGrav * qDyn * Math.max(-0.3, Math.min(1.0, upY));
       const liftAcc =
         upY > 0.05 && v.velocity.y > noseY * vFwd - 0.5
-          ? Math.min(rawLift, 9.81 * Math.max(0, Math.min(1, upY)))
+          ? Math.min(rawLift, localGrav * Math.max(0, Math.min(1, upY)))
           : rawLift;
       v.velocity.x += upX * liftAcc * dt;
       v.velocity.y += upY * liftAcc * dt;
@@ -4657,7 +4683,10 @@ export class VehicleSystem {
       v.wreckSmoke = null;
     }
     v.alive = true;
-    v.hp = v.maxHp;
+    v.playerHpBoosted = false;
+    v.maxHp = v.baseMaxHp;
+    v.hp = v.baseMaxHp;
+    v.timeSinceDamage = 99;
     v.team = v.homeTeam;
     v.driverId = null;
     v.wreckTimer = 0;
@@ -4948,13 +4977,19 @@ export class VehicleSystem {
         }
       }
 
+      // Smooth vehicle armor auto-repair while the player is piloting (starts 3.0s after last hit, +5.5% maxHp/sec!)
+      v.timeSinceDamage += dt;
+      if (v.driverId === 'player' && v.hp < v.maxHp && v.timeSinceDamage > 3.0) {
+        v.hp = Math.min(v.maxHp, v.hp + v.maxHp * 0.055 * dt);
+      }
+
       // Deterministic Rocket / Missile replenishment (Heli Hydra 1.8s, Jet AGM-65 2.4s, Sub VLS 4.5s)
       if (
         (v.type === 'helicopter' || v.type === 'jet' || v.type === 'submarine') &&
         v.rocketsAmmo < v.maxRockets &&
         v.secondaryCooldown <= 0
       ) {
-        const regenSec = v.type === 'submarine' ? 4.5 : v.type === 'jet' ? 2.4 : 1.8;
+        const regenSec = v.type === 'submarine' ? 2.25 : v.type === 'jet' ? 1.2 : 0.9;
         v.rocketRegenTimer += dt;
         if (v.rocketRegenTimer >= regenSec) {
           v.rocketRegenTimer -= regenSec;
