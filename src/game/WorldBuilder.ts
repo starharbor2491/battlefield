@@ -67,6 +67,15 @@ export class WorldBuilder {
   private redBarrelMat!: PBRMaterial;
   private bridgeAsphaltMat!: PBRMaterial;
   private runwayMat: PBRMaterial | null = null;
+  private hangarMat: PBRMaterial | null = null;
+  private hangarLampMat: StandardMaterial | null = null;
+  private hangarPoolMat: StandardMaterial | null = null;
+  private hangarOilMat: PBRMaterial | null = null;
+  private helipadMats = new Map<string, PBRMaterial>();
+  private charredWreckMat: PBRMaterial | null = null;
+  private blastScorchMat: PBRMaterial | null = null;
+  private persistentSharedMats = new Set<unknown>();
+  private persistentSharedTexs = new Set<unknown>();
   private radarBeaconMat: StandardMaterial | null = null;
   private radarBeaconTimer = 0;
 
@@ -422,7 +431,6 @@ export class WorldBuilder {
       this.ambientF15.progress = 0;
       this.ambientF15.root.setEnabled(false);
     }
-    this.runwayMat = null;
     this.radarBeaconMat = null;
     this.clearGeoBatch(this.compoundBrickBatch);
     this.clearGeoBatch(this.compoundConcBatch);
@@ -505,9 +513,11 @@ export class WorldBuilder {
         }
       }
       this.ownedNodes = this.scene.transformNodes.filter((n) => !preNodes.has(n));
-      this.ownedMaterials = this.scene.materials.filter((m) => !preMats.has(m));
+      this.ownedMaterials = this.scene.materials.filter((m) => !preMats.has(m) && !this.persistentSharedMats.has(m));
       const cachedTexSet = new Set<unknown>(this.persistentFoliageTex.values());
-      this.ownedTextures = this.scene.textures.filter((tex) => !preTexs.has(tex) && !cachedTexSet.has(tex));
+      this.ownedTextures = this.scene.textures.filter(
+        (tex) => !preTexs.has(tex) && !cachedTexSet.has(tex) && !this.persistentSharedTexs.has(tex)
+      );
       this.ownedParticles = this.scene.particleSystems.filter((p) => !prePs.has(p));
     }
   }
@@ -1771,144 +1781,153 @@ export class WorldBuilder {
     const runway = MeshBuilder.CreateGround('airfield_runway', { width: 20, height: 112 }, this.scene);
     runway.position.set(obj.x + 12, baseY + 0.08, obj.z - 4);
     runway.rotation.y = dRot;
-    const rwTex = new DynamicTexture('runway_tex', { width: 512, height: 1024 }, this.scene, true);
-    const ctx = getCanvas2DContext(rwTex);
-    // Weathered sun-faded charcoal-grey military asphalt base (kills MS-Paint navy rectangle!)
-    ctx.fillStyle = '#3c4044';
-    ctx.fillRect(0, 0, 512, 1024);
+    if (!this.runwayMat) {
+      const rwTex = new DynamicTexture('runway_tex', { width: 512, height: 1024 }, this.scene, true);
+      const ctx = getCanvas2DContext(rwTex);
+      // Weathered sun-faded charcoal-grey military asphalt base (kills MS-Paint navy rectangle!)
+      ctx.fillStyle = '#3c4044';
+      ctx.fillRect(0, 0, 512, 1024);
 
-    let rSeed = 77311;
-    const rRnd = () => {
-      rSeed = (rSeed * 1664525 + 1013904223) >>> 0;
-      return rSeed / 4294967296;
-    };
-    // Subtle dusty gravel apron border feathering along runway edges
-    const edgeL = ctx.createLinearGradient(0, 0, 28, 0);
-    edgeL.addColorStop(0, 'rgba(94, 88, 76, 0.72)');
-    edgeL.addColorStop(1, 'rgba(94, 88, 76, 0)');
-    ctx.fillStyle = edgeL;
-    ctx.fillRect(0, 0, 28, 1024);
-    const edgeR = ctx.createLinearGradient(512, 0, 484, 0);
-    edgeR.addColorStop(0, 'rgba(94, 88, 76, 0.72)');
-    edgeR.addColorStop(1, 'rgba(94, 88, 76, 0)');
-    ctx.fillStyle = edgeR;
-    ctx.fillRect(484, 0, 28, 1024);
+      let rSeed = 77311;
+      const rRnd = () => {
+        rSeed = (rSeed * 1664525 + 1013904223) >>> 0;
+        return rSeed / 4294967296;
+      };
+      // Subtle dusty gravel apron border feathering along runway edges
+      const edgeL = ctx.createLinearGradient(0, 0, 28, 0);
+      edgeL.addColorStop(0, 'rgba(94, 88, 76, 0.72)');
+      edgeL.addColorStop(1, 'rgba(94, 88, 76, 0)');
+      ctx.fillStyle = edgeL;
+      ctx.fillRect(0, 0, 28, 1024);
+      const edgeR = ctx.createLinearGradient(512, 0, 484, 0);
+      edgeR.addColorStop(0, 'rgba(94, 88, 76, 0.72)');
+      edgeR.addColorStop(1, 'rgba(94, 88, 76, 0)');
+      ctx.fillStyle = edgeR;
+      ctx.fillRect(484, 0, 28, 1024);
 
-    // Asphalt aggregate grit & tonal concrete paving slab joints
-    for (let i = 0; i < 4200; i++) {
-      const v = 44 + Math.floor(rRnd() * 34);
-      ctx.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
-      ctx.fillRect(rRnd() * 512, rRnd() * 1024, 2 + rRnd() * 5, 2 + rRnd() * 6);
-    }
-    ctx.strokeStyle = 'rgba(22, 24, 26, 0.42)';
-    ctx.lineWidth = 2;
-    for (let y = 64; y < 1024; y += 64) {
-      ctx.beginPath(); ctx.moveTo(14, y); ctx.lineTo(498, y); ctx.stroke();
-    }
-    for (let x = 128; x < 512; x += 128) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 1024); ctx.stroke();
-    }
-    // Weathered tar-sealed surface cracks
-    ctx.strokeStyle = 'rgba(16, 18, 20, 0.55)';
-    ctx.lineWidth = 1.6;
-    for (let c = 0; c < 28; c++) {
-      let cx = 40 + rRnd() * 432;
-      let cy = 30 + rRnd() * 960;
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      for (let s = 0; s < 5; s++) {
-        cx += (rRnd() - 0.5) * 34;
-        cy += (rRnd() - 0.5) * 42;
-        ctx.lineTo(cx, cy);
+      // Asphalt aggregate grit & tonal concrete paving slab joints
+      for (let i = 0; i < 4200; i++) {
+        const v = 44 + Math.floor(rRnd() * 34);
+        ctx.fillStyle = `rgb(${v},${v + 1},${v + 2})`;
+        ctx.fillRect(rRnd() * 512, rRnd() * 1024, 2 + rRnd() * 5, 2 + rRnd() * 6);
       }
-      ctx.stroke();
-    }
-
-    // Faded chipped NATO runway markings: edge stripes, centerline dashes, piano-key thresholds, aiming blocks & 09/27 stencils
-    ctx.fillStyle = 'rgba(208, 206, 198, 0.82)';
-    ctx.fillRect(32, 0, 10, 1024);
-    ctx.fillRect(470, 0, 10, 1024);
-    for (let y = 138; y < 884; y += 84) ctx.fillRect(249, y, 14, 46);
-    for (let x = 68; x <= 418; x += 42) {
-      if (Math.abs(x - 243) < 28) continue;
-      ctx.fillRect(x, 22, 22, 68);
-      ctx.fillRect(x, 934, 22, 68);
-    }
-    // Aiming-point touchdown blocks
-    ctx.fillRect(128, 210, 44, 72);
-    ctx.fillRect(340, 210, 44, 72);
-    ctx.fillRect(128, 742, 44, 72);
-    ctx.fillRect(340, 742, 44, 72);
-
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.font = '900 54px "Arial Narrow", sans-serif';
-    // North threshold (y=134 -> +Z): rotated 180 deg so pilots approaching from north read "27" right-side-up!
-    ctx.save();
-    ctx.translate(256, 134);
-    ctx.rotate(Math.PI);
-    ctx.fillText('27', 0, 0);
-    ctx.restore();
-    // South threshold (y=890 -> -Z): upright so pilots approaching from south looking +Z read "09" right-side-up!
-    ctx.fillText('09', 256, 890);
-
-    // Heavy dark rubber touchdown tire skid marks in BOTH landing zones (instant photorealism!)
-    for (const tzY of [235, 765]) {
-      for (let k = 0; k < 55; k++) {
-        const sx = 256 + (rRnd() - 0.5) * 165;
-        const sy = tzY + (rRnd() - 0.5) * 135;
-        const sh = 50 + rRnd() * 110;
-        const g = ctx.createLinearGradient(sx, sy - sh * 0.5, sx, sy + sh * 0.5);
-        g.addColorStop(0, 'rgba(18, 19, 21, 0)');
-        g.addColorStop(0.5, `rgba(18, 19, 21, ${(0.12 + rRnd() * 0.22).toFixed(2)})`);
-        g.addColorStop(1, 'rgba(18, 19, 21, 0)');
-        ctx.fillStyle = g;
-        ctx.fillRect(sx, sy - sh * 0.5, 4 + rRnd() * 10, sh);
+      ctx.strokeStyle = 'rgba(22, 24, 26, 0.42)';
+      ctx.lineWidth = 2;
+      for (let y = 64; y < 1024; y += 64) {
+        ctx.beginPath(); ctx.moveTo(14, y); ctx.lineTo(498, y); ctx.stroke();
       }
-    }
-    // Fine wear speckles breaking up fresh paint lines
-    for (let i = 0; i < 650; i++) {
-      ctx.fillStyle = 'rgba(60, 64, 68, 0.45)';
-      ctx.fillRect(rRnd() * 512, rRnd() * 1024, 3 + rRnd() * 6, 3 + rRnd() * 5);
-    }
+      for (let x = 128; x < 512; x += 128) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, 1024); ctx.stroke();
+      }
+      // Weathered tar-sealed surface cracks
+      ctx.strokeStyle = 'rgba(16, 18, 20, 0.55)';
+      ctx.lineWidth = 1.6;
+      for (let c = 0; c < 28; c++) {
+        let cx = 40 + rRnd() * 432;
+        let cy = 30 + rRnd() * 960;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        for (let s = 0; s < 5; s++) {
+          cx += (rRnd() - 0.5) * 34;
+          cy += (rRnd() - 0.5) * 42;
+          ctx.lineTo(cx, cy);
+        }
+        ctx.stroke();
+      }
 
-    rwTex.update();
-    const rwMat = new PBRMaterial('runway_mat', this.scene);
-    rwMat.albedoTexture = rwTex;
-    rwMat.bumpTexture = this.assets.textures.asphaltNor;
-    rwMat.bumpTexture.level = 0.62;
-    rwMat.metallic = 0.04;
-    rwMat.roughness = 0.88;
-    rwMat.specularIntensity = 0.16;
-    this.runwayMat = rwMat;
-    runway.material = rwMat;
+      // Faded chipped NATO runway markings: edge stripes, centerline dashes, piano-key thresholds, aiming blocks & 09/27 stencils
+      ctx.fillStyle = 'rgba(208, 206, 198, 0.82)';
+      ctx.fillRect(32, 0, 10, 1024);
+      ctx.fillRect(470, 0, 10, 1024);
+      for (let y = 138; y < 884; y += 84) ctx.fillRect(249, y, 14, 46);
+      for (let x = 68; x <= 418; x += 42) {
+        if (Math.abs(x - 243) < 28) continue;
+        ctx.fillRect(x, 22, 22, 68);
+        ctx.fillRect(x, 934, 22, 68);
+      }
+      // Aiming-point touchdown blocks
+      ctx.fillRect(128, 210, 44, 72);
+      ctx.fillRect(340, 210, 44, 72);
+      ctx.fillRect(128, 742, 44, 72);
+      ctx.fillRect(340, 742, 44, 72);
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.font = '900 54px "Arial Narrow", sans-serif';
+      // North threshold (y=134 -> +Z): rotated 180 deg so pilots approaching from north read "27" right-side-up!
+      ctx.save();
+      ctx.translate(256, 134);
+      ctx.rotate(Math.PI);
+      ctx.fillText('27', 0, 0);
+      ctx.restore();
+      // South threshold (y=890 -> -Z): upright so pilots approaching from south looking +Z read "09" right-side-up!
+      ctx.fillText('09', 256, 890);
+
+      // Heavy dark rubber touchdown tire skid marks in BOTH landing zones (instant photorealism!)
+      for (const tzY of [235, 765]) {
+        for (let k = 0; k < 55; k++) {
+          const sx = 256 + (rRnd() - 0.5) * 165;
+          const sy = tzY + (rRnd() - 0.5) * 135;
+          const sh = 50 + rRnd() * 110;
+          const g = ctx.createLinearGradient(sx, sy - sh * 0.5, sx, sy + sh * 0.5);
+          g.addColorStop(0, 'rgba(18, 19, 21, 0)');
+          g.addColorStop(0.5, `rgba(18, 19, 21, ${(0.12 + rRnd() * 0.22).toFixed(2)})`);
+          g.addColorStop(1, 'rgba(18, 19, 21, 0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(sx, sy - sh * 0.5, 4 + rRnd() * 10, sh);
+        }
+      }
+      // Fine wear speckles breaking up fresh paint lines
+      for (let i = 0; i < 650; i++) {
+        ctx.fillStyle = 'rgba(60, 64, 68, 0.45)';
+        ctx.fillRect(rRnd() * 512, rRnd() * 1024, 3 + rRnd() * 6, 3 + rRnd() * 5);
+      }
+
+      rwTex.update();
+      const rwMat = new PBRMaterial('runway_mat', this.scene);
+      rwMat.albedoTexture = rwTex;
+      rwMat.bumpTexture = this.assets.textures.asphaltNor;
+      rwMat.bumpTexture.level = 0.62;
+      rwMat.metallic = 0.04;
+      rwMat.roughness = 0.88;
+      rwMat.specularIntensity = 0.16;
+      this.runwayMat = rwMat;
+      this.persistentSharedMats.add(rwMat);
+      this.persistentSharedTexs.add(rwTex);
+    }
+    runway.material = this.runwayMat;
     runway.receiveShadows = true;
     runway.freezeWorldMatrix();
 
-    // Corrugated steel panel texture for Airfield Hangar
-    const corrTex = new DynamicTexture('hangar_corrugated', 256, this.scene, false);
-    const cctx = corrTex.getContext();
-    for (let x = 0; x < 256; x += 8) {
-      cctx.fillStyle = x % 16 === 0 ? '#485057' : '#353c42';
-      cctx.fillRect(x, 0, 8, 256);
-    }
-    cctx.fillStyle = 'rgba(20, 24, 28, 0.42)';
-    for (let y = 0; y < 256; y += 64) cctx.fillRect(0, y, 256, 3);
-    corrTex.update();
-    corrTex.wrapU = Texture.WRAP_ADDRESSMODE;
-    corrTex.wrapV = Texture.WRAP_ADDRESSMODE;
-    corrTex.uScale = 5;
-    corrTex.vScale = 3;
+    // Corrugated steel panel texture for Airfield Hangar (cached persistently across map switches!)
+    if (!this.hangarMat) {
+      const corrTex = new DynamicTexture('hangar_corrugated', 256, this.scene, false);
+      const cctx = corrTex.getContext();
+      for (let x = 0; x < 256; x += 8) {
+        cctx.fillStyle = x % 16 === 0 ? '#485057' : '#353c42';
+        cctx.fillRect(x, 0, 8, 256);
+      }
+      cctx.fillStyle = 'rgba(20, 24, 28, 0.42)';
+      for (let y = 0; y < 256; y += 64) cctx.fillRect(0, y, 256, 3);
+      corrTex.update();
+      corrTex.wrapU = Texture.WRAP_ADDRESSMODE;
+      corrTex.wrapV = Texture.WRAP_ADDRESSMODE;
+      corrTex.uScale = 5;
+      corrTex.vScale = 3;
 
-    const hangarMat = new PBRMaterial('hangar_steel_pbr', this.scene);
-    hangarMat.albedoTexture = corrTex;
-    hangarMat.bumpTexture = this.assets.textures.steelNor;
-    hangarMat.bumpTexture.level = 0.45;
-    hangarMat.metallic = 0.34;
-    hangarMat.roughness = 0.64;
-    hangarMat.specularIntensity = 0.45;
-    hangarMat.emissiveColor = new Color3(0.025, 0.020, 0.014);
-    hangarMat.backFaceCulling = false;
+      const hm = new PBRMaterial('hangar_steel_pbr', this.scene);
+      hm.albedoTexture = corrTex;
+      hm.bumpTexture = this.assets.textures.steelNor;
+      hm.bumpTexture.level = 0.45;
+      hm.metallic = 0.34;
+      hm.roughness = 0.64;
+      hm.specularIntensity = 0.45;
+      hm.emissiveColor = new Color3(0.025, 0.020, 0.014);
+      hm.backFaceCulling = false;
+      this.hangarMat = hm;
+      this.persistentSharedMats.add(hm);
+      this.persistentSharedTexs.add(corrTex);
+    }
+    const hangarMat = this.hangarMat;
 
     const hangarRoot = new TransformNode('airfield_hangar', this.scene);
     hangarRoot.position.set(obj.x - 16, baseY, obj.z - 6);
@@ -1974,33 +1993,44 @@ export class WorldBuilder {
     }
 
     // Warm glowing sodium high-bay lamps suspended along hangar interior ceiling ridge (facing DOWN!)
-    const lampMat = new StandardMaterial('hangar_sodium_lamp_mat', this.scene);
-    lampMat.emissiveColor = new Color3(2.15, 1.48, 0.62);
-    lampMat.diffuseColor = Color3.Black();
-    lampMat.disableLighting = true;
-    lampMat.backFaceCulling = false;
+    if (!this.hangarLampMat) {
+      const lm = new StandardMaterial('hangar_sodium_lamp_mat', this.scene);
+      lm.emissiveColor = new Color3(2.15, 1.48, 0.62);
+      lm.diffuseColor = Color3.Black();
+      lm.disableLighting = true;
+      lm.backFaceCulling = false;
+      this.hangarLampMat = lm;
+      this.persistentSharedMats.add(lm);
+    }
+    const lampMat = this.hangarLampMat;
 
     // Soft warm amber light pools projected on the concrete floor directly beneath each sodium high-bay lamp
-    const glowTex = new DynamicTexture('hangar_lamp_pool_tex', 128, this.scene, false);
-    const gctx = getCanvas2DContext(glowTex);
-    gctx.clearRect(0, 0, 128, 128);
-    const radG = gctx.createRadialGradient(64, 64, 4, 64, 64, 62);
-    radG.addColorStop(0, 'rgba(255, 198, 108, 0.34)');
-    radG.addColorStop(0.52, 'rgba(255, 174, 82, 0.14)');
-    radG.addColorStop(1, 'rgba(255, 152, 64, 0)');
-    gctx.fillStyle = radG;
-    gctx.fillRect(0, 0, 128, 128);
-    glowTex.hasAlpha = true;
-    glowTex.update();
+    if (!this.hangarPoolMat) {
+      const glowTex = new DynamicTexture('hangar_lamp_pool_tex', 128, this.scene, false);
+      const gctx = getCanvas2DContext(glowTex);
+      gctx.clearRect(0, 0, 128, 128);
+      const radG = gctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+      radG.addColorStop(0, 'rgba(255, 198, 108, 0.34)');
+      radG.addColorStop(0.52, 'rgba(255, 174, 82, 0.14)');
+      radG.addColorStop(1, 'rgba(255, 152, 64, 0)');
+      gctx.fillStyle = radG;
+      gctx.fillRect(0, 0, 128, 128);
+      glowTex.hasAlpha = true;
+      glowTex.update();
 
-    const poolMat = new StandardMaterial('hangar_lamp_pool_mat', this.scene);
-    poolMat.emissiveTexture = glowTex;
-    poolMat.opacityTexture = glowTex;
-    poolMat.diffuseColor = Color3.Black();
-    poolMat.disableLighting = true;
-    poolMat.backFaceCulling = false;
-    poolMat.needDepthPrePass = false;
-    poolMat.alphaMode = 2; // ALPHA_ADD
+      const pm = new StandardMaterial('hangar_lamp_pool_mat', this.scene);
+      pm.emissiveTexture = glowTex;
+      pm.opacityTexture = glowTex;
+      pm.diffuseColor = Color3.Black();
+      pm.disableLighting = true;
+      pm.backFaceCulling = false;
+      pm.needDepthPrePass = false;
+      pm.alphaMode = 2; // ALPHA_ADD
+      this.hangarPoolMat = pm;
+      this.persistentSharedMats.add(pm);
+      this.persistentSharedTexs.add(glowTex);
+    }
+    const poolMat = this.hangarPoolMat;
 
     const lampParts: Mesh[] = [];
     const poolParts: Mesh[] = [];
@@ -2054,38 +2084,44 @@ export class WorldBuilder {
     }
 
     // Feathered irregular dark aviation oil/grease stains on concrete hangar floor (zero flat geometric circles!)
-    const oilTex = new DynamicTexture('hangar_oil_tex', 128, this.scene, false);
-    const octx = getCanvas2DContext(oilTex);
-    octx.clearRect(0, 0, 128, 128);
-    let oSeed = 19381;
-    const oRnd = () => {
-      oSeed = (oSeed * 1664525 + 1013904223) >>> 0;
-      return oSeed / 4294967296;
-    };
-    for (let b = 0; b < 14; b++) {
-      const bx = 64 + (oRnd() - 0.5) * 34;
-      const by = 64 + (oRnd() - 0.5) * 34;
-      const br = 12 + oRnd() * 24;
-      const og = octx.createRadialGradient(bx, by, 2, bx, by, br);
-      og.addColorStop(0, `rgba(14, 15, 16, ${(0.24 + oRnd() * 0.22).toFixed(2)})`);
-      og.addColorStop(0.58, `rgba(22, 23, 24, ${(0.12 + oRnd() * 0.10).toFixed(2)})`);
-      og.addColorStop(1, 'rgba(22, 23, 24, 0)');
-      octx.fillStyle = og;
-      octx.beginPath();
-      octx.arc(bx, by, br, 0, Math.PI * 2);
-      octx.fill();
-    }
-    oilTex.hasAlpha = true;
-    oilTex.update();
+    if (!this.hangarOilMat) {
+      const oilTex = new DynamicTexture('hangar_oil_tex', 128, this.scene, false);
+      const octx = getCanvas2DContext(oilTex);
+      octx.clearRect(0, 0, 128, 128);
+      let oSeed = 19381;
+      const oRnd = () => {
+        oSeed = (oSeed * 1664525 + 1013904223) >>> 0;
+        return oSeed / 4294967296;
+      };
+      for (let b = 0; b < 14; b++) {
+        const bx = 64 + (oRnd() - 0.5) * 34;
+        const by = 64 + (oRnd() - 0.5) * 34;
+        const br = 12 + oRnd() * 24;
+        const og = octx.createRadialGradient(bx, by, 2, bx, by, br);
+        og.addColorStop(0, `rgba(14, 15, 16, ${(0.24 + oRnd() * 0.22).toFixed(2)})`);
+        og.addColorStop(0.58, `rgba(22, 23, 24, ${(0.12 + oRnd() * 0.10).toFixed(2)})`);
+        og.addColorStop(1, 'rgba(22, 23, 24, 0)');
+        octx.fillStyle = og;
+        octx.beginPath();
+        octx.arc(bx, by, br, 0, Math.PI * 2);
+        octx.fill();
+      }
+      oilTex.hasAlpha = true;
+      oilTex.update();
 
-    const oilMat = new PBRMaterial('hangar_oil_stain_mat', this.scene);
-    oilMat.albedoTexture = oilTex;
-    oilMat.useAlphaFromAlbedoTexture = true;
-    oilMat.transparencyMode = PBRMaterial.MATERIAL_ALPHABLEND;
-    oilMat.metallic = 0.04;
-    oilMat.roughness = 0.58;
-    oilMat.specularIntensity = 0.18;
-    oilMat.maxSimultaneousLights = 2;
+      const om = new PBRMaterial('hangar_oil_stain_mat', this.scene);
+      om.albedoTexture = oilTex;
+      om.useAlphaFromAlbedoTexture = true;
+      om.transparencyMode = PBRMaterial.MATERIAL_ALPHABLEND;
+      om.metallic = 0.04;
+      om.roughness = 0.58;
+      om.specularIntensity = 0.18;
+      om.maxSimultaneousLights = 2;
+      this.hangarOilMat = om;
+      this.persistentSharedMats.add(om);
+      this.persistentSharedTexs.add(oilTex);
+    }
+    const oilMat = this.hangarOilMat;
     const oilParts: Mesh[] = [];
     for (const [ox, oz, rad, rot] of [
       [-1.5, -2.8, 2.8, 0.4],
@@ -3058,54 +3094,60 @@ export class WorldBuilder {
         this.scene
       );
       pad.position.set(padX, padY + 0.04, padZ);
-      const padTex = new DynamicTexture(`helipad_tex_${hq.team}`, 512, this.scene, true);
-      const ctx = getCanvas2DContext(padTex);
-      ctx.fillStyle = '#383d42';
-      ctx.fillRect(0, 0, 512, 512);
-      // Weathered concrete grit, expansion seams & rotor-wash exhaust scorch ring
-      let hs = hq.team === 'US' ? 19283 : 98213;
-      const hr = () => { hs = (hs * 1664525 + 1013904223) >>> 0; return hs / 4294967296; };
-      for (let i = 0; i < 1800; i++) {
-        const v = 42 + Math.floor(hr() * 34);
-        ctx.fillStyle = `rgb(${v},${v + 2},${v + 3})`;
-        ctx.fillRect(hr() * 512, hr() * 512, 3 + hr() * 7, 3 + hr() * 7);
+      let padMat = this.helipadMats.get(hq.team);
+      if (!padMat) {
+        const padTex = new DynamicTexture(`helipad_tex_${hq.team}`, 512, this.scene, true);
+        const ctx = getCanvas2DContext(padTex);
+        ctx.fillStyle = '#383d42';
+        ctx.fillRect(0, 0, 512, 512);
+        // Weathered concrete grit, expansion seams & rotor-wash exhaust scorch ring
+        let hs = hq.team === 'US' ? 19283 : 98213;
+        const hr = () => { hs = (hs * 1664525 + 1013904223) >>> 0; return hs / 4294967296; };
+        for (let i = 0; i < 1800; i++) {
+          const v = 42 + Math.floor(hr() * 34);
+          ctx.fillStyle = `rgb(${v},${v + 2},${v + 3})`;
+          ctx.fillRect(hr() * 512, hr() * 512, 3 + hr() * 7, 3 + hr() * 7);
+        }
+        ctx.strokeStyle = 'rgba(20, 22, 24, 0.42)';
+        ctx.lineWidth = 3;
+        for (let p = 128; p < 512; p += 128) {
+          ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, 512); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(512, p); ctx.stroke();
+        }
+        // Subtle rotor-wash oil ring
+        const sg = ctx.createRadialGradient(256, 256, 30, 256, 256, 175);
+        sg.addColorStop(0, 'rgba(16, 18, 20, 0.28)');
+        sg.addColorStop(1, 'rgba(16, 18, 20, 0)');
+        ctx.fillStyle = sg;
+        ctx.fillRect(0, 0, 512, 512);
+        // Crisp military amber safety circle, inner dashed ring & stencil H
+        ctx.strokeStyle = 'rgba(232, 174, 38, 0.88)';
+        ctx.lineWidth = 18;
+        ctx.beginPath();
+        ctx.arc(256, 256, 212, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([20, 14]);
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(256, 256, 182, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = 'rgba(232, 174, 38, 0.88)';
+        ctx.fillRect(166, 140, 34, 232);
+        ctx.fillRect(312, 140, 34, 232);
+        ctx.fillRect(166, 236, 180, 38);
+        padTex.update();
+        padMat = new PBRMaterial(`helipad_mat_${hq.team}`, this.scene);
+        padMat.albedoTexture = padTex;
+        padMat.bumpTexture = this.assets.textures.concreteNor;
+        padMat.bumpTexture.level = 0.55;
+        padMat.metallic = 0.04;
+        padMat.roughness = 0.86;
+        padMat.maxSimultaneousLights = 2;
+        this.helipadMats.set(hq.team, padMat);
+        this.persistentSharedMats.add(padMat);
+        this.persistentSharedTexs.add(padTex);
       }
-      ctx.strokeStyle = 'rgba(20, 22, 24, 0.42)';
-      ctx.lineWidth = 3;
-      for (let p = 128; p < 512; p += 128) {
-        ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, 512); ctx.stroke();
-        ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(512, p); ctx.stroke();
-      }
-      // Subtle rotor-wash oil ring
-      const sg = ctx.createRadialGradient(256, 256, 30, 256, 256, 175);
-      sg.addColorStop(0, 'rgba(16, 18, 20, 0.28)');
-      sg.addColorStop(1, 'rgba(16, 18, 20, 0)');
-      ctx.fillStyle = sg;
-      ctx.fillRect(0, 0, 512, 512);
-      // Crisp military amber safety circle, inner dashed ring & stencil H
-      ctx.strokeStyle = 'rgba(232, 174, 38, 0.88)';
-      ctx.lineWidth = 18;
-      ctx.beginPath();
-      ctx.arc(256, 256, 212, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([20, 14]);
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.arc(256, 256, 182, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.fillStyle = 'rgba(232, 174, 38, 0.88)';
-      ctx.fillRect(166, 140, 34, 232);
-      ctx.fillRect(312, 140, 34, 232);
-      ctx.fillRect(166, 236, 180, 38);
-      padTex.update();
-      const padMat = new PBRMaterial(`helipad_mat_${hq.team}`, this.scene);
-      padMat.albedoTexture = padTex;
-      padMat.bumpTexture = this.assets.textures.concreteNor;
-      padMat.bumpTexture.level = 0.55;
-      padMat.metallic = 0.04;
-      padMat.roughness = 0.86;
-      padMat.maxSimultaneousLights = 2;
       pad.material = padMat;
       pad.receiveShadows = true;
       pad.freezeWorldMatrix();
@@ -5060,33 +5102,44 @@ export class WorldBuilder {
       { x: OBJECTIVES[6].x + 24, z: OBJECTIVES[6].z - 24, rotY: 2.25 },
     ];
 
-    const charredMat = new PBRMaterial('bf_charred_wreck_pbr', this.scene);
-    charredMat.albedoTexture = this.assets.textures.steelDiff;
-    charredMat.bumpTexture = this.assets.textures.armorNor;
-    charredMat.bumpTexture.level = 0.9;
-    charredMat.albedoColor = new Color3(0.055, 0.052, 0.048);
-    charredMat.metallic = 0.36;
-    charredMat.roughness = 0.88;
-    charredMat.emissiveColor = new Color3(0.012, 0.003, 0.0);
+    if (!this.charredWreckMat) {
+      const cm = new PBRMaterial('bf_charred_wreck_pbr', this.scene);
+      cm.albedoTexture = this.assets.textures.steelDiff;
+      cm.bumpTexture = this.assets.textures.armorNor;
+      cm.bumpTexture.level = 0.9;
+      cm.albedoColor = new Color3(0.055, 0.052, 0.048);
+      cm.metallic = 0.36;
+      cm.roughness = 0.88;
+      cm.emissiveColor = new Color3(0.012, 0.003, 0.0);
+      this.charredWreckMat = cm;
+      this.persistentSharedMats.add(cm);
+    }
+    const charredMat = this.charredWreckMat;
 
-    const scorchTex = new DynamicTexture('bf_blast_scorch_tex', 128, this.scene, false);
-    const sctx = getCanvas2DContext(scorchTex);
-    const sg = sctx.createRadialGradient(64, 64, 6, 64, 64, 60);
-    sg.addColorStop(0.0, 'rgba(14, 12, 10, 0.92)');
-    sg.addColorStop(0.55, 'rgba(26, 22, 18, 0.62)');
-    sg.addColorStop(1.0, 'rgba(26, 22, 18, 0.0)');
-    sctx.fillStyle = sg;
-    sctx.fillRect(0, 0, 128, 128);
-    scorchTex.hasAlpha = true;
-    scorchTex.update();
+    if (!this.blastScorchMat) {
+      const scorchTex = new DynamicTexture('bf_blast_scorch_tex', 128, this.scene, false);
+      const sctx = getCanvas2DContext(scorchTex);
+      const sg = sctx.createRadialGradient(64, 64, 6, 64, 64, 60);
+      sg.addColorStop(0.0, 'rgba(14, 12, 10, 0.92)');
+      sg.addColorStop(0.55, 'rgba(26, 22, 18, 0.62)');
+      sg.addColorStop(1.0, 'rgba(26, 22, 18, 0.0)');
+      sctx.fillStyle = sg;
+      sctx.fillRect(0, 0, 128, 128);
+      scorchTex.hasAlpha = true;
+      scorchTex.update();
 
-    const scorchMat = new PBRMaterial('bf_blast_scorch_pbr', this.scene);
-    scorchMat.albedoTexture = scorchTex;
-    scorchMat.useAlphaFromAlbedoTexture = true;
-    scorchMat.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
-    scorchMat.metallic = 0.0;
-    scorchMat.roughness = 0.98;
-    scorchMat.zOffset = -2;
+      const sm = new PBRMaterial('bf_blast_scorch_pbr', this.scene);
+      sm.albedoTexture = scorchTex;
+      sm.useAlphaFromAlbedoTexture = true;
+      sm.transparencyMode = PBRMaterial.PBRMATERIAL_ALPHABLEND;
+      sm.metallic = 0.0;
+      sm.roughness = 0.98;
+      sm.zOffset = -2;
+      this.blastScorchMat = sm;
+      this.persistentSharedMats.add(sm);
+      this.persistentSharedTexs.add(scorchTex);
+    }
+    const scorchMat = this.blastScorchMat;
 
     const wreckParts: Mesh[] = [];
     const scorchParts: Mesh[] = [];

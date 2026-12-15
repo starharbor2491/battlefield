@@ -185,6 +185,15 @@ export class AssetManager {
         for (const lgt of container.lights.slice()) lgt.dispose();
         container.lights.length = 0;
         this.upgradeMaterials(key, container);
+        if (key === 'soldier_us') {
+          const stripRe = /thumb|index|middle|ring|pinky|toe/i;
+          for (const ag of container.animationGroups) {
+            const toStrip = ag.targetedAnimations.filter((ta) => stripRe.test(ta.target?.name ?? ''));
+            for (let ti = 0; ti < toStrip.length; ti++) {
+              ag.removeTargetedAnimation(toStrip[ti].animation);
+            }
+          }
+        }
         this.containers.set(key, container);
         this.loadedCount++;
       } catch (err) {
@@ -515,14 +524,19 @@ export class AssetManager {
   /**
    * Instantiates a loaded 3D asset cleanly into the scene with independent transform/skeleton/animations.
    */
-  public instantiate(key: string, namePrefix: string, cloneMaterials = false): InstantiatedAsset | null {
+  public instantiate(
+    key: string,
+    namePrefix: string,
+    cloneMaterials = false,
+    doNotInstantiate = cloneMaterials
+  ): InstantiatedAsset | null {
     const container = this.containers.get(key);
     if (!container) return null;
 
     const inst = container.instantiateModelsToScene(
       (sourceName) => `${namePrefix}_${sourceName}`,
       cloneMaterials,
-      { doNotInstantiate: cloneMaterials }
+      { doNotInstantiate }
     );
 
     const root = new TransformNode(`${namePrefix}_root`, this.scene);

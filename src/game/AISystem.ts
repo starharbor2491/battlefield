@@ -103,7 +103,7 @@ export class AISystem {
   private aiFrameCounter = 0;
   private sepCellHeads = new Int16Array(64 * 64);
   private sepBotNext = new Int16Array(128);
-  private nextBridgeTable = new Map<string, BridgeDef>();
+  private nextBridgeTable = new Map<IslandId, Map<IslandId, BridgeDef>>();
   private muzzleMat: StandardMaterial;
   private muzzleMaster: Mesh;
   private botGunMat: PBRMaterial;
@@ -277,6 +277,8 @@ export class AISystem {
       adj.get(b.to)?.push({ next: b.from, bridge: b });
     }
     for (const start of ISLAND_DEFS) {
+      const row = new Map<IslandId, BridgeDef>();
+      this.nextBridgeTable.set(start.id, row);
       const visited = new Set<IslandId>([start.id]);
       const queue: Array<{ node: IslandId; firstBridge: BridgeDef | null }> = [{ node: start.id, firstBridge: null }];
       while (queue.length > 0) {
@@ -285,7 +287,7 @@ export class AISystem {
           if (visited.has(edge.next)) continue;
           visited.add(edge.next);
           const first = cur.firstBridge ?? edge.bridge;
-          this.nextBridgeTable.set(`${start.id}->${edge.next}`, first);
+          row.set(edge.next, first);
           queue.push({ node: edge.next, firstBridge: first });
         }
       }
@@ -581,7 +583,7 @@ export class AISystem {
   }
 
   private createBot(id: string, name: string, team: Team, classId: ClassId, idx: number): void {
-    const inst = this.assets.instantiate('soldier_us', id, true);
+    const inst = this.assets.instantiate('soldier_us', id, false, true);
     const root = new TransformNode(`${id}_master`, this.scene);
 
     let idleAnim: AnimationGroup | null = null;
@@ -623,7 +625,6 @@ export class AISystem {
         m.receiveShadows = true;
         m.alwaysSelectAsActiveMesh = false;
         if (m instanceof Mesh && m.getTotalVertices() > 0) {
-          const oldMat = m.material;
           const lname = m.name.toLowerCase();
           if (lname.includes('visor') && visorMat) {
             m.material = visorMat;
@@ -635,19 +636,11 @@ export class AISystem {
               this.botShadowCasters.push(m);
             }
           }
-          if (oldMat && oldMat !== m.material) {
-            oldMat.dispose(false, false);
-          }
         }
       }
 
-      const stripRe = /thumb|index|middle|ring|pinky|toe/i;
       for (const ag of inst.animationGroups) {
         ag.stop();
-        const toStrip = ag.targetedAnimations.filter((ta) => stripRe.test(ta.target?.name ?? ''));
-        for (let ti = 0; ti < toStrip.length; ti++) {
-          ag.removeTargetedAnimation(toStrip[ti].animation);
-        }
         const ln = ag.name.toLowerCase();
         if (ln.includes('idle')) idleAnim = ag;
         else if (ln.includes('walk')) walkAnim = ag;
@@ -836,7 +829,7 @@ export class AISystem {
       return out.copyFrom(dest);
     }
 
-    const bridge = this.nextBridgeTable.get(`${curIsl.id}->${dstIsl.id}`);
+    const bridge = this.nextBridgeTable.get(curIsl.id)?.get(dstIsl.id);
     if (!bridge) {
       return out.copyFrom(dest);
     }

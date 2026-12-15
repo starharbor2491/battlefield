@@ -2258,10 +2258,12 @@ export class VehicleSystem {
       const limit = isNavalVehicle(v.type) ? Math.max(maxHullDist, 9.5) : maxHullDist;
       const dy = Math.abs(pos.y - v.position.y);
       if (dy > Math.max(5.5, v.height + 3.2)) continue;
-      const cosY = Math.cos(v.yaw);
-      const sinY = Math.sin(v.yaw);
       const dx = pos.x - v.position.x;
       const dz = pos.z - v.position.z;
+      const maxR = (v.halfWidth > v.halfLength ? v.halfWidth : v.halfLength) + limit;
+      if (dx * dx + dz * dz > maxR * maxR) continue;
+      const cosY = Math.cos(v.yaw);
+      const sinY = Math.sin(v.yaw);
       const lx = dx * cosY - dz * sinY;
       const lz = dx * sinY + dz * cosY;
       const ex = Math.max(0, Math.abs(lx) - v.halfWidth);
