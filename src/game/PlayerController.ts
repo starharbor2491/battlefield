@@ -511,7 +511,7 @@ export class PlayerController {
     if (!this.grounded && this.coyoteTimer <= 0) {
       const groundBelow = this.terrain.getWalkableY(this.position.x, this.position.y, this.position.z);
       const altAbove = this.position.y - Math.max(this.terrain.waterLevel, groundBelow);
-      if (altAbove > 3.2 || this.velocity.y < -6.5) {
+      if (this.isParachuting || altAbove > 3.2 || (altAbove > 2.0 && this.velocity.y < -10.5)) {
         this.isParachuting = !this.isParachuting;
         this.jumpBufferTimer = 0;
         this.jumpPressedEdge = false;

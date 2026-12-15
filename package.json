@@ -10,6 +10,8 @@
     "test": "node --experimental-strip-types --test tests/*.test.ts",
     "build": "tsc --noEmit && vite build",
     "check": "npm run typecheck && npm run guard && npm test && vite build",
+    "verify:e2e": "python3 scripts/e2e_verify.py",
+    "verify:full": "python3 scripts/verify_full_suite.py",
     "preview": "vite preview --port 4173 --host 127.0.0.1"
   },
   "dependencies": {
