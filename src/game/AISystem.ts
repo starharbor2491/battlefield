@@ -16,6 +16,7 @@ import {
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
+import { shouldEnemyOrdnanceMiss, VEHICLE_CAPS } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
@@ -177,13 +178,8 @@ export class AISystem {
     aimDir.normalize();
   }
 
-  /**
-   * Forces 100% of enemy AI missiles & rockets to miss dramatically wide/overhead so incoming
-   * enemy ordnance creates cinematic near-miss flybys & distant blasts without ever hitting.
-   * Returns true when the missile belongs to an enemy bot (`alwaysMiss`).
-   */
   private applyEnemyMissileMiss(botTeam: Team, playerTeam: Team, aimDir: Vector3, countAsMissile = true): boolean {
-    if (botTeam === playerTeam) return false;
+    if (!shouldEnemyOrdnanceMiss(botTeam, playerTeam)) return false;
     if (countAsMissile) {
       this.enemyMissilesTotal++;
       this.enemyMissilesMissed++;
@@ -1336,9 +1332,9 @@ export class AISystem {
           const isAir = isAirVehicle(v.type);
           const isSea = isNavalVehicle(v.type);
           if (isAir) {
-            if (teamAirCrewed >= 1 || teamAlive < 8 || Math.random() > 0.10) continue;
+            if (teamAirCrewed >= VEHICLE_CAPS.MAX_AI_AIR_PER_TEAM || teamAlive < 8 || Math.random() > 0.10) continue;
           } else if (isSea) {
-            if (teamSeaCrewed >= 1 || teamAlive < 8 || Math.random() > 0.10) continue;
+            if (teamSeaCrewed >= VEHICLE_CAPS.MAX_AI_SEA_PER_TEAM || teamAlive < 8 || Math.random() > 0.10) continue;
           } else {
             if (teamGroundCrewed >= teamMaxGround) continue;
           }

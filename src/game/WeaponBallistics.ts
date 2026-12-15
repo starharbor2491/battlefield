@@ -12,6 +12,11 @@ import {
 } from './babylon';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
+import {
+  PLAYER_MISSILE_SPEED_MPS,
+  segmentIntersectsAABBSlab,
+  shouldPlayerMissileSnapHit,
+} from './CombatInvariants';
 import { getAltitudeGravityScale, Team, VehicleType } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
@@ -806,7 +811,7 @@ export class WeaponBallistics {
     slot.pos.copyFrom(spec.origin);
     slot.prevPos.copyFrom(spec.origin);
     const isGuaranteedPlayerMissile = spec.isPlayerOwned && spec.kind === 'missile' && !spec.alwaysMiss;
-    const launchSpeed = isGuaranteedPlayerMissile ? 500 : spec.speed;
+    const launchSpeed = isGuaranteedPlayerMissile ? PLAYER_MISSILE_SPEED_MPS : spec.speed;
     slot.vel.set(this.tmpDir.x * launchSpeed, this.tmpDir.y * launchSpeed, this.tmpDir.z * launchSpeed);
     slot.gravity = isGuaranteedPlayerMissile ? 0 : 9.81 * spec.gravityScale;
     slot.age = 0;
@@ -1210,14 +1215,12 @@ export class WeaponBallistics {
             const dy = ty - p.pos.y;
             const dz = tz - p.pos.z;
             const dist = Math.hypot(dx, dy, dz);
-            const missileSpd = 500;
-            const stepDist = missileSpd * dt;
+            const missileSpd = PLAYER_MISSILE_SPEED_MPS;
             if (dist > 1e-4) {
               const inv = 1 / dist;
               p.vel.set(dx * inv * missileSpd, dy * inv * missileSpd, dz * inv * missileSpd);
             }
-            if (dist <= stepDist + 0.5) {
-              // Snap directly onto exact target center so 500 m/s never overshoots in a single frame!
+            if (shouldPlayerMissileSnapHit(dist, missileSpd, dt)) {
               p.pos.set(tx, ty, tz);
             } else {
               p.pos.x += p.vel.x * dt;
@@ -1226,9 +1229,8 @@ export class WeaponBallistics {
             }
             stepAlreadyApplied = true;
           } else {
-            // Zero live enemies on map: maintain straight 500 m/s flight
             const curSpd = p.vel.length();
-            if (curSpd > 0.1) p.vel.scaleInPlace(500 / curSpd);
+            if (curSpd > 0.1) p.vel.scaleInPlace(PLAYER_MISSILE_SPEED_MPS / curSpd);
           }
         } else {
           // AI / Enemy missiles (with flare / IR smoke countermeasure spoofing & alwaysMiss breakaway)
@@ -1850,7 +1852,6 @@ export class WeaponBallistics {
     if (hasRu) this.ruTracerMaster.thinInstanceBufferUpdated('matrix');
   }
 
-  /** Exact zero-GC 3D segment vs local AABB slab test returning earliest t in [0, 1] and outward surface normal! */
   private segmentIntersectsAABBWithNormal(
     ax: number,
     ay: number,
@@ -1866,107 +1867,7 @@ export class WeaponBallistics {
     hz: number,
     out: { t: number; nx: number; ny: number; nz: number }
   ): boolean {
-    let tMin = 0;
-    let tMax = 1;
-    let nx = 0;
-    let ny = 0;
-    let nz = 0;
-
-    const minX = cx - hx;
-    const maxX = cx + hx;
-    const dx = bx - ax;
-    if (Math.abs(dx) < 1e-7) {
-      if (ax < minX || ax > maxX) return false;
-    } else {
-      const inv = 1 / dx;
-      let t1 = (minX - ax) * inv;
-      let t2 = (maxX - ax) * inv;
-      let en = -1;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-        en = 1;
-      }
-      if (t1 > tMin) {
-        tMin = t1;
-        nx = en;
-        ny = 0;
-        nz = 0;
-      }
-      if (t2 < tMax) tMax = t2;
-      if (tMin > tMax) return false;
-    }
-
-    const minY = cy - hy;
-    const maxY = cy + hy;
-    const dy = by - ay;
-    if (Math.abs(dy) < 1e-7) {
-      if (ay < minY || ay > maxY) return false;
-    } else {
-      const inv = 1 / dy;
-      let t1 = (minY - ay) * inv;
-      let t2 = (maxY - ay) * inv;
-      let en = -1;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-        en = 1;
-      }
-      if (t1 > tMin) {
-        tMin = t1;
-        nx = 0;
-        ny = en;
-        nz = 0;
-      }
-      if (t2 < tMax) tMax = t2;
-      if (tMin > tMax) return false;
-    }
-
-    const minZ = cz - hz;
-    const maxZ = cz + hz;
-    const dz = bz - az;
-    if (Math.abs(dz) < 1e-7) {
-      if (az < minZ || az > maxZ) return false;
-    } else {
-      const inv = 1 / dz;
-      let t1 = (minZ - az) * inv;
-      let t2 = (maxZ - az) * inv;
-      let en = -1;
-      if (t1 > t2) {
-        const tmp = t1;
-        t1 = t2;
-        t2 = tmp;
-        en = 1;
-      }
-      if (t1 > tMin) {
-        tMin = t1;
-        nx = 0;
-        ny = 0;
-        nz = en;
-      }
-      if (t2 < tMax) tMax = t2;
-      if (tMin > tMax) return false;
-    }
-
-    // Segment started inside the sub-box -> face normal opposite to travel direction
-    if (nx === 0 && ny === 0 && nz === 0) {
-      const len = Math.hypot(dx, dy, dz);
-      if (len > 1e-5) {
-        nx = -dx / len;
-        ny = -dy / len;
-        nz = -dz / len;
-      } else {
-        ny = 1;
-      }
-    }
-
-    out.t = tMin;
-    out.nx = nx;
-    out.ny = ny;
-    out.nz = nz;
-    return true;
+    return segmentIntersectsAABBSlab(ax, ay, az, bx, by, bz, cx, cy, cz, hx, hy, hz, out);
   }
 
   /**

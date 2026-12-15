@@ -15,6 +15,12 @@ import { AISystem } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  computePlayerIncomingDamage,
+  computeVehicleEntryHp,
+  VEHICLE_EXIT_INVULN_SEC,
+  VEHICLE_TOGGLE_COOLDOWN_SEC,
+} from './CombatInvariants';
+import {
   CLASSES,
   ClassId,
   CombatantStats,
@@ -244,8 +250,9 @@ export class PlayerController {
     killerTeam: Team,
     killerHp: number
   ): void {
-    if (!this.alive || this.vehicleExitInvulnTimer > 0) return;
-    const reducedDamage = damage * 0.1;
+    if (!this.alive) return;
+    const reducedDamage = computePlayerIncomingDamage(damage, this.vehicleExitInvulnTimer);
+    if (reducedDamage <= 0) return;
     if (this.currentVehicle && this.currentVehicle.alive) {
       this.currentVehicle.hp -= reducedDamage;
       this.damageFlash = 0.55;
@@ -348,8 +355,9 @@ export class PlayerController {
       alive: false,
       isPlayer: true,
       onHit: (damage, hs, attackerId, weaponName, hitDir) => {
-        if (!this.alive || this.vehicleExitInvulnTimer > 0) return;
-        const reducedDamage = damage * 0.1;
+        if (!this.alive) return;
+        const reducedDamage = computePlayerIncomingDamage(damage, this.vehicleExitInvulnTimer);
+        if (reducedDamage <= 0) return;
         this.hp -= reducedDamage;
         this.damageFlash = 0.85;
         this.outOfCombatTimer = 0;
@@ -1555,7 +1563,7 @@ export class PlayerController {
       v.isFirstPersonCam = false;
       v.isThermalOptic = false;
       this.currentVehicle = null;
-      this.vehicleToggleCooldown = 1.0;
+      this.vehicleToggleCooldown = VEHICLE_TOGGLE_COOLDOWN_SEC;
       this.isFreeLooking = false;
       this.vehCamInit = false;
       this.flightPitchDelta = 0;
@@ -1688,7 +1696,7 @@ export class PlayerController {
         this.exitGraceVehicleId = v.id;
         this.exitVehicleGraceTimer = 0.45;
       }
-      this.vehicleExitInvulnTimer = 3.0;
+      this.vehicleExitInvulnTimer = VEHICLE_EXIT_INVULN_SEC;
 
       if (highAirborne && v.type === 'jet') {
         this.yaw = v.yaw;
@@ -1785,16 +1793,15 @@ export class PlayerController {
     veh.lastPilotId = 'player';
     veh.lastPilotTeam = this.stats.team;
     veh.pilotLingerTimer = 0;
-    if (!veh.playerHpBoosted) {
-      veh.playerHpBoosted = true;
-      veh.maxHp = veh.baseMaxHp * 3;
-      veh.hp = Math.min(veh.maxHp, veh.hp * 3);
-    }
+    const entryHp = computeVehicleEntryHp(veh.baseMaxHp, veh.hp, veh.playerHpBoosted, true);
+    veh.playerHpBoosted = entryHp.boosted;
+    veh.maxHp = entryHp.maxHp;
+    veh.hp = entryHp.hp;
     veh.turretYaw = veh.yaw;
     veh.turretPitch = 0;
     veh.isThermalOptic = false;
     this.currentVehicle = veh;
-    this.vehicleToggleCooldown = 1.0;
+    this.vehicleToggleCooldown = VEHICLE_TOGGLE_COOLDOWN_SEC;
     this.vehicleOpticZoom =
       veh.type === 'tank' || veh.type === 'warship' || veh.type === 'submarine'
         ? 2.0

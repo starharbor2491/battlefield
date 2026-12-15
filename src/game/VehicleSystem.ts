@@ -20,6 +20,7 @@ import {
 } from './babylon';
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
+import { evaluateGroundRoadkill, isDomainAtCap, VEHICLE_CAPS } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   AI_HELI_CEILING_LIMIT,
@@ -4808,8 +4809,9 @@ export class VehicleSystem {
       for (let si = 0; si < soldiers.length; si++) {
         const s = soldiers[si];
         if (!s.alive || s.id === v.driverId) continue;
-        // Skip player's own car briefly right after bailing out so self-exit never roadkills the driver!
-        if (s.isPlayer && v.lastPilotId === 'player' && v.pilotLingerTimer > 20.5) continue;
+        const isSelfExitGrace = s.isPlayer && v.lastPilotId === 'player' && v.pilotLingerTimer > 20.5;
+        const outcome = evaluateGroundRoadkill(v.type, speed, s.team === vTeam, isSelfExitGrace);
+        if (outcome.kind === 'ignore') continue;
 
         const dx = s.position.x - v.position.x;
         const dz = s.position.z - v.position.z;
@@ -4821,8 +4823,7 @@ export class VehicleSystem {
         const localX = dx * cosY - dz * sinY;
         if (Math.abs(localX) > hitHalfW || Math.abs(localZ) > hitHalfL) continue;
 
-        if (s.team === vTeam) {
-          // Friendly soldier: nudge smoothly aside out of bumper path
+        if (outcome.kind === 'friendly_nudge') {
           const pushSide = localX >= 0 ? 1 : -1;
           s.position.x += cosY * pushSide * 0.85;
           s.position.z -= sinY * pushSide * 0.85;
@@ -4832,8 +4833,8 @@ export class VehicleSystem {
         if (this.roadkillCooldowns.has(s.id)) continue;
         this.roadkillCooldowns.set(s.id, 0.38);
 
-        const isLethal = speed >= 8.5 || v.type === 'tank';
-        const dmg = isLethal ? 165 : Math.round(55 + (speed - 5.0) * 18);
+        const isLethal = outcome.lethal;
+        const dmg = outcome.damage;
 
         // Dramatic impact knockback impulse along vehicle velocity + upward loft
         const invSpd = 1 / Math.max(1, speed);
@@ -4867,7 +4868,6 @@ export class VehicleSystem {
     this.lastSoldiers = soldiers;
     if (camPos) this.lastCamPos.copyFrom(camPos);
 
-    // Decay per-soldier roadkill cooldowns
     if (this.roadkillCooldowns.size > 0) {
       for (const [sid, rem] of this.roadkillCooldowns) {
         const next = rem - dt;
@@ -4881,10 +4881,7 @@ export class VehicleSystem {
       const padDt = this.padCheckAccum;
       this.padCheckAccum = 0;
 
-      const HIGH_WATER_VEHICLES = 44;
-      const MAX_LIVE_JETS = 3;
-      const MAX_LIVE_HELIS = 3;
-      const MAX_LIVE_NAVAL = 6;
+      const HIGH_WATER_VEHICLES = VEHICLE_CAPS.HIGH_WATER_VEHICLES;
 
       let totalAliveCount = 0;
       let liveJetCount = 0;
@@ -4899,7 +4896,6 @@ export class VehicleSystem {
         else if (isNavalVehicle(v.type)) liveNavalCount++;
       }
 
-      // Reclaim expired dead extra clones so endless Conquest never leaks meshes or grows this.vehicles unboundedly
       if (this.vehicles.length > HIGH_WATER_VEHICLES + 6) {
         for (let i = this.vehicles.length - 1; i >= 0 && this.vehicles.length > HIGH_WATER_VEHICLES; i--) {
           const cand = this.vehicles[i];
@@ -4935,15 +4931,12 @@ export class VehicleSystem {
         }
 
         pad.respawnTimer += padDt;
-        if (pad.respawnTimer >= 5.0) {
+        if (pad.respawnTimer >= VEHICLE_CAPS.PAD_RESPAWN_SEC) {
           const padType = pad.template.type;
           const isJetPad = padType === 'jet';
           const isHeliPad = padType === 'helicopter';
           const isNavalPad = isNavalVehicle(padType);
-          const atDomainCap =
-            (isJetPad && liveJetCount >= MAX_LIVE_JETS) ||
-            (isHeliPad && liveHeliCount >= MAX_LIVE_HELIS) ||
-            (isNavalPad && liveNavalCount >= MAX_LIVE_NAVAL);
+          const atDomainCap = isDomainAtCap(padType, liveJetCount, liveHeliCount, liveNavalCount);
 
           if (atDomainCap) {
             let domainRecycle: VehicleInstance | null = null;
@@ -4968,7 +4961,7 @@ export class VehicleSystem {
               }
             }
             if (!domainRecycle) {
-              pad.respawnTimer = 5.0;
+              pad.respawnTimer = VEHICLE_CAPS.PAD_RESPAWN_SEC;
               continue;
             }
             totalAliveCount--;

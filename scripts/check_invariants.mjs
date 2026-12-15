@@ -83,7 +83,12 @@ for (const file of tsFiles) {
 }
 
 // 2. Pure domain modules must stay decoupled from Babylon WebGL runtime
-for (const pureRel of ['src/game/Config.ts', 'src/game/P2PProtocol.ts', 'src/game/GamePhaseMachine.ts']) {
+for (const pureRel of [
+  'src/game/Config.ts',
+  'src/game/CombatInvariants.ts',
+  'src/game/P2PProtocol.ts',
+  'src/game/GamePhaseMachine.ts',
+]) {
   const full = path.join(ROOT, pureRel);
   const text = fs.readFileSync(full, 'utf8');
   if (/from\s+['"](\.\/babylon|@babylonjs\/)/.test(text)) {

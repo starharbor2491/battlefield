@@ -12,11 +12,12 @@ import {
   Vector3,
 } from './babylon';
 import { AudioManager } from './AudioManager';
+import { JUPITER_THRESHOLDS, JupiterPhase, stepJupiterEncounterPhase } from './CombatInvariants';
 import { Team } from './Config';
 import { VFXSystem } from './VFXSystem';
 import { CompoundHitboxPart, HitTargetVehicle, WeaponBallistics } from './WeaponBallistics';
 
-export type JupiterPhase = 'dormant' | 'approaching' | 'wave1' | 'boss' | 'victory';
+export type { JupiterPhase };
 
 export interface JupiterHudSnapshot {
   visible: boolean;
@@ -59,10 +60,6 @@ interface KeiEntity {
   parts: CompoundHitboxPart[];
   hitTarget: HitTargetVehicle;
 }
-
-const SPACE_TRIGGER_ALT = 920;
-const SPACE_RESET_ALT = 740;
-const ENCOUNTER_APPROACH_THRESHOLD = 0.52;
 
 const SWARM_TRANSMISSIONS = [
   'RECOVERED AUDIO [2011-07-23]: "WE WEREN\'T ALONE OUT THERE..."',
@@ -690,32 +687,39 @@ export class JupiterKeisEasterEgg {
     this.glitchIntensity = Math.max(0, this.glitchIntensity - dt * 1.45);
 
     const alt = Math.max(playerPos.y, cameraPos.y);
-
-    // Below space threshold -> stay dormant or cleanly recede if player dives back to Earth
-    if (alt < SPACE_RESET_ALT) {
-      if (this.phase !== 'dormant') {
-        this.reset();
-      }
-      return;
-    }
-
     const fwdX = Math.sin(playerYaw);
     const fwdZ = Math.cos(playerYaw);
 
-    if (this.phase === 'dormant') {
-      if (alt < SPACE_TRIGGER_ALT) return;
-      this.phase = 'approaching';
-      this.approach = 0.06;
-      this.approachDirX = fwdX;
-      this.approachDirZ = fwdZ;
-      this.currentTransmission = 'DEEP SPACE GRAVITY WELL DETECTED — APPROACHING JUPITER';
-      this.transmissionTimer = 4.5;
-      this.setPlanetVisible(true);
-      this.audio.playJupiterPulse(0.65);
+    // Check dormant activation or descent reset through single-source-of-truth statechart
+    if (alt < JUPITER_THRESHOLDS.SPACE_RESET_ALT || this.phase === 'dormant') {
+      const earlyTx = stepJupiterEncounterPhase(
+        this.phase,
+        alt,
+        this.approach,
+        this.countAliveKeis(),
+        playerAlive,
+        this.victoryCooldown
+      );
+      if (earlyTx.shouldReset) {
+        this.reset();
+        return;
+      }
+      if (earlyTx.shouldActivate) {
+        this.phase = earlyTx.phase;
+        this.approach = 0.06;
+        this.approachDirX = fwdX;
+        this.approachDirZ = fwdZ;
+        this.currentTransmission = 'DEEP SPACE GRAVITY WELL DETECTED — APPROACHING JUPITER';
+        this.transmissionTimer = 4.5;
+        this.setPlanetVisible(true);
+        this.audio.playJupiterPulse(0.65);
+      } else if (this.phase === 'dormant') {
+        return;
+      }
     }
 
     // 1. Slowly approach Jupiter as altitude climbs AND steadily over time while cruising in space!
-    const altProgress = Math.max(0, Math.min(1, (alt - SPACE_TRIGGER_ALT) / 2100));
+    const altProgress = Math.max(0, Math.min(1, (alt - JUPITER_THRESHOLDS.SPACE_TRIGGER_ALT) / 2100));
     const timeDrift = alt >= 1350 ? dt * 0.038 : dt * 0.012;
     const targetApproach = Math.min(1, Math.max(this.approach + timeDrift, altProgress * 0.85));
     this.approach = Math.min(1, this.approach + (targetApproach - this.approach) * Math.min(1, dt * 1.6));
@@ -754,44 +758,22 @@ export class JupiterKeisEasterEgg {
       this.audio.playJupiterPulse(0.35 + this.approach * 0.55);
     }
 
-    // 2. Encounter State Progression
+    // 2. Encounter State Progression (authoritative stepJupiterEncounterPhase statechart)
     if (this.phase === 'approaching') {
       this.transmissionTimer -= dt;
       if (this.approach >= 0.24 && this.approach < 0.42 && this.transmissionTimer <= 0) {
         this.currentTransmission = 'RECOVERED LOG [2011-07-23]: "WE WEREN\'T ALONE OUT THERE..."';
         this.transmissionTimer = 4.2;
         this.glitchIntensity = 0.45;
-      } else if (this.approach >= 0.42 && this.approach < ENCOUNTER_APPROACH_THRESHOLD && this.transmissionTimer <= 0) {
+      } else if (
+        this.approach >= 0.42 &&
+        this.approach < JUPITER_THRESHOLDS.ENCOUNTER_APPROACH &&
+        this.transmissionTimer <= 0
+      ) {
         this.currentTransmission = 'COMMS INTERCEPT [M. ALGO]: "KEIS! KEIS! KEIS! O ALGO..."';
         this.transmissionTimer = 4.0;
         this.glitchIntensity = 0.65;
         this.audio.playKeisChant(false);
-      }
-
-      if ((this.approach >= ENCOUNTER_APPROACH_THRESHOLD || alt >= 1950) && playerAlive) {
-        this.phase = 'wave1';
-        this.waveNumber++;
-        this.currentTransmission = 'HULL BREACH ALERT — HOSTILE JOVIAN SWARM DETECTED: THE KEIS!';
-        this.transmissionTimer = 5.0;
-        this.glitchIntensity = 0.9;
-        this.audio.playKeisChant(true);
-        const count = 7 + Math.min(4, (this.waveNumber - 1) * 2);
-        for (let i = 0; i < count; i++) {
-          this.spawnKei(playerPos, false, i, count);
-        }
-      }
-    } else if (this.phase === 'wave1') {
-      const aliveCount = this.countAliveKeis();
-      if (aliveCount === 0 && playerAlive) {
-        this.phase = 'boss';
-        this.currentTransmission = 'WARNING: ALPHA ENTITY DETECTED — "WHO OPENED THE HATCH?!"';
-        this.transmissionTimer = 6.0;
-        this.glitchIntensity = 1.0;
-        this.audio.playKeisChant(true);
-        this.spawnKei(playerPos, true, 0, 1);
-        for (let i = 0; i < 4; i++) {
-          this.spawnKei(playerPos, false, i, 4);
-        }
       }
     } else if (this.phase === 'boss') {
       const boss = this.getBossKei();
@@ -805,26 +787,46 @@ export class JupiterKeisEasterEgg {
           this.spawnKei(playerPos, false, i, 4);
         }
       }
-      if (this.countAliveKeis() === 0) {
-        this.phase = 'victory';
-        this.victoryCooldown = 14.0;
-        this.currentTransmission = 'JUPITER 2011 INCIDENT RESOLVED — ALL KEIS ELIMINATED!';
-        this.transmissionTimer = 10.0;
-      }
     } else if (this.phase === 'victory') {
       this.victoryCooldown -= dt;
-      if (this.victoryCooldown <= 0 && playerAlive && alt >= 1600) {
-        // Endless deep-space escalation if player stays in Jupiter orbit!
-        this.phase = 'wave1';
-        this.waveNumber++;
-        this.currentTransmission = `JUPITER ORBITAL WAVE ${this.waveNumber} — "O ALGO... KEIS!"`;
-        this.transmissionTimer = 5.0;
-        this.audio.playKeisChant(true);
-        const count = 8;
-        for (let i = 0; i < count; i++) {
-          this.spawnKei(playerPos, false, i, count);
-        }
+    }
+
+    const prevPhase = this.phase;
+    const tx = stepJupiterEncounterPhase(
+      this.phase,
+      alt,
+      this.approach,
+      this.countAliveKeis(),
+      playerAlive,
+      this.victoryCooldown
+    );
+    this.phase = tx.phase;
+    if (tx.shouldSpawnWave) {
+      this.waveNumber++;
+      this.currentTransmission =
+        prevPhase === 'victory'
+          ? `JUPITER ORBITAL WAVE ${this.waveNumber} — "O ALGO... KEIS!"`
+          : 'HULL BREACH ALERT — HOSTILE JOVIAN SWARM DETECTED: THE KEIS!';
+      this.transmissionTimer = 5.0;
+      if (prevPhase !== 'victory') this.glitchIntensity = 0.9;
+      this.audio.playKeisChant(true);
+      const count = prevPhase === 'victory' ? 8 : 7 + Math.min(4, (this.waveNumber - 1) * 2);
+      for (let i = 0; i < count; i++) {
+        this.spawnKei(playerPos, false, i, count);
       }
+    } else if (tx.shouldSpawnBoss) {
+      this.currentTransmission = 'WARNING: ALPHA ENTITY DETECTED — "WHO OPENED THE HATCH?!"';
+      this.transmissionTimer = 6.0;
+      this.glitchIntensity = 1.0;
+      this.audio.playKeisChant(true);
+      this.spawnKei(playerPos, true, 0, 1);
+      for (let i = 0; i < 4; i++) {
+        this.spawnKei(playerPos, false, i, 4);
+      }
+    } else if (tx.shouldCelebrateVictory) {
+      this.victoryCooldown = JUPITER_THRESHOLDS.VICTORY_ESCALATION_SEC;
+      this.currentTransmission = 'JUPITER 2011 INCIDENT RESOLVED — ALL KEIS ELIMINATED!';
+      this.transmissionTimer = 10.0;
     }
 
     // Rotate atmospheric radio intercepts during active Keis combat
