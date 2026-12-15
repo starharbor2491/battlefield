@@ -47,11 +47,12 @@ import { HUDController } from './HUDController';
 import { P2PManager, P2PMessage, P2PStateMsg } from './P2PManager';
 import { PlayerController } from './PlayerController';
 import { RemotePlayer } from './RemotePlayer';
+import { JupiterKeisEasterEgg } from './JupiterKeisEasterEgg';
 import { TerrainSystem } from './TerrainSystem';
 import { VehicleInstance, VehicleSystem } from './VehicleSystem';
 import { VFXSystem } from './VFXSystem';
 import { ViewModelSystem } from './ViewModelSystem';
-import { HitTargetSoldier, WeaponBallistics } from './WeaponBallistics';
+import { HitTargetSoldier, HitTargetVehicle, WeaponBallistics } from './WeaponBallistics';
 import { WorldBuilder } from './WorldBuilder';
 
 /**
@@ -90,12 +91,14 @@ export class BattlefieldGame {
   public world!: WorldBuilder;
   public conquest!: ConquestMode;
   public ballistics!: WeaponBallistics;
+  public jupiterEgg!: JupiterKeisEasterEgg;
   public vehicles!: VehicleSystem;
   public ai!: AISystem;
   public remotePlayer!: RemotePlayer;
   public viewModel!: ViewModelSystem;
   public player!: PlayerController;
   public hud!: HUDController;
+  private cachedAllVehTargets: HitTargetVehicle[] = [];
 
   private sunLight!: DirectionalLight;
   private hemiLight!: HemisphericLight;
@@ -427,6 +430,30 @@ export class BattlefieldGame {
     const sysT0 = performance.now();
     this.conquest = new ConquestMode(this.scene, this.terrain, this.world.shadowCasters, this.destruction);
     this.ballistics = new WeaponBallistics(this.scene, this.assets, this.terrain, this.destruction, this.vfx, this.audio);
+    this.jupiterEgg = new JupiterKeisEasterEgg(this.scene, this.ballistics, this.vfx, this.audio);
+    this.jupiterEgg.setCallbacks(
+      (keiName, isBoss, attackerId, weaponName, scoreBonus) => {
+        if (attackerId === 'player') {
+          this.player.stats.kills++;
+          this.player.addScore(scoreBonus);
+          this.hud.showHitmarker(isBoss, true);
+          this.audio.playHitmarker(isBoss, true);
+          const enemyTeam: Team = this.player.stats.team === 'US' ? 'RU' : 'US';
+          this.hud.pushKillFeed(this.player.stats.name, this.player.stats.team, keiName, enemyTeam, weaponName, isBoss);
+          this.hud.pushScoreEvent(
+            isBoss ? 'JUPITER 2011 INCIDENT RESOLVED!' : `${keiName} SHATTERED`,
+            scoreBonus,
+            true
+          );
+        }
+      },
+      (_keiName, _dmg, isBoss, attackerId) => {
+        if (attackerId === 'player') {
+          this.hud.showHitmarker(isBoss, false);
+          this.audio.playHitmarker(isBoss, false);
+        }
+      }
+    );
 
     this.vehicles = new VehicleSystem(
       this.scene,
@@ -1054,6 +1081,7 @@ export class BattlefieldGame {
       this.viewModel?.setVisible(false);
 
       this.ballistics.reset();
+      this.jupiterEgg?.reset();
       this.vfx.reset();
       this.destruction.clearWorld();
       this.world.dispose();
@@ -1668,6 +1696,7 @@ export class BattlefieldGame {
     this.syncThermalPostFX(false);
     this.syncUnderwaterPostFX(false);
     this.ballistics.reset();
+    this.jupiterEgg?.reset();
     this.vfx.reset();
     this.conquest.reset();
     this.destruction.reset();
@@ -1888,8 +1917,15 @@ export class BattlefieldGame {
         this.cachedAllSoldiers.push(botTargets[i]);
       }
     }
-    const vehTargets = this.vehicles.getHitTargets(this.onVehicleDamagedCb);
-    return { allSoldiers: this.cachedAllSoldiers, vehTargets };
+    const baseVehTargets = this.vehicles.getHitTargets(this.onVehicleDamagedCb);
+    const keiTargets = this.jupiterEgg ? this.jupiterEgg.getHitTargets() : [];
+    if (keiTargets.length === 0) {
+      return { allSoldiers: this.cachedAllSoldiers, vehTargets: baseVehTargets };
+    }
+    this.cachedAllVehTargets.length = 0;
+    for (let i = 0; i < baseVehTargets.length; i++) this.cachedAllVehTargets.push(baseVehTargets[i]);
+    for (let i = 0; i < keiTargets.length; i++) this.cachedAllVehTargets.push(keiTargets[i]);
+    return { allSoldiers: this.cachedAllSoldiers, vehTargets: this.cachedAllVehTargets };
   }
 
   private stepSimulation(dt: number): void {
@@ -2004,6 +2040,16 @@ export class BattlefieldGame {
         }
         this.player.update(dt, vehTargets);
       }
+
+      const activeHeadingYaw = this.player.currentVehicle ? this.player.currentVehicle.yaw : this.player.yaw;
+      this.jupiterEgg?.update(
+        dt,
+        this.player.position,
+        this.camera.position,
+        activeHeadingYaw,
+        this.player.alive && this.phase === 'PLAYING',
+        this.player.stats.team
+      );
 
       // 30Hz P2P state snapshot replication over WebRTC DataChannel
       if (this.gameMode === 'duel_1v1' && this.p2p.isConnected()) {
@@ -2138,6 +2184,9 @@ export class BattlefieldGame {
             this.gameMode,
             this.duelElapsedSec
           );
+          if (this.jupiterEgg) {
+            this.hud.updateJupiterAnomaly(this.jupiterEgg.getHudSnapshot());
+          }
         }
       }
 
@@ -3218,6 +3267,50 @@ export class BattlefieldGame {
         return this.vehicles.vehicles
           .filter((v) => v.team === enemyTeam)
           .reduce((acc, v) => acc + (v.alive ? v.hp : 0), 0);
+      },
+      getJupiterState: () => this.jupiterEgg?.getHudSnapshot() ?? null,
+      jumpToJupiterSpace: (altY = 2350, approach = 0.0) => {
+        const cv = this.player.currentVehicle;
+        const yw = this.player.yaw;
+        if (cv) {
+          cv.position.set(0, altY, 0);
+          cv.yaw = yw;
+          cv.pitch = 0;
+          cv.roll = 0;
+          cv.hasLiftedOff = true;
+          cv.flightThrottle = 0.72;
+          cv.velocity.set(Math.sin(yw) * 58, 0, Math.cos(yw) * 58);
+          cv.root.position.copyFrom(cv.position);
+        }
+        this.player.position.set(0, altY, 0);
+        if (approach > 0) this.jupiterEgg?.debugForceApproach(approach);
+        return this.jupiterEgg?.getHudSnapshot() ?? null;
+      },
+      fireMissileAtKei: () => {
+        const targets = this.jupiterEgg?.getHitTargets() ?? [];
+        const first = targets.find((t) => t.alive);
+        if (!first) return { ok: false, reason: 'no_live_kei' };
+        const pPos = this.player.currentVehicle ? this.player.currentVehicle.position : this.player.position;
+        this.ballistics.spawn({
+          origin: new Vector3(pPos.x, pPos.y + 3, pPos.z + 4),
+          direction: new Vector3(0, 0, 1),
+          speed: 500,
+          cruiseSpeed: 500,
+          gravityScale: 0,
+          damage: 320,
+          headshotMult: 1,
+          team: this.player.stats.team,
+          ownerId: 'player',
+          weaponName: 'AIM-9X SEEKER',
+          kind: 'missile',
+          guidance: 'homing_all',
+          lockTargetVehicleId: first.id,
+          splashRadius: 12,
+          splashDamage: 160,
+          vehicleDamageMult: 2.2,
+          isPlayerOwned: true,
+        });
+        return { ok: true, targetId: first.id };
       },
       renderOnly: () => {
         this.scene.render();

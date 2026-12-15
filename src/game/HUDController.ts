@@ -4050,4 +4050,100 @@ export class HUDController {
       this.setMarkerDisplay(this.dynamicMarkers[i], 'none');
     }
   }
+
+  private jupHudEls: {
+    root: HTMLElement | null;
+    kicker: HTMLElement | null;
+    title: HTMLElement | null;
+    barFill: HTMLElement | null;
+    meta: HTMLElement | null;
+    transmission: HTMLElement | null;
+  } | null = null;
+
+  public updateJupiterAnomaly(snap: {
+    visible: boolean;
+    phase: string;
+    approachPct: number;
+    distanceKm: number;
+    transmission: string;
+    keisAlive: number;
+    keisDefeated: number;
+    bossName: string;
+    bossHp: number;
+    bossMaxHp: number;
+    glitchIntensity: number;
+  }): void {
+    if (!this.jupHudEls) {
+      this.jupHudEls = {
+        root: document.getElementById('jupiter-anomaly-hud'),
+        kicker: document.getElementById('jup-hud-kicker'),
+        title: document.getElementById('jup-hud-title'),
+        barFill: document.getElementById('jup-hud-bar-fill'),
+        meta: document.getElementById('jup-hud-meta'),
+        transmission: document.getElementById('jup-hud-transmission'),
+      };
+    }
+    const j = this.jupHudEls;
+    if (!j.root) return;
+    this.setToggle(j.root, 'hidden', !snap.visible);
+    if (!snap.visible) return;
+
+    const isBoss = snap.phase === 'boss';
+    const isVictory = snap.phase === 'victory';
+    this.setToggle(j.root, 'jup-boss-mode', isBoss || snap.phase === 'wave1');
+    this.setToggle(j.root, 'jup-victory-mode', isVictory);
+    this.setToggle(j.root, 'jup-glitch', snap.glitchIntensity > 0.35);
+
+    if (j.kicker) {
+      this.setText(
+        j.kicker,
+        isBoss
+          ? 'JUPITER 2011 INCIDENT // ALPHA ENTITY BREACH'
+          : snap.phase === 'wave1'
+          ? 'JUPITER 2011 INCIDENT // HOSTILE SWARM'
+          : isVictory
+          ? 'JUPITER 2011 INCIDENT // ORBIT SECURED'
+          : 'DEEP SPACE ANOMALY // JULY 23, 2011'
+      );
+    }
+
+    if (j.title) {
+      this.setText(
+        j.title,
+        isBoss && snap.bossName
+          ? `${snap.bossName}  (${snap.bossHp} / ${snap.bossMaxHp} HP)`
+          : snap.phase === 'wave1'
+          ? `THE KEIS SWARM — ${snap.keisAlive} HOSTILES REMAINING`
+          : isVictory
+          ? 'THE KEIS ELIMINATED'
+          : `APPROACHING JUPITER (${snap.approachPct}%)`
+      );
+    }
+
+    if (j.barFill) {
+      const pct =
+        isBoss && snap.bossMaxHp > 0
+          ? Math.max(0, Math.min(100, Math.round((snap.bossHp / snap.bossMaxHp) * 100)))
+          : snap.phase === 'wave1'
+          ? Math.max(0, Math.min(100, Math.round((snap.keisAlive / Math.max(1, snap.keisAlive + snap.keisDefeated)) * 100)))
+          : isVictory
+          ? 100
+          : snap.approachPct;
+      const w = `${pct}%`;
+      if (j.barFill.style.width !== w) j.barFill.style.width = w;
+    }
+
+    if (j.meta) {
+      this.setText(
+        j.meta,
+        snap.phase === 'approaching'
+          ? `JUPITER RANGE: ${snap.distanceKm.toLocaleString()} KM  •  GRAVITY ANOMALY ACTIVE`
+          : `KEIS REMAINING: ${snap.keisAlive}  •  ELIMINATED: ${snap.keisDefeated}`
+      );
+    }
+
+    if (j.transmission && snap.transmission) {
+      this.setText(j.transmission, snap.transmission);
+    }
+  }
 }

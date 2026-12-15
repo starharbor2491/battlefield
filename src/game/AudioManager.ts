@@ -1082,6 +1082,105 @@ export class AudioManager {
     n.stop(now + 0.21);
   }
 
+  /** Eerie 2011 analog-radio distorted "KEIS... KEIS..." formant chant + metallic key-jingle clink! */
+  public playKeisChant(isBoss = false): void {
+    if (!this.canEmitVoice('keis_chant', isBoss ? 400 : 850, isBoss)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const baseFreq = isBoss ? 82 : 128 + Math.random() * 34;
+
+    // 1. Distorted sawtooth voice through sweeping dual vowel-formant filters ("K-EE-S")
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(baseFreq * 1.18, now);
+    osc.frequency.exponentialRampToValueAtTime(baseFreq * 0.92, now + 0.36);
+
+    const f1 = this.ctx.createBiquadFilter();
+    f1.type = 'bandpass';
+    f1.frequency.setValueAtTime(isBoss ? 1450 : 2100, now);
+    f1.frequency.exponentialRampToValueAtTime(isBoss ? 1950 : 2750, now + 0.14);
+    f1.frequency.exponentialRampToValueAtTime(isBoss ? 920 : 1200, now + 0.38);
+    f1.Q.value = 5.5;
+
+    const vg = this.ctx.createGain();
+    vg.gain.setValueAtTime(0.001, now);
+    vg.gain.linearRampToValueAtTime(isBoss ? 0.34 : 0.22, now + 0.045);
+    vg.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+    osc.connect(f1);
+    f1.connect(vg);
+    vg.connect(this.masterGain);
+    this.trackVoice(osc, vg);
+    osc.start(now);
+    osc.stop(now + 0.44);
+
+    // 2. Metallic brass key-jingle overtone + 2011 radio static sibilance ("-ss")
+    const jingle = this.ctx.createOscillator();
+    jingle.type = 'triangle';
+    jingle.frequency.setValueAtTime(isBoss ? 1920 : 3420 + Math.random() * 520, now + 0.02);
+    const jg = this.ctx.createGain();
+    jg.gain.setValueAtTime(0.001, now + 0.02);
+    jg.gain.linearRampToValueAtTime(isBoss ? 0.14 : 0.09, now + 0.04);
+    jg.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+    jingle.connect(jg);
+    jg.connect(this.masterGain);
+    this.trackVoice(jingle, jg);
+    jingle.start(now + 0.02);
+    jingle.stop(now + 0.26);
+
+    const staticSrc = this.ctx.createBufferSource();
+    staticSrc.buffer = this.noiseBuffer;
+    const hp = this.ctx.createBiquadFilter();
+    hp.type = 'highpass';
+    hp.frequency.value = 3600;
+    const sg = this.ctx.createGain();
+    sg.gain.setValueAtTime(0.001, now + 0.14);
+    sg.gain.linearRampToValueAtTime(isBoss ? 0.13 : 0.08, now + 0.20);
+    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    staticSrc.connect(hp);
+    hp.connect(sg);
+    sg.connect(this.masterGain);
+    this.trackVoice(staticSrc, sg);
+    staticSrc.start(now + 0.14);
+    staticSrc.stop(now + 0.40);
+  }
+
+  /** Deep Voyager-style Jovian electromagnetic plasma drone swell when approaching Jupiter in space. */
+  public playJupiterPulse(intensity = 0.5): void {
+    if (!this.canEmitVoice('jupiter_drone', 1800, false)) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const gScale = Math.max(0.15, Math.min(1.0, intensity));
+
+    const oscA = this.ctx.createOscillator();
+    const oscB = this.ctx.createOscillator();
+    oscA.type = 'sine';
+    oscB.type = 'triangle';
+    oscA.frequency.setValueAtTime(48, now);
+    oscA.frequency.linearRampToValueAtTime(54, now + 1.4);
+    oscB.frequency.setValueAtTime(72.4, now);
+    oscB.frequency.linearRampToValueAtTime(68.2, now + 1.4);
+
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.value = 180;
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.20 * gScale, now + 0.45);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 1.55);
+
+    oscA.connect(lp);
+    oscB.connect(lp);
+    lp.connect(gain);
+    gain.connect(this.masterGain);
+    this.trackVoice(oscA, gain);
+    oscA.start(now);
+    oscB.start(now);
+    oscA.stop(now + 1.6);
+    oscB.stop(now + 1.6);
+  }
+
   private startAmbientWarzone(): void {
     if (this.ambientStarted || !this.ctx || !this.masterGain || !this.noiseBuffer) return;
     this.ambientStarted = true;
