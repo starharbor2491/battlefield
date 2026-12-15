@@ -227,7 +227,7 @@ def main() -> None:
             first_res = {}
             second_res = {}
             for visit_idx, map_id in enumerate(
-                ["iron_archipelago", "frostbite_fjord", "crimson_canyon", "iron_archipelago", "frostbite_fjord"]
+                ["iron_archipelago", "frostbite_fjord", "crimson_canyon", "iron_archipelago", "frostbite_fjord", "crimson_canyon"]
             ):
                 page.evaluate(f"() => window.__BF_DEBUG.switchMap('{map_id}')")
                 page.wait_for_function(f"() => window.__BF_DEBUG.getActiveMapId() === '{map_id}'", timeout=60000)
@@ -247,10 +247,8 @@ def main() -> None:
                 else:
                     second_res[map_id] = rc
 
-            # Verify zero resource growth between 1st & 2nd visits of iron_archipelago and frostbite_fjord
-            # Note: on iron_archipelago visit #1, frostbite/crimson foliage textures weren't cached yet (+2 textures max);
-            # on frostbite_fjord visit #1 vs #2, all 3 biome caches are warm except crimson (+1..2 cached foliage raw textures max).
-            for mid in ("iron_archipelago", "frostbite_fjord"):
+            # Verify zero resource growth between 1st & 2nd visits across ALL 3 maps
+            for mid in ("iron_archipelago", "frostbite_fjord", "crimson_canyon"):
                 r1, r2 = first_res[mid], second_res[mid]
                 assert r2["meshes"] <= r1["meshes"] + 2, f"Mesh leak on {mid}: {r1} -> {r2}"
                 assert r2["materials"] <= r1["materials"] + 2, f"Material leak on {mid}: {r1} -> {r2}"
@@ -433,11 +431,11 @@ def main() -> None:
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('jeep', false, 'US')")
             page.evaluate("() => window.__BF_DEBUG.placePlayerVehicleAt(-610, -605, 0.785)")
             rk_before_kills = page.evaluate("() => window.__BF_DEBUG.getPlayerState().kills")
-            rk_bot = page.evaluate("() => window.__BF_DEBUG.stageEnemyAhead(10)")
+            rk_bot = page.evaluate("() => window.__BF_DEBUG.stageEnemyAhead(7.0)")
             assert rk_bot is not None, "Failed to stage enemy for roadkill"
             jeep_id = page.evaluate("() => window.__BF_DEBUG.getPlayerState().inVehicleId")
             page.keyboard.down("KeyW")
-            step(page, 0.95, 0.04)
+            step(page, 0.85, 0.04)
             page.keyboard.up("KeyW")
             rk_after_kills = page.evaluate("() => window.__BF_DEBUG.getPlayerState().kills")
             assert rk_after_kills > rk_before_kills, (

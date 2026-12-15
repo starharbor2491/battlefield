@@ -115,11 +115,24 @@ def measure_bundle_sizes(project_dir: Path) -> dict:
     return {"raw_total_kb": round(raw_total / 1024, 1), "gz_total_kb": round(gz_total / 1024, 1), "files": files}
 
 
+def measure_render_stats(page) -> dict:
+    """Render 2 consecutive frames to capture both shadow-pass and non-shadow-pass draw calls (refreshRate=2)."""
+    f1 = page.evaluate("() => { window.__BF_DEBUG.renderOnly(); const s = window.__BF_DEBUG.getState(); return { dc: s.drawCalls, am: s.activeMeshes }; }")
+    f2 = page.evaluate("() => { window.__BF_DEBUG.renderOnly(); const s = window.__BF_DEBUG.getState(); return { dc: s.drawCalls, am: s.activeMeshes }; }")
+    return {
+        "drawCallsMax": max(f1["dc"], f2["dc"]),
+        "drawCallsMin": min(f1["dc"], f2["dc"]),
+        "drawCallsFrames": [f1["dc"], f2["dc"]],
+        "activeMeshes": f2["am"],
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None, help="Optional JSON output path")
     ap.add_argument("--boot-runs", type=int, default=3, help="Number of cold boot replicates")
     ap.add_argument("--project-dir", default=None, help="Project directory containing dist/ (defaults to repo root)")
+    ap.add_argument("--dt", type=float, default=0.04, help="Fixed sim dt per tick (default 0.04s for exact origin/main parity)")
     args = ap.parse_args()
 
     project_dir = Path(args.project_dir).resolve() if args.project_dir else ROOT
@@ -136,6 +149,7 @@ def main() -> None:
 
     result = {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "sim_dt_sec": args.dt,
         "bundle": measure_bundle_sizes(project_dir),
         "cold_boot_sec": [],
         "boot_resources": None,
@@ -214,14 +228,12 @@ def main() -> None:
             # Deploy into active combat
             page.evaluate("() => window.__BF_DEBUG.deploy('assault', 'HQ_US')")
             page.wait_for_function("() => window.__BF_DEBUG.getState().phase === 'PLAYING'", timeout=15000)
-            page.evaluate("() => window.__BF_DEBUG.renderOnly()")
-            st = page.evaluate("() => window.__BF_DEBUG.getState()")
-            result["render_stats"]["combat_base"] = {"drawCalls": st["drawCalls"], "activeMeshes": st["activeMeshes"]}
+            result["render_stats"]["combat_base"] = measure_render_stats(page)
 
-            # Heap before/after 360 combat ticks
+            # Heap before/after 360 combat ticks (exact identical dt on both origin/main and HEAD)
             cdp.send("HeapProfiler.collectGarbage")
             result["heap_mb"]["before_combat"] = get_cdp_heap_mb(cdp)
-            result["combat_sim"] = measure_sim_ticks(page, warmup=60, measured=300, dt=0.016)
+            result["combat_sim"] = measure_sim_ticks(page, warmup=60, measured=300, dt=args.dt)
             result["heap_mb"]["after_combat_pre_gc"] = get_cdp_heap_mb(cdp)
             cdp.send("HeapProfiler.collectGarbage")
             result["heap_mb"]["after_combat_post_gc"] = get_cdp_heap_mb(cdp)
@@ -230,13 +242,8 @@ def main() -> None:
             )
             print(f"[perf] combat_sim: {result['combat_sim']} heap={result['heap_mb']}", file=sys.stderr, flush=True)
 
-            # Optional subsystem breakdown if exposed
-            has_profile = page.evaluate("() => typeof window.__BF_DEBUG.profileSubsystems === 'function'")
-            if has_profile:
-                result["subsystem_breakdown"] = page.evaluate("() => window.__BF_DEBUG.profileSubsystems(180, 0.016)")
-                print(f"[perf] subsystems: {result['subsystem_breakdown']}", file=sys.stderr, flush=True)
-
             # Explosion stress: genuinely detonate 4 death-scale volumetric explosions around player view
+            # (Runs immediately after combat_sim on BOTH origin/main and HEAD — zero ordering confound!)
             spawned_explosions = page.evaluate("""() => {
                 const dbg = window.__BF_DEBUG;
                 if (typeof dbg.spawnExplosionAt !== 'function') {
@@ -254,13 +261,8 @@ def main() -> None:
             }""")
             assert spawned_explosions == 4, f"Expected 4 explosions spawned, got {spawned_explosions}"
             result["explosion_stress_spawned"] = spawned_explosions
-            result["explosion_stress_sim"] = measure_sim_ticks(page, warmup=10, measured=150, dt=0.016)
-            page.evaluate("() => window.__BF_DEBUG.renderOnly()")
-            st_exp = page.evaluate("() => window.__BF_DEBUG.getState()")
-            result["render_stats"]["explosion_stress"] = {
-                "drawCalls": st_exp["drawCalls"],
-                "activeMeshes": st_exp["activeMeshes"],
-            }
+            result["explosion_stress_sim"] = measure_sim_ticks(page, warmup=10, measured=150, dt=args.dt)
+            result["render_stats"]["explosion_stress"] = measure_render_stats(page)
             print(f"[perf] explosion_stress: {result['explosion_stress_sim']}", file=sys.stderr, flush=True)
 
             # Deep-space Jupiter / Prime Kei boss stress
@@ -270,14 +272,16 @@ def main() -> None:
                 dbg.jumpToJupiterSpace(2500);
                 for (let i = 0; i < 20; i++) dbg.advanceSim(0.1);
             }""")
-            result["jupiter_boss_sim"] = measure_sim_ticks(page, warmup=20, measured=150, dt=0.016)
-            page.evaluate("() => window.__BF_DEBUG.renderOnly()")
-            st_jup = page.evaluate("() => window.__BF_DEBUG.getState()")
-            result["render_stats"]["jupiter_space"] = {
-                "drawCalls": st_jup["drawCalls"],
-                "activeMeshes": st_jup["activeMeshes"],
-            }
+            result["jupiter_boss_sim"] = measure_sim_ticks(page, warmup=20, measured=150, dt=args.dt)
+            result["render_stats"]["jupiter_space"] = measure_render_stats(page)
             print(f"[perf] jupiter_boss: {result['jupiter_boss_sim']}", file=sys.stderr, flush=True)
+
+            # Optional subsystem breakdown runs LAST so it never confounds cross-revision stress sections
+            has_profile = page.evaluate("() => typeof window.__BF_DEBUG.profileSubsystems === 'function'")
+            if has_profile:
+                page.evaluate("() => { window.__BF_DEBUG.jumpToJupiterSpace(120, 0); window.__BF_DEBUG.deploy('assault', 'HQ_US'); }")
+                result["subsystem_breakdown"] = page.evaluate(f"() => window.__BF_DEBUG.profileSubsystems(180, {args.dt})")
+                print(f"[perf] subsystems: {result['subsystem_breakdown']}", file=sys.stderr, flush=True)
 
             browser.close()
     finally:

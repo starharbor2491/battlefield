@@ -2260,7 +2260,7 @@ export class VehicleSystem {
       if (dy > Math.max(5.5, v.height + 3.2)) continue;
       const dx = pos.x - v.position.x;
       const dz = pos.z - v.position.z;
-      const maxR = (v.halfWidth > v.halfLength ? v.halfWidth : v.halfLength) + limit;
+      const maxR = v.halfWidth + v.halfLength + limit;
       if (dx * dx + dz * dz > maxR * maxR) continue;
       const cosY = Math.cos(v.yaw);
       const sinY = Math.sin(v.yaw);

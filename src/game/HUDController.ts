@@ -525,15 +525,14 @@ export class HUDController {
   };
 
   constructor(
-    private scene: Scene,
+    _scene: Scene,
     private settings: GameSettings,
     callbacks: HUDController['callbacks']
   ) {
     this.callbacks = callbacks;
     const syncViewport = () => {
-      const c = this.scene.getEngine().getRenderingCanvas();
-      this.viewportW = c?.clientWidth || window.innerWidth || 1280;
-      this.viewportH = c?.clientHeight || window.innerHeight || 720;
+      this.viewportW = window.innerWidth || 1280;
+      this.viewportH = window.innerHeight || 720;
     };
     syncViewport();
     window.addEventListener('resize', syncViewport);
@@ -1529,8 +1528,8 @@ export class HUDController {
     if (this.bannerTimer > 0 && this.bannerPriorityActive && !priority) return;
     this.setText(this.el.cbKicker, kicker);
     this.setText(this.el.cbTitle, title);
-    this.el.centerBanner.classList.remove('hidden', 'alert');
-    if (alert) this.el.centerBanner.classList.add('alert');
+    this.setToggle(this.el.centerBanner, 'hidden', false);
+    this.setToggle(this.el.centerBanner, 'alert', alert);
     this.bannerTimer = priority ? 3.2 : 2.2;
     this.bannerPriorityActive = priority;
   }
@@ -2202,7 +2201,7 @@ export class HUDController {
       this.bannerTimer -= dt;
       if (this.bannerTimer <= 0) {
         this.bannerPriorityActive = false;
-        e.centerBanner.classList.add('hidden');
+        this.setToggle(e.centerBanner, 'hidden', true);
       }
     }
 
@@ -2493,12 +2492,13 @@ export class HUDController {
     this.setToggle(this.heliHudEl, 'heli-1p', Boolean(heliHudOn && v?.isFirstPersonCam));
 
     // Never allow center alert banner to obstruct M98B Scope, 1P Optics, or Air Avionics!
-    if (sniper3dScoped || tankOpticOn || heliHudOn || jeep1pOn || naval1pOn) {
+    const suppressCenterBanner = sniper3dScoped || tankOpticOn || heliHudOn || jeep1pOn || naval1pOn;
+    if (suppressCenterBanner) {
       this.setToggle(e.centerBanner, 'hidden', true);
     }
 
     // Suppress top-center vehicle tags ONLY when #center-banner is actively visible in that top slot!
-    const bannerShowing = this.bannerTimer > 0 && !e.centerBanner.classList.contains('hidden');
+    const bannerShowing = this.bannerTimer > 0 && !suppressCenterBanner;
     this.setToggle(e.jeep1pBadge, 'hidden', !jeep1pOn);
     this.setToggle(e.heliAirframeTag, 'hidden', !heliHudOn);
     this.setToggle(e.navalVesselTag, 'hidden', !navalHudOn || (!naval1pOn && bannerShowing));

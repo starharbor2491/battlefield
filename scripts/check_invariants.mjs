@@ -50,11 +50,11 @@ for (const file of tsFiles) {
   const lines = text.split('\n');
   const r = rel(file);
 
-  // Multiline air-vehicle check outside Config.ts (catches single/double quotes, multiline ||, and !==)
+  // Multiline air-vehicle check outside Config.ts (catches single/double quotes, multiline ||, !==, and array.includes)
   if (r !== 'src/game/Config.ts') {
     const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
     if (
-      /(===|!==)\s*['"]helicopter['"]\s*(\|\||&&)\s*[^;{}]{0,80}(===|!==)\s*['"]jet['"]|(===|!==)\s*['"]jet['"]\s*(\|\||&&)\s*[^;{}]{0,80}(===|!==)\s*['"]helicopter['"]/.test(
+      /(===|!==)\s*['"]helicopter['"]\s*(\|\||&&)\s*[^;{}]{0,80}(===|!==)\s*['"]jet['"]|(===|!==)\s*['"]jet['"]\s*(\|\||&&)\s*[^;{}]{0,80}(===|!==)\s*['"]helicopter['"]|\[\s*['"](jet|helicopter)['"]\s*,\s*['"](helicopter|jet)['"]\s*\]\.includes\(/.test(
         stripped
       )
     ) {
@@ -103,7 +103,7 @@ for (const file of tsFiles) {
       // NO_FORCED_HUD_REFLOW inside HUDController.ts
       if (
         r === 'src/game/HUDController.ts' &&
-        /(\.(offsetWidth|offsetHeight|offsetTop|offsetLeft|scrollWidth|scrollHeight|scrollTop|scrollLeft)\b|\bgetBoundingClientRect\s*\(|\bgetComputedStyle\s*\()/.test(
+        /(\.(offsetWidth|offsetHeight|offsetTop|offsetLeft|clientWidth|clientHeight|clientTop|clientLeft|scrollWidth|scrollHeight|scrollTop|scrollLeft)\b|\bgetBoundingClientRect\s*\(|\bgetClientRects\s*\(|\bgetComputedStyle\s*\()/.test(
           ln
         )
       ) {

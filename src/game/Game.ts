@@ -786,10 +786,14 @@ export class BattlefieldGame {
     }
   }
 
-  private freezeStaticWorldMaterials(): void {
+  private freezeStaticWorldMaterials(forceRefresh = false): void {
     for (let i = 0; i < this.scene.materials.length; i++) {
       const m = this.scene.materials[i];
-      if (!m.isFrozen && this.isStaticWorldMaterialName((m.name || '').toLowerCase())) {
+      if (!this.isStaticWorldMaterialName((m.name || '').toLowerCase())) continue;
+      if (forceRefresh && m.isFrozen) {
+        m.unfreeze();
+        m.freeze();
+      } else if (!m.isFrozen) {
         m.freeze();
       }
     }
@@ -1123,8 +1127,9 @@ export class BattlefieldGame {
 
       this.rebuildShadowCasters();
       this.capStaticWorldMaterialLights();
-      this.freezeStaticWorldMaterials();
+      const prevEnvIntensity = this.scene.environmentIntensity;
       this.applyDaylightAtmosphere();
+      this.freezeStaticWorldMaterials(this.scene.environmentIntensity !== prevEnvIntensity);
       this.syncVolumetricLighting();
       markSw('systemsAndLightsMs');
 
