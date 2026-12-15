@@ -100,8 +100,8 @@ def get_cdp_heap_mb(cdp) -> float:
     return -1.0
 
 
-def measure_bundle_sizes() -> dict:
-    assets_dir = ROOT / "dist" / "assets"
+def measure_bundle_sizes(project_dir: Path) -> dict:
+    assets_dir = project_dir / "dist" / "assets"
     raw_total = 0
     gz_total = 0
     files = {}
@@ -119,13 +119,15 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=None, help="Optional JSON output path")
     ap.add_argument("--boot-runs", type=int, default=3, help="Number of cold boot replicates")
+    ap.add_argument("--project-dir", default=None, help="Project directory containing dist/ (defaults to repo root)")
     args = ap.parse_args()
 
+    project_dir = Path(args.project_dir).resolve() if args.project_dir else ROOT
     port = find_free_port()
     vite_bin = str(ROOT / "node_modules" / ".bin" / "vite")
     srv = subprocess.Popen(
         [vite_bin, "preview", "--port", str(port), "--host", "127.0.0.1", "--strictPort"],
-        cwd=str(ROOT),
+        cwd=str(project_dir),
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -134,8 +136,9 @@ def main() -> None:
 
     result = {
         "timestamp_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-        "bundle": measure_bundle_sizes(),
+        "bundle": measure_bundle_sizes(project_dir),
         "cold_boot_sec": [],
+        "boot_resources": None,
         "map_switch_sec": {},
         "combat_sim": {},
         "explosion_stress_sim": {},
@@ -192,6 +195,9 @@ def main() -> None:
             page.goto(url, wait_until="domcontentloaded", timeout=60000)
             page.wait_for_function("() => window.__BF_DEBUG && window.__BF_DEBUG.getState().phase === 'MENU'", timeout=90000)
             page.evaluate("() => { window.__BF_DEBUG.setRenderLoopActive(false); window.__BF_DEBUG.advanceSim(0.04); }")
+            has_rc = page.evaluate("() => typeof window.__BF_DEBUG.getResourceCounts === 'function'")
+            if has_rc:
+                result["boot_resources"] = page.evaluate("() => window.__BF_DEBUG.getResourceCounts()")
 
             # Map switches (with archived internal stage breakdown)
             for map_id in ["frostbite_fjord", "crimson_canyon", "iron_archipelago"]:
