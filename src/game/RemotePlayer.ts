@@ -110,7 +110,7 @@ export class RemotePlayer {
     this.visorMat.diffuseColor = Color3.Black();
     this.visorMat.disableLighting = true;
 
-    const inst = this.assets.instantiate('soldier_us', 'remote_peer_soldier', true);
+    const inst = this.assets.instantiate('soldier_us', 'remote_peer_soldier', false, true);
     if (inst) {
       inst.root.parent = this.root;
       this.assets.normalizeTransform(inst.root, { targetHeight: 1.84, rotY: Math.PI, groundAtZero: true });
@@ -119,7 +119,6 @@ export class RemotePlayer {
         m.receiveShadows = true;
         m.alwaysSelectAsActiveMesh = false;
         if (m instanceof Mesh && m.getTotalVertices() > 0) {
-          const oldMat = m.material;
           if (m.name.toLowerCase().includes('visor')) {
             this.visorMeshes.push(m);
             m.material = this.visorMat;
@@ -127,16 +126,10 @@ export class RemotePlayer {
             this.bodyMeshes.push(m);
             m.material = this.bodyMat;
           }
-          if (oldMat && oldMat !== m.material) oldMat.dispose(false, false);
         }
       }
-      const stripRe = /thumb|index|middle|ring|pinky|toe/i;
       for (const ag of inst.animationGroups) {
         ag.stop();
-        const toStrip = ag.targetedAnimations.filter((ta: { target?: { name?: string } }) =>
-          stripRe.test(ta.target?.name ?? '')
-        );
-        for (let i = 0; i < toStrip.length; i++) ag.removeTargetedAnimation(toStrip[i].animation);
         const ln = ag.name.toLowerCase();
         if (ln.includes('idle')) this.idleAnim = ag;
         else if (ln.includes('walk')) this.walkAnim = ag;

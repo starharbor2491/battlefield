@@ -5,6 +5,7 @@ import {
   Color3,
   DynamicTexture,
   InstancedMesh,
+  Material,
   Matrix,
   Mesh,
   Node,
@@ -110,6 +111,8 @@ export const VERIFIED_MODEL_ROTY: Record<string, number> = {
 
 export class AssetManager {
   private containers = new Map<string, AssetContainer>();
+  private containerMaterials = new Set<Material>();
+  private containerTextures = new Set<unknown>();
   private inFlight = new Map<string, Promise<void>>();
   private deferredPromise: Promise<void> | null = null;
   private deferredComplete = false;
@@ -194,6 +197,12 @@ export class AssetManager {
             }
           }
         }
+        for (const cm of container.materials) {
+          this.containerMaterials.add(cm);
+        }
+        for (const ct of container.textures) {
+          this.containerTextures.add(ct);
+        }
         this.containers.set(key, container);
         this.loadedCount++;
       } catch (err) {
@@ -204,6 +213,14 @@ export class AssetManager {
     })();
     this.inFlight.set(key, p);
     return p;
+  }
+
+  public isContainerMaterial(mat: Material): boolean {
+    return this.containerMaterials.has(mat);
+  }
+
+  public isContainerTexture(tex: unknown): boolean {
+    return this.containerTextures.has(tex);
   }
 
   public async loadAll(onProgress?: (pct: number, label: string) => void): Promise<void> {
@@ -662,8 +679,8 @@ export class AssetManager {
     const container = this.containers.get(key);
     if (!container || transforms.length === 0) return [];
 
-    // MUST pass cloneMaterials = true (`doNotInstantiate: true`) so Babylon creates Mesh (not InstancedMesh)!
-    const inst = this.instantiate(key, `thin_${key}`, true);
+    // Pass cloneMaterials = false, doNotInstantiate = true so Babylon creates independent Mesh (not InstancedMesh) without cloning PBR materials/textures!
+    const inst = this.instantiate(key, `thin_${key}`, false, true);
     if (!inst) return [];
 
     this.normalizeTransform(inst.root, { targetHeight, groundAtZero: true });
@@ -769,7 +786,7 @@ export class AssetManager {
     const container = this.containers.get(key);
     if (!container || transforms.length === 0) return { meshes: [], buffers: [], origBuffers: [] };
 
-    const inst = this.instantiate(key, `thin_dest_${key}`, true);
+    const inst = this.instantiate(key, `thin_dest_${key}`, false, true);
     if (!inst) return { meshes: [], buffers: [], origBuffers: [] };
 
     this.normalizeTransform(inst.root, { targetHeight, groundAtZero: true });

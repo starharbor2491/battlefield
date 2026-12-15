@@ -513,10 +513,16 @@ export class WorldBuilder {
         }
       }
       this.ownedNodes = this.scene.transformNodes.filter((n) => !preNodes.has(n));
-      this.ownedMaterials = this.scene.materials.filter((m) => !preMats.has(m) && !this.persistentSharedMats.has(m));
+      this.ownedMaterials = this.scene.materials.filter(
+        (m) => !preMats.has(m) && !this.persistentSharedMats.has(m) && !this.assets.isContainerMaterial(m)
+      );
       const cachedTexSet = new Set<unknown>(this.persistentFoliageTex.values());
       this.ownedTextures = this.scene.textures.filter(
-        (tex) => !preTexs.has(tex) && !cachedTexSet.has(tex) && !this.persistentSharedTexs.has(tex)
+        (tex) =>
+          !preTexs.has(tex) &&
+          !cachedTexSet.has(tex) &&
+          !this.persistentSharedTexs.has(tex) &&
+          !this.assets.isContainerTexture(tex)
       );
       this.ownedParticles = this.scene.particleSystems.filter((p) => !prePs.has(p));
     }
@@ -1031,16 +1037,14 @@ export class WorldBuilder {
   /** Explosive fuel drum using REAL photoscanned Poly Haven `ph_barrel` GLTF with weathered rusted-crimson hazard texture! */
   private addExplosiveBarrel(id: string, x: number, z: number): void {
     const y = this.terrain.getHeightAt(x, z);
-    const inst = this.assets.instantiate('ph_barrel', id, true);
+    const inst = this.assets.instantiate('ph_barrel', id, false, true);
 
     let barrelMesh: Mesh;
     if (inst && inst.meshes.length > 0) {
       this.assets.normalizeTransform(inst.root, { targetHeight: 1.16, groundAtZero: true });
       inst.root.position.set(x, y - 0.03, z);
       const validMeshes = inst.meshes.filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
-      const oldMats = new Set<Material>();
       for (const m of validMeshes) {
-        if (m.material && m.material !== this.redBarrelMat) oldMats.add(m.material);
         m.material = this.redBarrelMat;
         m.receiveShadows = true;
         m.isPickable = true;
@@ -1048,7 +1052,6 @@ export class WorldBuilder {
       }
       const merged = validMeshes.length > 0 ? Mesh.MergeMeshes(validMeshes, true, true, undefined, false, false) : null;
       inst.root.dispose();
-      for (const om of oldMats) om.dispose(false, false);
       barrelMesh = merged ?? MeshBuilder.CreateCylinder(id, { diameter: 0.72, height: 1.16, tessellation: 14 }, this.scene);
       barrelMesh.name = id;
       barrelMesh.material = this.redBarrelMat;
@@ -1086,7 +1089,7 @@ export class WorldBuilder {
     rotY: number,
     withCollider = true
   ): TransformNode | null {
-    const inst = this.assets.instantiate(key, name, true);
+    const inst = this.assets.instantiate(key, name, key !== 'truck', true);
     if (!inst) return null;
     // Measure exact unrotated local dimensions first (rotY=0) so OBB collider is NEVER double-rotated or AABB-bloated!
     const norm = this.assets.normalizeTransform(inst.root, { targetHeight, rotY: 0, groundAtZero: true });
@@ -1097,11 +1100,9 @@ export class WorldBuilder {
 
     if (key === 'truck') {
       const byMat = new Map<Material | null, Mesh[]>();
-      const oldMats = new Set<Material>();
       let partIdx = 0;
       for (const m of inst.meshes) {
         if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
-        if (m.material && m.material !== this.tireMat && m.material !== this.milTruckMat) oldMats.add(m.material);
         m.material = m.name.toLowerCase().includes('wheel') ? this.tireMat : this.milTruckMat;
         m.computeWorldMatrix(true);
         const srcVd = VertexData.ExtractFromMesh(m, true, true);
@@ -1133,7 +1134,6 @@ export class WorldBuilder {
         byMat.get(matKey)!.push(part);
       }
       inst.root.dispose();
-      for (const om of oldMats) om.dispose(false, false);
 
       let gIdx = 0;
       for (const [mat, parts] of byMat.entries()) {
