@@ -1,11 +1,13 @@
 import {
   Color3,
   DynamicTexture,
+  Material,
   Matrix,
   Mesh,
   MeshBuilder,
   PBRMaterial,
   Quaternion,
+  RawTexture,
   Scene,
   StandardMaterial,
   Texture,
@@ -63,6 +65,7 @@ export class WorldBuilder {
   private milTruckMat!: PBRMaterial;
   private tireMat!: PBRMaterial;
   private redBarrelMat!: PBRMaterial;
+  private bridgeAsphaltMat!: PBRMaterial;
   private runwayMat: PBRMaterial | null = null;
   private radarBeaconMat: StandardMaterial | null = null;
   private radarBeaconTimer = 0;
@@ -89,6 +92,8 @@ export class WorldBuilder {
   private readonly tmpBuildNorm = new Vector3();
 
   // Exact scene resource ownership snapshot for guaranteed 0-leak disposal across map switches!
+  private sharedMaterialsReady = false;
+  private persistentFoliageTex = new Map<string, Texture>();
   private ownedMeshes: Mesh[] = [];
   private ownedNodes: TransformNode[] = [];
   private ownedMaterials: { dispose: (forceDisposeEffect?: boolean, forceDisposeTextures?: boolean) => void }[] = [];
@@ -102,6 +107,42 @@ export class WorldBuilder {
     private destruction: DestructionSystem,
     private vfx: VFXSystem
   ) {}
+
+  /** Renders a procedural alpha-tested foliage texture on a CPU-backed 2D canvas (zero Skia GPU readback stall) and caches it across map switches. */
+  private createAlphaDilatedTexture(
+    cacheKey: string,
+    texName: string,
+    size: number,
+    drawFn: (ctx: CanvasRenderingContext2D) => void,
+    dilateFn: (data: Uint8ClampedArray) => void
+  ): Texture {
+    const cached = this.persistentFoliageTex.get(cacheKey);
+    if (cached) return cached;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
+    ctx.clearRect(0, 0, size, size);
+    drawFn(ctx);
+
+    const img = ctx.getImageData(0, 0, size, size);
+    dilateFn(img.data);
+
+    const tex = RawTexture.CreateRGBATexture(
+      img.data,
+      size,
+      size,
+      this.scene,
+      true,
+      true,
+      Texture.TRILINEAR_SAMPLINGMODE
+    );
+    tex.name = texName;
+    tex.hasAlpha = true;
+    this.persistentFoliageTex.set(cacheKey, tex);
+    return tex;
+  }
 
   /** Disposes EVERY mesh, node, material, texture & particle system created during build() with zero leaks! */
   public dispose(): void {
@@ -170,7 +211,13 @@ export class WorldBuilder {
 
     this.shadowCasters.length = 0;
     this.radarDishPivot = null;
-    this.ambientF15 = null;
+    if (this.ambientF15) {
+      this.ambientF15.active = false;
+      this.ambientF15.isAirstrike = false;
+      this.ambientF15.bombsDropped = false;
+      this.ambientF15.progress = 0;
+      this.ambientF15.root.setEnabled(false);
+    }
     this.runwayMat = null;
     this.radarBeaconMat = null;
     this.compoundBrickParts.length = 0;
@@ -196,6 +243,22 @@ export class WorldBuilder {
     };
     let t = performance.now();
 
+    if (!this.sharedMaterialsReady) {
+      this.createSharedMaterials();
+      this.setupAmbientF15();
+      this.sharedMaterialsReady = true;
+    } else if (this.ambientF15) {
+      this.ambientF15.active = true;
+      this.ambientF15.progress = 0.38;
+      this.ambientF15.startPos.set(-480, 56, -210);
+      this.ambientF15.endPos.set(480, 56, 210);
+      this.ambientF15.cooldown = 16;
+      this.ambientF15.isAirstrike = false;
+      this.ambientF15.bombsDropped = false;
+      this.ambientF15.root.setEnabled(true);
+    }
+    t = mark('sharedMats', t);
+
     // Snapshot pre-build scene resources so dispose() guarantees 0 leaks on map switches
     const preMeshes = new Set(this.scene.meshes);
     const preNodes = new Set(this.scene.transformNodes);
@@ -204,8 +267,6 @@ export class WorldBuilder {
     const prePs = new Set(this.scene.particleSystems);
 
     try {
-      this.createSharedMaterials();
-      t = mark('sharedMats', t);
       onProgress?.(90, `BUILDING ${ACTIVE_MAP.name} BRIDGES & NAVAL QUAYS...`);
       await yieldFrame();
       this.buildArchipelagoBridges();
@@ -231,7 +292,6 @@ export class WorldBuilder {
       await this.scatterEnvironmentThinInstances(sync);
       t = mark('scatter', t);
       this.spawnAmbientWarzonePlumes();
-      this.setupAmbientF15();
       mark('plumesF15', t);
     } finally {
       this.ownedMeshes = this.scene.meshes.filter((m) => !preMeshes.has(m)) as Mesh[];
@@ -243,7 +303,8 @@ export class WorldBuilder {
       }
       this.ownedNodes = this.scene.transformNodes.filter((n) => !preNodes.has(n));
       this.ownedMaterials = this.scene.materials.filter((m) => !preMats.has(m));
-      this.ownedTextures = this.scene.textures.filter((t) => !preTexs.has(t));
+      const cachedTexSet = new Set<unknown>(this.persistentFoliageTex.values());
+      this.ownedTextures = this.scene.textures.filter((tex) => !preTexs.has(tex) && !cachedTexSet.has(tex));
       this.ownedParticles = this.scene.particleSystems.filter((p) => !prePs.has(p));
     }
   }
@@ -512,6 +573,40 @@ export class WorldBuilder {
     this.winDarkMat.clearCoat.roughness = 0.14;
     this.winDarkMat.environmentIntensity = 0.95;
     this.winDarkMat.maxSimultaneousLights = 2;
+
+    const brRoadTex = new DynamicTexture('bridge_road_lane_tex', 256, this.scene, true);
+    const brCtx = getCanvas2DContext(brRoadTex);
+    brCtx.fillStyle = '#4c4e52';
+    brCtx.fillRect(0, 0, 256, 256);
+    let brS = 54321;
+    const brR = () => { brS = (brS * 1664525 + 1013904223) >>> 0; return brS / 4294967296; };
+    for (let i = 0; i < 950; i++) {
+      const v = 54 + Math.floor(brR() * 34);
+      brCtx.fillStyle = `rgb(${v},${v},${v + 2})`;
+      brCtx.fillRect(brR() * 256, brR() * 256, 3 + brR() * 6, 3 + brR() * 6);
+    }
+    brCtx.fillStyle = 'rgba(210, 208, 200, 0.56)';
+    brCtx.fillRect(14, 0, 6, 256);
+    brCtx.fillRect(236, 0, 6, 256);
+    brCtx.fillStyle = 'rgba(218, 174, 52, 0.68)';
+    brCtx.fillRect(122, 16, 5, 84);
+    brCtx.fillRect(122, 142, 5, 84);
+    brCtx.fillRect(130, 16, 5, 84);
+    brCtx.fillRect(130, 142, 5, 84);
+    brRoadTex.update();
+    brRoadTex.wrapU = Texture.CLAMP_ADDRESSMODE;
+    brRoadTex.wrapV = Texture.WRAP_ADDRESSMODE;
+
+    this.bridgeAsphaltMat = new PBRMaterial('bridge_asphalt_mat', this.scene);
+    this.bridgeAsphaltMat.albedoTexture = brRoadTex;
+    this.bridgeAsphaltMat.bumpTexture = this.assets.textures.asphaltNor.clone();
+    this.bridgeAsphaltMat.bumpTexture.level = 0.65;
+    this.bridgeAsphaltMat.albedoColor = new Color3(0.86, 0.85, 0.82);
+    this.bridgeAsphaltMat.metallic = 0.02;
+    this.bridgeAsphaltMat.roughness = 0.89;
+    this.bridgeAsphaltMat.specularIntensity = 0.14;
+    this.bridgeAsphaltMat.environmentIntensity = 0.72;
+    this.bridgeAsphaltMat.maxSimultaneousLights = 2;
   }
 
   /** Applies world-space triplanar box-projected UVs so merged bridge concrete & asphalt show crisp PBR grain! */
@@ -730,7 +825,7 @@ export class WorldBuilder {
       this.assets.normalizeTransform(inst.root, { targetHeight: 1.16, groundAtZero: true });
       inst.root.position.set(x, y - 0.03, z);
       const validMeshes = inst.meshes.filter((m): m is Mesh => m instanceof Mesh && m.getTotalVertices() > 0);
-      const oldMats = new Set<any>();
+      const oldMats = new Set<Material>();
       for (const m of validMeshes) {
         if (m.material && m.material !== this.redBarrelMat) oldMats.add(m.material);
         m.material = this.redBarrelMat;
@@ -788,8 +883,8 @@ export class WorldBuilder {
     this.assets.forceUpdateHierarchy(inst.root);
 
     if (key === 'truck') {
-      const byMat = new Map<any, Mesh[]>();
-      const oldMats = new Set<any>();
+      const byMat = new Map<Material | null, Mesh[]>();
+      const oldMats = new Set<Material>();
       let partIdx = 0;
       for (const m of inst.meshes) {
         if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
@@ -876,64 +971,128 @@ export class WorldBuilder {
    * - MERGED by material across ALL 6 connected archipelago bridges into just 3 GPU draw calls!
    */
   private buildArchipelagoBridges(): void {
-    // Weathered bridge highway asphalt texture with faded double-yellow centerline & white shoulder stripes!
-    const brRoadTex = new DynamicTexture('bridge_road_lane_tex', 256, this.scene, true);
-    const brCtx = getCanvas2DContext(brRoadTex);
-    brCtx.fillStyle = '#4c4e52';
-    brCtx.fillRect(0, 0, 256, 256);
-    let brS = 54321;
-    const brR = () => { brS = (brS * 1664525 + 1013904223) >>> 0; return brS / 4294967296; };
-    for (let i = 0; i < 950; i++) {
-      const v = 54 + Math.floor(brR() * 34);
-      brCtx.fillStyle = `rgb(${v},${v},${v + 2})`;
-      brCtx.fillRect(brR() * 256, brR() * 256, 3 + brR() * 6, 3 + brR() * 6);
-    }
-    // White edge lines & dashed amber centerline running vertically along V (CreateBox top-face V maps along bridge length!)
-    brCtx.fillStyle = 'rgba(210, 208, 200, 0.56)';
-    brCtx.fillRect(14, 0, 6, 256);
-    brCtx.fillRect(236, 0, 6, 256);
-    brCtx.fillStyle = 'rgba(218, 174, 52, 0.68)';
-    brCtx.fillRect(122, 16, 5, 84);
-    brCtx.fillRect(122, 142, 5, 84);
-    brCtx.fillRect(130, 16, 5, 84);
-    brCtx.fillRect(130, 142, 5, 84);
-    brRoadTex.update();
-    brRoadTex.wrapU = Texture.CLAMP_ADDRESSMODE;
-    brRoadTex.wrapV = Texture.WRAP_ADDRESSMODE;
-
-    const asphaltDeckMat = new PBRMaterial('bridge_asphalt_mat', this.scene);
-    asphaltDeckMat.albedoTexture = brRoadTex;
-    asphaltDeckMat.bumpTexture = this.assets.textures.asphaltNor.clone();
-    asphaltDeckMat.bumpTexture.level = 0.65;
-    asphaltDeckMat.albedoColor = new Color3(0.86, 0.85, 0.82);
-    asphaltDeckMat.metallic = 0.02;
-    asphaltDeckMat.roughness = 0.89;
-    asphaltDeckMat.specularIntensity = 0.14;
-    asphaltDeckMat.environmentIntensity = 0.72;
-    asphaltDeckMat.maxSimultaneousLights = 2;
-
-    const deckParts: Mesh[] = [];
-    const concParts: Mesh[] = [];
-    const steelParts: Mesh[] = [];
-    const roots: TransformNode[] = [];
-    // Road markings strictly on top (+Y, face 4); vertical & bottom faces sample clean weathered asphalt lane band
-    const asphaltSideUV = new Vector4(0.14, 0, 0.42, 1);
-    const bridgeDeckFaceUV = [
-      asphaltSideUV,
-      asphaltSideUV,
-      asphaltSideUV,
-      asphaltSideUV,
-      new Vector4(0, 0, 1, 1),
-      asphaltSideUV,
+    const asphaltDeckMat = this.bridgeAsphaltMat;
+    const basePos = [
+      1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1, 1,
+      1, 1, -1, -1, 1, -1, -1, -1, -1, 1, -1, -1,
+      1, 1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1,
+      -1, 1, 1, -1, -1, 1, -1, -1, -1, -1, 1, -1,
+      -1, 1, 1, -1, 1, -1, 1, 1, -1, 1, 1, 1,
+      1, -1, 1, 1, -1, -1, -1, -1, -1, -1, -1, 1,
     ];
+    const baseNorm = [
+      0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+      0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
+      1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0,
+      -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
+      0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+      0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0,
+    ];
+    const baseIdx = [
+      0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11,
+      12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23,
+    ];
+    const defaultFaceUV: [number, number, number, number][] = [
+      [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1],
+    ];
+    const deckFaceUV: [number, number, number, number][] = [
+      [0.14, 0, 0.42, 1], [0.14, 0, 0.42, 1], [0.14, 0, 0.42, 1],
+      [0.14, 0, 0.42, 1], [0, 0, 1, 1], [0.14, 0, 0.42, 1],
+    ];
+
+    interface BoxBatch { pos: number[]; norm: number[]; uv: number[]; idx: number[]; }
+    const mkBatch = (): BoxBatch => ({ pos: [], norm: [], uv: [], idx: [] });
+    const deckBatch = mkBatch();
+    const concBatch = mkBatch();
+    const steelBatch = mkBatch();
+
+    const pushBox = (
+      batch: BoxBatch,
+      cx: number,
+      cz: number,
+      bCos: number,
+      bSin: number,
+      lx: number,
+      ly: number,
+      lz: number,
+      w: number,
+      h: number,
+      d: number,
+      rotZ = 0,
+      rotY = 0,
+      faceUV = defaultFaceUV
+    ) => {
+      const vBase = batch.pos.length / 3;
+      const hx = w * 0.5;
+      const hy = h * 0.5;
+      const hz = d * 0.5;
+      const czL = rotZ === 0 ? 1 : Math.cos(rotZ);
+      const szL = rotZ === 0 ? 0 : Math.sin(rotZ);
+      const cyL = rotY === 0 ? 1 : Math.cos(rotY);
+      const syL = rotY === 0 ? 0 : Math.sin(rotY);
+
+      for (let i = 0; i < 24; i++) {
+        let px = basePos[i * 3] * hx;
+        let py = basePos[i * 3 + 1] * hy;
+        let pz = basePos[i * 3 + 2] * hz;
+        let nx = baseNorm[i * 3];
+        let ny = baseNorm[i * 3 + 1];
+        let nz = baseNorm[i * 3 + 2];
+
+        if (rotZ !== 0) {
+          const rx = px * czL - py * szL;
+          const ry = px * szL + py * czL;
+          px = rx;
+          py = ry;
+          const rnx = nx * czL - ny * szL;
+          const rny = nx * szL + ny * czL;
+          nx = rnx;
+          ny = rny;
+        }
+        if (rotY !== 0) {
+          const rx = px * cyL + pz * syL;
+          const rz = -px * syL + pz * cyL;
+          px = rx;
+          pz = rz;
+          const rnx = nx * cyL + nz * syL;
+          const rnz = -nx * syL + nz * cyL;
+          nx = rnx;
+          nz = rnz;
+        }
+        const bx = px + lx;
+        const by = py + ly;
+        const bz = pz + lz;
+        batch.pos.push(cx + bx * bCos + bz * bSin, by, cz - bx * bSin + bz * bCos);
+        batch.norm.push(nx * bCos + nz * bSin, ny, -nx * bSin + nz * bCos);
+      }
+      for (let f = 0; f < 6; f++) {
+        const [u0, v0, u1, v1] = faceUV[f];
+        batch.uv.push(u1, v1, u0, v1, u0, v0, u1, v0);
+      }
+      for (let k = 0; k < 36; k++) {
+        batch.idx.push(vBase + baseIdx[k]);
+      }
+    };
+
+    const uploadBatch = (batch: BoxBatch, name: string, mat: PBRMaterial, shadowCast: boolean, boxUvScale: number) => {
+      if (batch.pos.length === 0) return;
+      const mesh = new Mesh(name, this.scene);
+      const vd = new VertexData();
+      vd.positions = new Float32Array(batch.pos);
+      vd.normals = new Float32Array(batch.norm);
+      vd.uvs = new Float32Array(batch.uv);
+      vd.indices = new Uint32Array(batch.idx);
+      vd.applyToMesh(mesh, false);
+      mesh.material = mat;
+      if (boxUvScale > 0) this.applyBoxProjectedUVs(mesh, boxUvScale);
+      mesh.receiveShadows = true;
+      mesh.isPickable = true;
+      mesh.freezeWorldMatrix();
+      if (shadowCast) this.shadowCasters.push(mesh);
+    };
 
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
-      const root = new TransformNode(`${b.id}_root`, this.scene);
-      root.position.set(b.cx, 0, b.cz);
-      root.rotation.y = b.rotY;
-      roots.push(root);
-
       const totalLen = b.halfSpan * 2;
       const segs = Math.max(14, Math.round(totalLen / 5.5));
       const segLen = totalLen / segs;
@@ -947,36 +1106,13 @@ export class WorldBuilder {
         const dydx = -b.crownLift * ((Math.PI * 0.5) / b.halfSpan) * Math.sin((clampedX / b.halfSpan) * Math.PI * 0.5);
         const slopeAngle = Math.atan(dydx);
 
-        const deck = MeshBuilder.CreateBox(
-          `${b.id}_deck_${i}`,
-          { width: segLen + 0.5, height: 1.0, depth: b.deckWidth + 0.4, faceUV: bridgeDeckFaceUV },
-          this.scene
-        );
-        deck.position.set(lx, y - 0.50, 0);
-        deck.rotation.z = slopeAngle;
-        deck.parent = root;
-        deck.material = asphaltDeckMat;
-        deckParts.push(deck);
-
-        const under = MeshBuilder.CreateBox(`${b.id}_under_${i}`, { width: segLen + 0.42, height: 1.35, depth: b.deckWidth }, this.scene);
-        under.position.set(lx, y - 1.18, 0);
-        under.rotation.z = slopeAngle;
-        under.parent = root;
-        under.material = this.concreteMat;
-        concParts.push(under);
-
+        pushBox(deckBatch, b.cx, b.cz, b.cos, b.sin, lx, y - 0.50, 0, segLen + 0.5, 1.0, b.deckWidth + 0.4, slopeAngle, 0, deckFaceUV);
+        pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, lx, y - 1.18, 0, segLen + 0.42, 1.35, b.deckWidth, slopeAngle, 0);
         for (const side of [-1, 1]) {
-          const wall = MeshBuilder.CreateBox(`${b.id}_rail_${i}_${side}`, { width: segLen + 0.42, height: 1.32, depth: 0.76 }, this.scene);
-          wall.position.set(lx, y + 0.52, side * (halfW + 0.12));
-          wall.rotation.z = slopeAngle;
-          wall.parent = root;
-          wall.material = this.concreteMat;
-          concParts.push(wall);
+          pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, lx, y + 0.52, side * (halfW + 0.12), segLen + 0.42, 1.32, 0.76, slopeAngle, 0);
         }
       }
 
-      // Only 2 pairs of deep-water support piers at outer quarters (±0.68 * halfSpan), leaving a HUGE wide-open
-      // central deep-water shipping channel (50m–76m wide, +11.2m clear overhead!) for Warships, Patrol Boats & Submarines!
       const pierLxList = [-b.halfSpan * 0.68, b.halfSpan * 0.68];
       for (let pi = 0; pi < pierLxList.length; pi++) {
         const lx = pierLxList[pi];
@@ -986,56 +1122,24 @@ export class WorldBuilder {
         const pierH = pierTop - pierBot;
         const pierCy = (pierTop + pierBot) * 0.5;
         for (const sideZ of [-5.2, 5.2]) {
-          const pier = MeshBuilder.CreateBox(`${b.id}_pier_${pi}_${sideZ}`, { width: 2.6, height: pierH, depth: 2.8 }, this.scene);
-          pier.position.set(lx, pierCy, sideZ);
-          pier.parent = root;
-          pier.material = this.concreteMat;
-          concParts.push(pier);
-
+          pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, lx, pierCy, sideZ, 2.6, pierH, 2.8);
           const wx = b.cx + lx * b.cos + sideZ * b.sin;
           const wz = b.cz - lx * b.sin + sideZ * b.cos;
           this.destruction.addStaticCollider(`${b.id}_pier_col_${pi}_${sideZ}`, wx, pierCy, wz, 2.7, pierH, 2.9, b.rotY);
         }
       }
 
-      // Solid concrete abutments, expansion joints & flush sloping asphalt approach aprons meeting graded +4.2m island roads!
       for (const dir of [-1, 1]) {
-        const abut = MeshBuilder.CreateBox(`${b.id}_abut_${dir}`, { width: 11.0, height: 16.0, depth: b.deckWidth + 1.0 }, this.scene);
-        abut.position.set(dir * (b.halfSpan + 0.4), b.abutY - 8.1, 0);
-        abut.parent = root;
-        abut.material = this.concreteMat;
-        concParts.push(abut);
-
-        const expJoint = MeshBuilder.CreateBox(`${b.id}_expj_${dir}`, { width: 0.85, height: 0.14, depth: b.deckWidth }, this.scene);
-        expJoint.position.set(dir * b.halfSpan, b.abutY + 0.04, 0);
-        expJoint.parent = root;
-        expJoint.material = this.darkMetalMat;
-        steelParts.push(expJoint);
-
-        const ramp = MeshBuilder.CreateBox(`${b.id}_ramp_${dir}`, { width: 8.2, height: 1.8, depth: b.deckWidth + 0.2 }, this.scene);
-        ramp.position.set(dir * (b.halfSpan + 3.8), b.abutY - 0.96, 0);
-        ramp.rotation.z = dir * -0.024;
-        ramp.parent = root;
-        ramp.material = asphaltDeckMat;
-        deckParts.push(ramp);
+        pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 0.4), b.abutY - 8.1, 0, 11.0, 16.0, b.deckWidth + 1.0);
+        pushBox(steelBatch, b.cx, b.cz, b.cos, b.sin, dir * b.halfSpan, b.abutY + 0.04, 0, 0.85, 0.14, b.deckWidth);
+        pushBox(deckBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 3.8), b.abutY - 0.96, 0, 8.2, 1.8, b.deckWidth + 0.2, dir * -0.024, 0);
 
         for (const side of [-1, 1]) {
-          const pilaster = MeshBuilder.CreateBox(`${b.id}_pilaster_${dir}_${side}`, { width: 1.35, height: 2.5, depth: 1.15 }, this.scene);
-          pilaster.position.set(dir * (b.halfSpan + 0.3), b.abutY + 0.18, side * (halfW + 0.12));
-          pilaster.parent = root;
-          pilaster.material = this.concreteMat;
-          concParts.push(pilaster);
-
-          const wing = MeshBuilder.CreateBox(`${b.id}_wing_${dir}_${side}`, { width: 4.0, height: 1.45, depth: 0.72 }, this.scene);
-          wing.position.set(dir * (b.halfSpan + 2.4), b.abutY - 0.08, side * (halfW + 0.12));
-          wing.rotation.z = dir * -0.36;
-          wing.parent = root;
-          wing.material = this.concreteMat;
-          concParts.push(wing);
+          pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 0.3), b.abutY + 0.18, side * (halfW + 0.12), 1.35, 2.5, 1.15);
+          pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 2.4), b.abutY - 0.08, side * (halfW + 0.12), 4.0, 1.45, 0.72, dir * -0.36, 0);
         }
       }
 
-      // Overhead Steel Warren Truss Portal Arches spanning the central section of each bridge!
       const trussHalf = Math.min(24, b.halfSpan * 0.52);
       const trussCols = 5;
       const trussXs: number[] = [];
@@ -1047,24 +1151,12 @@ export class WorldBuilder {
         const archY = b.abutY + Math.cos((Math.abs(ax) / b.halfSpan) * Math.PI * 0.5) * b.crownLift;
         const postH = trussTopY - archY;
         for (const side of [-halfW, halfW]) {
-          const post = MeshBuilder.CreateBox(`${b.id}_post_${ax.toFixed(0)}_${side}`, { width: 0.62, height: postH, depth: 0.62 }, this.scene);
-          post.position.set(ax, archY + postH * 0.5, side);
-          post.parent = root;
-          post.material = this.darkMetalMat;
-          steelParts.push(post);
+          pushBox(steelBatch, b.cx, b.cz, b.cos, b.sin, ax, archY + postH * 0.5, side, 0.62, postH, 0.62);
         }
-        const beam = MeshBuilder.CreateBox(`${b.id}_beam_${ax.toFixed(0)}`, { width: 0.66, height: 0.66, depth: b.deckWidth + 0.6 }, this.scene);
-        beam.position.set(ax, trussTopY, 0);
-        beam.parent = root;
-        beam.material = this.darkMetalMat;
-        steelParts.push(beam);
+        pushBox(steelBatch, b.cx, b.cz, b.cos, b.sin, ax, trussTopY, 0, 0.66, 0.66, b.deckWidth + 0.6);
       }
       for (const side of [-halfW, halfW]) {
-        const topRail = MeshBuilder.CreateBox(`${b.id}_top_${side}`, { width: trussHalf * 2 + 0.8, height: 0.56, depth: 0.56 }, this.scene);
-        topRail.position.set(0, trussTopY, side);
-        topRail.parent = root;
-        topRail.material = this.darkMetalMat;
-        steelParts.push(topRail);
+        pushBox(steelBatch, b.cx, b.cz, b.cos, b.sin, 0, trussTopY, side, trussHalf * 2 + 0.8, 0.56, 0.56);
 
         for (let k = 0; k < trussXs.length - 1; k++) {
           const x1 = trussXs[k];
@@ -1073,15 +1165,16 @@ export class WorldBuilder {
           const y2 = trussTopY - 0.3;
           const dx = x2 - x1;
           const dy = y2 - y1;
-          const diag = MeshBuilder.CreateBox(`${b.id}_diag_${k}_${side}`, { width: Math.hypot(dx, dy), height: 0.38, depth: 0.38 }, this.scene);
-          diag.position.set((x1 + x2) * 0.5, (y1 + y2) * 0.5, side);
-          diag.rotation.z = k % 2 === 0 ? Math.atan2(dy, dx) : -Math.atan2(dy, dx);
-          diag.parent = root;
-          diag.material = this.darkMetalMat;
-          steelParts.push(diag);
+          pushBox(
+            steelBatch,
+            b.cx, b.cz, b.cos, b.sin,
+            (x1 + x2) * 0.5, (y1 + y2) * 0.5, side,
+            Math.hypot(dx, dy), 0.38, 0.38,
+            k % 2 === 0 ? Math.atan2(dy, dx) : -Math.atan2(dy, dx),
+            0
+          );
         }
       }
-      // Overhead horizontal steel X-bracing struts across roof portal bays (zero extra draw calls!)
       for (let k = 0; k < trussXs.length - 1; k++) {
         const x1 = trussXs[k];
         const x2 = trussXs[k + 1];
@@ -1090,17 +1183,10 @@ export class WorldBuilder {
         const xLen = Math.hypot(dx, dz);
         const xAng = Math.atan2(dz, dx);
         for (const sgn of [-1, 1]) {
-          const xStrut = MeshBuilder.CreateBox(`${b.id}_xroof_${k}_${sgn}`, { width: xLen, height: 0.24, depth: 0.26 }, this.scene);
-          xStrut.position.set((x1 + x2) * 0.5, trussTopY, 0);
-          xStrut.rotation.y = sgn * xAng;
-          xStrut.parent = root;
-          xStrut.material = this.darkMetalMat;
-          steelParts.push(xStrut);
+          pushBox(steelBatch, b.cx, b.cz, b.cos, b.sin, (x1 + x2) * 0.5, trussTopY, 0, xLen, 0.24, 0.26, 0, sgn * xAng);
         }
       }
 
-      // Arch-following rotated OBB colliders for BOTH concrete parapets (9 segments per side):
-      // hugs the sloped roadway deck so the central 55m shipping channel has +9.8m..+11.8m TRUE headroom AND ramp entries never snag!
       const parapetSegs = 9;
       const parapetStart = -b.halfSpan + 0.4;
       const parapetSpan = Math.max(4.0, b.halfSpan * 2 - 0.8);
@@ -1125,12 +1211,9 @@ export class WorldBuilder {
       }
     }
 
-    for (const r of roots) r.computeWorldMatrix(true);
-    // Preserve each bridge segment's local longitudinal UVs so white edge stripes & double-yellow centerline align along angled spans!
-    this.mergeStaticGroup(deckParts, 'archipelago_bridges_asphalt_merged', false, true, 0);
-    this.mergeStaticGroup(concParts, 'archipelago_bridges_concrete_merged', true, true, 0.20);
-    this.mergeStaticGroup(steelParts, 'archipelago_bridges_steel_merged', true, true, 0.40);
-    for (const r of roots) r.dispose();
+    uploadBatch(deckBatch, 'archipelago_bridges_asphalt_merged', asphaltDeckMat, false, 0);
+    uploadBatch(concBatch, 'archipelago_bridges_concrete_merged', this.concreteMat, true, 0.20);
+    uploadBatch(steelBatch, 'archipelago_bridges_steel_merged', this.darkMetalMat, true, 0.40);
   }
 
   /** Objective C: Citadel Crossing — Central Archipelago Crossroads Fortress Island */
@@ -3527,11 +3610,16 @@ export class WorldBuilder {
    * with ragged airy dark-to-olive spruce needle shoots (65% open air gaps — ZERO solid fern paddles!)
    * and alpha-dilated conifer RGB padding so mipmaps stay crisp at any distance!
    */
-  private createPineBoughTexture(): DynamicTexture {
-    const tex = new DynamicTexture('caspian_pine_bough_tex', 512, this.scene, true);
-    tex.hasAlpha = true;
-    const ctx = getCanvas2DContext(tex);
-    ctx.clearRect(0, 0, 512, 512);
+  private createPineBoughTexture(): Texture {
+    const biome = ACTIVE_MAP.biome;
+    const padR = biome === 'arctic' ? 76 : biome === 'desert' ? 88 : 52;
+    const padG = biome === 'arctic' ? 104 : biome === 'desert' ? 84 : 84;
+    const padB = biome === 'arctic' ? 108 : biome === 'desert' ? 50 : 38;
+    return this.createAlphaDilatedTexture(
+      `pine_bough_${biome}`,
+      `caspian_pine_bough_${biome}_tex`,
+      512,
+      (ctx) => {
 
     const drawNeedleTwig = (cx: number, cy: number, angle: number, len: number, width: number, seedVal: number) => {
       ctx.save();
@@ -3617,109 +3705,97 @@ export class WorldBuilder {
     drawNeedleTwig(256, 108, -0.40, 86, 28, 1010);
     drawNeedleTwig(256, 98, 0.38, 82, 26, 1111);
 
-    // Alpha-dilate biome conifer tint into transparent pixels for clean mipmaps
-    const padR = ACTIVE_MAP.biome === 'arctic' ? 76 : ACTIVE_MAP.biome === 'desert' ? 88 : 52;
-    const padG = ACTIVE_MAP.biome === 'arctic' ? 104 : ACTIVE_MAP.biome === 'desert' ? 84 : 84;
-    const padB = ACTIVE_MAP.biome === 'arctic' ? 108 : ACTIVE_MAP.biome === 'desert' ? 50 : 38;
-    const img = ctx.getImageData(0, 0, 512, 512);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 20) {
-        d[i] = padR;
-        d[i + 1] = padG;
-        d[i + 2] = padB;
+      },
+      (d) => {
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 20) {
+            d[i] = padR;
+            d[i + 1] = padG;
+            d[i + 2] = padB;
+          }
+        }
       }
-    }
-    ctx.putImageData(img, 0, 0);
-    tex.update();
-    return tex;
+    );
   }
 
   /** Generates a rich 512x512 Golden-Autumn Caspian Birch / Poplar deciduous leaf cluster alpha texture! */
-  private createAutumnLeafClusterTexture(): DynamicTexture {
-    const tex = new DynamicTexture('caspian_birch_leaves_tex', 512, this.scene, true);
-    tex.hasAlpha = true;
-    const ctx = getCanvas2DContext(tex);
-    ctx.clearRect(0, 0, 512, 512);
+  private createAutumnLeafClusterTexture(): Texture {
+    return this.createAlphaDilatedTexture(
+      'autumn_leaf',
+      'caspian_birch_leaves_tex',
+      512,
+      (ctx) => {
+        let s = 314159;
+        const rnd = () => {
+          s = (s * 1664525 + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
 
-    let s = 314159;
-    const rnd = () => {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
+        ctx.strokeStyle = '#3b2e22';
+        ctx.lineCap = 'round';
+        for (let b = 0; b < 7; b++) {
+          const ang = -1.1 + b * 0.36 + (rnd() - 0.5) * 0.16;
+          const len = 180 + rnd() * 210;
+          ctx.lineWidth = 4.2 - b * 0.25;
+          ctx.beginPath();
+          ctx.moveTo(256, 485);
+          ctx.quadraticCurveTo(256 + Math.sin(ang) * len * 0.45, 485 - len * 0.5, 256 + Math.sin(ang) * len, 485 - Math.cos(ang) * len);
+          ctx.stroke();
+        }
 
-    // Delicate dark twigs radiating inside the leaf cluster
-    ctx.strokeStyle = '#3b2e22';
-    ctx.lineCap = 'round';
-    for (let b = 0; b < 7; b++) {
-      const ang = -1.1 + b * 0.36 + (rnd() - 0.5) * 0.16;
-      const len = 180 + rnd() * 210;
-      ctx.lineWidth = 4.2 - b * 0.25;
-      ctx.beginPath();
-      ctx.moveTo(256, 485);
-      ctx.quadraticCurveTo(256 + Math.sin(ang) * len * 0.45, 485 - len * 0.5, 256 + Math.sin(ang) * len, 485 - Math.cos(ang) * len);
-      ctx.stroke();
-    }
-
-    // 620 un-outlined pointed serrated ovate birch leaves with subtle golden-hour backlit translucency!
-    const palette = [
-      [196, 148, 48],  // Sunlit Caspian Gold
-      [172, 118, 38],  // Warm Autumn Ochre
-      [148, 84, 34],   // Burnt Russet Amber
-      [122, 134, 52],  // Late-Summer Olive Gold
-      [214, 172, 66],  // Backlit Golden Tip
-      [96, 114, 46],   // Shadowed Olive Leaf
-    ];
-    for (let i = 0; i < 620; i++) {
-      const a = rnd() * Math.PI * 2;
-      const rad = Math.pow(rnd(), 0.58) * 224;
-      const lx = 256 + Math.cos(a) * rad * 0.96;
-      const ly = 248 + Math.sin(a) * rad * 0.92;
-      if (lx < 16 || lx > 496 || ly < 16 || ly > 496) continue;
-      const col = palette[Math.floor(rnd() * palette.length)];
-      const v = 0.84 + rnd() * 0.34;
-      const r = Math.min(232, Math.round(col[0] * v));
-      const g = Math.min(196, Math.round(col[1] * v));
-      const b = Math.min(98, Math.round(col[2] * v));
-      const len = 7.5 + rnd() * 10.5;
-      const wid = len * (0.48 + rnd() * 0.16);
-      ctx.save();
-      ctx.translate(lx, ly);
-      ctx.rotate(rnd() * Math.PI * 2);
-      // Pointed ovate birch leaf silhouette with subtle serrated lobes (ZERO dark outlines!)
-      ctx.fillStyle = `rgb(${r},${g},${b})`;
-      ctx.beginPath();
-      ctx.moveTo(-len * 0.85, 0);
-      ctx.quadraticCurveTo(-len * 0.25, -wid, len * 0.35, -wid * 0.52);
-      ctx.lineTo(len, 0);
-      ctx.lineTo(len * 0.35, wid * 0.52);
-      ctx.quadraticCurveTo(-len * 0.25, wid, -len * 0.85, 0);
-      ctx.closePath();
-      ctx.fill();
-      // Subtle sunlit golden midrib highlight
-      ctx.strokeStyle = `rgba(${Math.min(255, r + 32)},${Math.min(240, g + 28)},${Math.min(160, b + 20)},0.34)`;
-      ctx.lineWidth = 0.9;
-      ctx.beginPath();
-      ctx.moveTo(-len * 0.65, 0);
-      ctx.lineTo(len * 0.72, 0);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    const img = ctx.getImageData(0, 0, 512, 512);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 140) {
-        // Warm golden-olive alpha bleed so mipmaps stay luminous and never develop dark halos!
-        d[i] = 152;
-        d[i + 1] = 114;
-        d[i + 2] = 44;
-        if (d[i + 3] < 88) d[i + 3] = 0;
+        const palette = [
+          [196, 148, 48],
+          [172, 118, 38],
+          [148, 84, 34],
+          [122, 134, 52],
+          [214, 172, 66],
+          [96, 114, 46],
+        ];
+        for (let i = 0; i < 620; i++) {
+          const a = rnd() * Math.PI * 2;
+          const rad = Math.pow(rnd(), 0.58) * 224;
+          const lx = 256 + Math.cos(a) * rad * 0.96;
+          const ly = 248 + Math.sin(a) * rad * 0.92;
+          if (lx < 16 || lx > 496 || ly < 16 || ly > 496) continue;
+          const col = palette[Math.floor(rnd() * palette.length)];
+          const v = 0.84 + rnd() * 0.34;
+          const r = Math.min(232, Math.round(col[0] * v));
+          const g = Math.min(196, Math.round(col[1] * v));
+          const b = Math.min(98, Math.round(col[2] * v));
+          const len = 7.5 + rnd() * 10.5;
+          const wid = len * (0.48 + rnd() * 0.16);
+          ctx.save();
+          ctx.translate(lx, ly);
+          ctx.rotate(rnd() * Math.PI * 2);
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.beginPath();
+          ctx.moveTo(-len * 0.85, 0);
+          ctx.quadraticCurveTo(-len * 0.25, -wid, len * 0.35, -wid * 0.52);
+          ctx.lineTo(len, 0);
+          ctx.lineTo(len * 0.35, wid * 0.52);
+          ctx.quadraticCurveTo(-len * 0.25, wid, -len * 0.85, 0);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = `rgba(${Math.min(255, r + 32)},${Math.min(240, g + 28)},${Math.min(160, b + 20)},0.34)`;
+          ctx.lineWidth = 0.9;
+          ctx.beginPath();
+          ctx.moveTo(-len * 0.65, 0);
+          ctx.lineTo(len * 0.72, 0);
+          ctx.stroke();
+          ctx.restore();
+        }
+      },
+      (d) => {
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 140) {
+            d[i] = 152;
+            d[i + 1] = 114;
+            d[i + 2] = 44;
+            if (d[i + 3] < 88) d[i + 3] = 0;
+          }
+        }
       }
-    }
-    ctx.putImageData(img, 0, 0);
-    tex.update();
-    return tex;
+    );
   }
 
   /**
@@ -4281,59 +4357,59 @@ export class WorldBuilder {
   private buildThinInstancedWildGrass(transforms: { pos: Vector3; rotY: number; scale: number }[]): void {
     if (transforms.length === 0) return;
 
-    const tex = new DynamicTexture('caspian_wild_grass_tex', 256, this.scene, true);
-    tex.hasAlpha = true;
-    const ctx = getCanvas2DContext(tex);
-    ctx.clearRect(0, 0, 256, 256);
-
     const biome = ACTIVE_MAP.biome;
-    let s = 77331;
-    const rnd = () => {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-    const bladeCount = biome === 'arctic' ? 88 : biome === 'desert' ? 105 : 140;
-    for (let i = 0; i < bladeCount; i++) {
-      const bx = 8 + rnd() * 240;
-      const h = (biome === 'temperate' ? 68 : 48) + rnd() * (biome === 'temperate' ? 144 : 96);
-      const lean = (rnd() - 0.5) * 86;
-      const g = ctx.createLinearGradient(bx, 256, bx + lean, 256 - h);
-      const dry = rnd() > 0.44;
-      if (biome === 'arctic') {
-        g.addColorStop(0.0, 'rgb(112, 126, 138)');
-        g.addColorStop(0.48, dry ? 'rgb(168, 182, 194)' : 'rgb(144, 160, 174)');
-        g.addColorStop(1.0, dry ? 'rgb(218, 228, 236)' : 'rgb(196, 210, 222)');
-      } else if (biome === 'desert') {
-        g.addColorStop(0.0, 'rgb(106, 86, 48)');
-        g.addColorStop(0.48, dry ? 'rgb(154, 128, 76)' : 'rgb(134, 114, 62)');
-        g.addColorStop(1.0, dry ? 'rgb(190, 162, 102)' : 'rgb(168, 144, 86)');
-      } else {
-        g.addColorStop(0.0, 'rgb(64, 70, 38)');
-        g.addColorStop(0.48, dry ? 'rgb(112, 102, 56)' : 'rgb(80, 92, 44)');
-        g.addColorStop(1.0, dry ? 'rgb(138, 124, 68)' : 'rgb(102, 114, 54)');
-      }
-      ctx.strokeStyle = g;
-      ctx.lineWidth = 1.1 + rnd() * 1.1;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(bx, 256);
-      ctx.quadraticCurveTo(bx + lean * 0.44, 256 - h * 0.62, bx + lean, 256 - h);
-      ctx.stroke();
-    }
     const padR = biome === 'arctic' ? 164 : biome === 'desert' ? 142 : 80;
     const padG = biome === 'arctic' ? 178 : biome === 'desert' ? 118 : 88;
     const padB = biome === 'arctic' ? 190 : biome === 'desert' ? 68 : 46;
-    const img = ctx.getImageData(0, 0, 256, 256);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 18) {
-        d[i] = padR;
-        d[i + 1] = padG;
-        d[i + 2] = padB;
+    const tex = this.createAlphaDilatedTexture(
+      `wild_grass_${biome}`,
+      `caspian_wild_grass_${biome}_tex`,
+      256,
+      (ctx) => {
+        let s = 77331;
+        const rnd = () => {
+          s = (s * 1664525 + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
+        const bladeCount = biome === 'arctic' ? 88 : biome === 'desert' ? 105 : 140;
+        for (let i = 0; i < bladeCount; i++) {
+          const bx = 8 + rnd() * 240;
+          const h = (biome === 'temperate' ? 68 : 48) + rnd() * (biome === 'temperate' ? 144 : 96);
+          const lean = (rnd() - 0.5) * 86;
+          const g = ctx.createLinearGradient(bx, 256, bx + lean, 256 - h);
+          const dry = rnd() > 0.44;
+          if (biome === 'arctic') {
+            g.addColorStop(0.0, 'rgb(112, 126, 138)');
+            g.addColorStop(0.48, dry ? 'rgb(168, 182, 194)' : 'rgb(144, 160, 174)');
+            g.addColorStop(1.0, dry ? 'rgb(218, 228, 236)' : 'rgb(196, 210, 222)');
+          } else if (biome === 'desert') {
+            g.addColorStop(0.0, 'rgb(106, 86, 48)');
+            g.addColorStop(0.48, dry ? 'rgb(154, 128, 76)' : 'rgb(134, 114, 62)');
+            g.addColorStop(1.0, dry ? 'rgb(190, 162, 102)' : 'rgb(168, 144, 86)');
+          } else {
+            g.addColorStop(0.0, 'rgb(64, 70, 38)');
+            g.addColorStop(0.48, dry ? 'rgb(112, 102, 56)' : 'rgb(80, 92, 44)');
+            g.addColorStop(1.0, dry ? 'rgb(138, 124, 68)' : 'rgb(102, 114, 54)');
+          }
+          ctx.strokeStyle = g;
+          ctx.lineWidth = 1.1 + rnd() * 1.1;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(bx, 256);
+          ctx.quadraticCurveTo(bx + lean * 0.44, 256 - h * 0.62, bx + lean, 256 - h);
+          ctx.stroke();
+        }
+      },
+      (d) => {
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 18) {
+            d[i] = padR;
+            d[i + 1] = padG;
+            d[i + 2] = padB;
+          }
+        }
       }
-    }
-    ctx.putImageData(img, 0, 0);
-    tex.update();
+    );
 
     const grassMat = new PBRMaterial('caspian_wild_grass_pbr', this.scene);
     grassMat.albedoTexture = tex;
@@ -4456,64 +4532,62 @@ export class WorldBuilder {
   private buildThinInstancedWoodlandShrubs(transforms: { pos: Vector3; rotY: number; scale: number }[]): void {
     if (transforms.length === 0) return;
 
-    const tex = new DynamicTexture('caspian_woodland_shrub_tex', 256, this.scene, true);
-    tex.hasAlpha = true;
-    const ctx = getCanvas2DContext(tex);
-    ctx.clearRect(0, 0, 256, 256);
-    let s = 44819;
-    const rnd = () => {
-      s = (s * 1664525 + 1013904223) >>> 0;
-      return s / 4294967296;
-    };
-    // Woody branching core twigs
-    ctx.strokeStyle = '#3b3224';
-    ctx.lineCap = 'round';
-    for (let t = 0; t < 16; t++) {
-      const ang = -Math.PI * 0.5 + (rnd() - 0.5) * 1.45;
-      const len = 72 + rnd() * 115;
-      ctx.lineWidth = 2.2 + rnd() * 2.4;
-      ctx.beginPath();
-      ctx.moveTo(128 + (rnd() - 0.5) * 26, 246);
-      ctx.quadraticCurveTo(
-        128 + Math.cos(ang) * len * 0.52,
-        240 + Math.sin(ang) * len * 0.58,
-        128 + Math.cos(ang) * len,
-        240 + Math.sin(ang) * len
-      );
-      ctx.stroke();
-    }
-    // Layered organic serrated woodland bush leaves
-    const greens = ['#374824', '#465a2c', '#586c34', '#69783a', '#2e3d1e', '#767a3c'];
-    for (let i = 0; i < 165; i++) {
-      const rad = Math.sqrt(rnd()) * 102;
-      const ang = -Math.PI * 0.92 + rnd() * Math.PI * 0.84;
-      const lx = 128 + Math.cos(ang) * rad;
-      const ly = 224 + Math.sin(ang) * rad * 0.92;
-      const lw = 7 + rnd() * 11;
-      const lh = 4 + rnd() * 6;
-      ctx.save();
-      ctx.translate(lx, ly);
-      ctx.rotate(rnd() * Math.PI * 2);
-      ctx.fillStyle = greens[Math.floor(rnd() * greens.length)];
-      ctx.beginPath();
-      ctx.moveTo(-lw, 0);
-      ctx.quadraticCurveTo(0, -lh, lw, 0);
-      ctx.quadraticCurveTo(0, lh, -lw, 0);
-      ctx.fill();
-      ctx.restore();
-    }
-    // Alpha-bleed fill so mipmaps never get dark halos
-    const img = ctx.getImageData(0, 0, 256, 256);
-    const d = img.data;
-    for (let i = 0; i < d.length; i += 4) {
-      if (d[i + 3] < 20) {
-        d[i] = 68;
-        d[i + 1] = 84;
-        d[i + 2] = 42;
+    const tex = this.createAlphaDilatedTexture(
+      'woodland_shrub',
+      'caspian_woodland_shrub_tex',
+      256,
+      (ctx) => {
+        let s = 44819;
+        const rnd = () => {
+          s = (s * 1664525 + 1013904223) >>> 0;
+          return s / 4294967296;
+        };
+        ctx.strokeStyle = '#3b3224';
+        ctx.lineCap = 'round';
+        for (let t = 0; t < 16; t++) {
+          const ang = -Math.PI * 0.5 + (rnd() - 0.5) * 1.45;
+          const len = 72 + rnd() * 115;
+          ctx.lineWidth = 2.2 + rnd() * 2.4;
+          ctx.beginPath();
+          ctx.moveTo(128 + (rnd() - 0.5) * 26, 246);
+          ctx.quadraticCurveTo(
+            128 + Math.cos(ang) * len * 0.52,
+            240 + Math.sin(ang) * len * 0.58,
+            128 + Math.cos(ang) * len,
+            240 + Math.sin(ang) * len
+          );
+          ctx.stroke();
+        }
+        const greens = ['#374824', '#465a2c', '#586c34', '#69783a', '#2e3d1e', '#767a3c'];
+        for (let i = 0; i < 165; i++) {
+          const rad = Math.sqrt(rnd()) * 102;
+          const ang = -Math.PI * 0.92 + rnd() * Math.PI * 0.84;
+          const lx = 128 + Math.cos(ang) * rad;
+          const ly = 224 + Math.sin(ang) * rad * 0.92;
+          const lw = 7 + rnd() * 11;
+          const lh = 4 + rnd() * 6;
+          ctx.save();
+          ctx.translate(lx, ly);
+          ctx.rotate(rnd() * Math.PI * 2);
+          ctx.fillStyle = greens[Math.floor(rnd() * greens.length)];
+          ctx.beginPath();
+          ctx.moveTo(-lw, 0);
+          ctx.quadraticCurveTo(0, -lh, lw, 0);
+          ctx.quadraticCurveTo(0, lh, -lw, 0);
+          ctx.fill();
+          ctx.restore();
+        }
+      },
+      (d) => {
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 20) {
+            d[i] = 68;
+            d[i + 1] = 84;
+            d[i + 2] = 42;
+          }
+        }
       }
-    }
-    ctx.putImageData(img, 0, 0);
-    tex.update();
+    );
 
     const shrubMat = new PBRMaterial('caspian_woodland_shrub_pbr', this.scene);
     shrubMat.albedoTexture = tex;
@@ -5111,7 +5185,7 @@ export class WorldBuilder {
     this.assets.normalizeTransform(inst.root, { targetLength: 16, rotY: Math.PI, groundAtZero: false });
     this.assets.forceUpdateHierarchy(inst.root);
 
-    const oldMats = new Set<any>();
+    const oldMats = new Set<Material>();
     const preKept: Mesh[] = [];
     for (const m of inst.meshes) {
       const mn = (m.material?.name ?? m.name).toLowerCase();

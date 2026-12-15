@@ -1298,7 +1298,7 @@ export class VehicleSystem {
       // Keep ALL exterior airframe, forward nose/radome (cock.0), chin intake & real sculpted landing gear (Object_7 & Object_9 on cock_2.0)!
       // Strip ONLY interior cockpit dials/seat clutter (Object_8, cock_2.1..4, ins.*, poly_34), stray -0.99m wheel.0 outlier,
       // and USAF single tail.0 on RU Su-35S so twin canted Flanker tails stand out!
-      const strippedMats = new Set<any>();
+      const strippedMats = new Set<Material>();
       const cleanJetMeshes = inst.meshes.filter((m) => {
         const mn = (m.material?.name ?? m.name).toLowerCase();
         if (
@@ -1370,7 +1370,7 @@ export class VehicleSystem {
         ruAirframeMat.roughness = 0.46;
         ruAirframeMat.backFaceCulling = false;
 
-        const replacedRuMats = new Set<any>();
+        const replacedRuMats = new Set<Material>();
         for (const jm of cleanJetMeshes) {
           const matName = (jm.material?.name ?? '').toLowerCase();
           if (matName.includes('glass')) continue;
@@ -2319,7 +2319,7 @@ export class VehicleSystem {
             const k = invMassScale;
             v.velocity.x += Math.max(-14, Math.min(14, ix * k));
             v.velocity.z += Math.max(-14, Math.min(14, iz * k));
-            if (v.type === 'helicopter' || v.type === 'jet') {
+            if (isAirVehicle(v.type)) {
               if (v.hasLiftedOff) {
                 v.velocity.y += Math.max(-6, Math.min(6, iy * k));
                 v.roll = Math.max(-0.85, Math.min(0.85, v.roll + (ix - iz) * 0.012 * k));
@@ -2958,7 +2958,7 @@ export class VehicleSystem {
       return true;
     }
 
-    if (v.type === 'helicopter' || v.type === 'jet') {
+    if (isAirVehicle(v.type)) {
       if (v.secondaryOverheated) return false;
       const isJet = v.type === 'jet';
       v.primaryCooldown = isJet ? 0.055 : 0.11;
@@ -3206,7 +3206,7 @@ export class VehicleSystem {
       return true;
     }
 
-    if ((v.type === 'helicopter' || v.type === 'jet') && v.rocketsAmmo > 0) {
+    if (isAirVehicle(v.type) && v.rocketsAmmo > 0) {
       const isJet = v.type === 'jet';
       v.secondaryCooldown = isJet ? 0.34 : 0.24;
       v.rocketsAmmo--;
@@ -3305,7 +3305,7 @@ export class VehicleSystem {
     if (!v.alive || v.cmCooldown > 0) return false;
     v.cmCooldown = 12;
     v.cmActiveTimer = 3.2;
-    if (v.type === 'helicopter' || v.type === 'jet') {
+    if (isAirVehicle(v.type)) {
       this.tmpFxPos.set(v.position.x, v.position.y + 0.5, v.position.z);
       this.vfx.spawnFlares(this.tmpFxPos);
     } else if (v.type === 'submarine') {
@@ -5090,9 +5090,9 @@ export class VehicleSystem {
         v.hp = Math.min(v.maxHp, v.hp + v.maxHp * 0.055 * dt);
       }
 
-      // Deterministic Rocket / Missile replenishment (Heli Hydra 1.8s, Jet AGM-65 2.4s, Sub VLS 4.5s)
+      // Deterministic Rocket / Missile replenishment (Heli 0.9s, Jet 1.2s, Sub VLS 2.25s)
       if (
-        (v.type === 'helicopter' || v.type === 'jet' || v.type === 'submarine') &&
+        (isAirVehicle(v.type) || v.type === 'submarine') &&
         v.rocketsAmmo < v.maxRockets &&
         v.secondaryCooldown <= 0
       ) {

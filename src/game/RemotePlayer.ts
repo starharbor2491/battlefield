@@ -11,7 +11,7 @@ import {
   Vector3,
 } from './babylon';
 import { AssetManager } from './AssetManager';
-import { CombatantStats, Team, WEAPONS, wrapAnglePi } from './Config';
+import { CombatantStats, isAirVehicle, Team, WEAPONS, wrapAnglePi } from './Config';
 import { P2PFireMsg, P2PStateMsg } from './P2PManager';
 import { VehicleInstance, VehicleSystem } from './VehicleSystem';
 import { HitTargetSoldier, SoldierHitZone, WeaponBallistics } from './WeaponBallistics';
@@ -355,7 +355,7 @@ export class RemotePlayer {
     // Cosmetic projectile tracer (damage is authoritatively sent via reliable P2PHitMsg by shooter so hitreg feels 0ms crisp!)
     if (msg.vehType) {
       const isHeavy = !msg.isSec && (msg.vehType === 'tank' || msg.vehType === 'warship');
-      const isMissile = Boolean(msg.isSec && (msg.vehType === 'helicopter' || msg.vehType === 'jet' || msg.vehType === 'submarine'));
+      const isMissile = Boolean(msg.isSec && (isAirVehicle(msg.vehType) || msg.vehType === 'submarine'));
       this.ballistics.spawn({
         origin,
         direction: dir,
@@ -461,10 +461,10 @@ export class RemotePlayer {
       v.turretPitch += (this.targetTurPitch - v.turretPitch) * blend;
       v.subDepth += (this.targetSubDepth - v.subDepth) * blend;
       v.flightThrottle += (this.targetThr - v.flightThrottle) * blend;
-      v.hasLiftedOff = v.type === 'jet' || v.type === 'helicopter' ? v.flightThrottle > 0.25 || v.position.y > 10 : false;
+      v.hasLiftedOff = isAirVehicle(v.type) ? v.flightThrottle > 0.25 || v.position.y > 10 : false;
       v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
       v.root.position.copyFrom(v.position);
-      if (v.type === 'helicopter' || v.type === 'jet') {
+      if (isAirVehicle(v.type)) {
         if (!v.root.rotationQuaternion) v.root.rotationQuaternion = new Quaternion();
         Quaternion.RotationYawPitchRollToRef(v.yaw, v.pitch, v.roll, v.root.rotationQuaternion);
       } else {

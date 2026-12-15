@@ -54,7 +54,7 @@ for (const file of tsFiles) {
     const lineNo = idx + 1;
 
     // NO_ANY / NO_TS_SUPPRESS
-    if (/:\s*any\b|\bas\s+any\b|@ts-ignore|@ts-expect-error|@ts-nocheck/.test(ln)) {
+    if (!/^\s*(\/\/|\*|\/\*)/.test(ln) && (/:\s*any\b|\bas\s+any\b|<[^>\n]*\bany\b|\bany\[\]|@ts-ignore|@ts-expect-error|@ts-nocheck/.test(ln))) {
       fail('NO_ANY_OR_TS_SUPPRESS', file, lineNo, ln.trim());
     }
 
@@ -76,8 +76,42 @@ for (const file of tsFiles) {
     }
 
     // NO_STALE_CLAIMS
-    if (/^\s*(\/\/|\*)/.test(ln) && /\b(5 Physical Animated Flagpoles|5 objectives|32-Combatant|32P Battle)\b/.test(ln)) {
+    if (/^\s*(\/\/|\*)/.test(ln) && /\b(5 Physical Animated Flagpoles|5 objectives|32-Combatant|32P Battle|<450ms)\b/.test(ln)) {
       fail('NO_STALE_CLAIMS', file, lineNo, `Outdated comment claim: ${ln.trim()}`);
+    }
+
+    const isCommentLine = /^\s*(\/\/|\*|\/\*)/.test(ln);
+    if (!isCommentLine) {
+      // NO_RAW_AIR_VEHICLE_CHECK outside Config.ts
+      if (
+        r !== 'src/game/Config.ts' &&
+        /(=== 'helicopter'\s*\|\|\s*[^;\n]*=== 'jet'|=== 'jet'\s*\|\|\s*[^;\n]*=== 'helicopter')/.test(ln)
+      ) {
+        fail('NO_RAW_AIR_VEHICLE_CHECK', file, lineNo, 'Use isAirVehicle(type) from ./Config instead of duplicating jet/helicopter checks');
+      }
+
+      // NO_FORCED_HUD_REFLOW inside HUDController.ts
+      if (r === 'src/game/HUDController.ts' && /\.(offsetWidth|offsetHeight|offsetTop|offsetLeft)\b/.test(ln)) {
+        fail('NO_FORCED_HUD_REFLOW', file, lineNo, 'Avoid synchronous layout reflow reads in HUDController; use requestAnimationFrame or cached dimensions');
+      }
+
+      // NO_CONSOLE_LOG in production src/
+      if (/\bconsole\.log\(/.test(ln)) {
+        fail('NO_CONSOLE_LOG', file, lineNo, 'Remove stray console.log() from production source');
+      }
+
+      // NO_TRIG_ANGLE_WRAP outside Config.ts
+      if (r !== 'src/game/Config.ts' && /Math\.atan2\(\s*Math\.sin\(/.test(ln)) {
+        fail('NO_TRIG_ANGLE_WRAP', file, lineNo, 'Use wrapAnglePi() from ./Config instead of Math.atan2(Math.sin(...), Math.cos(...))');
+      }
+
+      // NO_GPU_CANVAS_READBACK: getImageData() without a nearby software canvas { willReadFrequently: true } causes multi-second Skia GPU stalls
+      if (/\.getImageData\(/.test(ln)) {
+        const ctxWindow = lines.slice(Math.max(0, idx - 20), idx).join('\n');
+        if (!/willReadFrequently\s*:\s*true/.test(ctxWindow)) {
+          fail('NO_GPU_CANVAS_READBACK', file, lineNo, 'getImageData() requires a local CPU 2D canvas with { willReadFrequently: true } to avoid GPU readback stalls');
+        }
+      }
     }
   });
 }

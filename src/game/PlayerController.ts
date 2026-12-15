@@ -1,6 +1,7 @@
 import {
   Color3,
   FreeCamera,
+  Material,
   Mesh,
   MeshBuilder,
   Quaternion,
@@ -621,7 +622,7 @@ export class PlayerController {
           this.currentVehicle.isFirstPersonCam = !this.currentVehicle.isFirstPersonCam;
           if (!this.currentVehicle.isFirstPersonCam) {
             this.currentVehicle.isThermalOptic = false;
-            const isAir = this.currentVehicle.type === 'helicopter' || this.currentVehicle.type === 'jet';
+            const isAir = isAirVehicle(this.currentVehicle.type);
             if (!isAir) {
               this.vehCamPitch = Math.max(-0.68, Math.min(0.62, this.vehCamPitch));
             }
@@ -850,7 +851,7 @@ export class PlayerController {
       const flightInvY = this.settings.invertFlightY ? -1 : 1;
 
       if (this.currentVehicle) {
-        const isAircraft = this.currentVehicle.type === 'helicopter' || this.currentVehicle.type === 'jet';
+        const isAircraft = isAirVehicle(this.currentVehicle.type);
         if (this.isFreeLooking) {
           // 360° Free-Look Orbit around vehicle without disturbing turret or aircraft attitude!
           const orbitSens = 0.0062 * this.settings.sensitivity;
@@ -1415,7 +1416,7 @@ export class PlayerController {
     });
     this.assets.forceUpdateHierarchy(inst.root);
     const invRoot = inst.root.getWorldMatrix().clone().invert();
-    const byMat = new Map<any, Mesh[]>();
+    const byMat = new Map<Material | null, Mesh[]>();
     let pIdx = 0;
     for (const m of inst.meshes) {
       if (!(m instanceof Mesh) || m.getTotalVertices() === 0) continue;
@@ -1744,7 +1745,7 @@ export class PlayerController {
   public syncVehicleCamera(yaw?: number, pitch?: number): void {
     const v = this.currentVehicle;
     if (!v) return;
-    const isAir = v.type === 'helicopter' || v.type === 'jet';
+    const isAir = isAirVehicle(v.type);
     const defYaw = isAir ? v.yaw : v.turretYaw;
     const defPitch = v.type === 'jet' ? -0.10 : v.type === 'helicopter' ? 0.08 : isNavalVehicle(v.type) ? 0.06 : 0.04;
     this.vehCamYaw = wrapAnglePi(yaw ?? defYaw);
@@ -2566,7 +2567,7 @@ export class PlayerController {
         this.audio.updateVehicleEngine(v.type, Math.min(1, Math.max(Math.abs(v.speedKmh) / 68, handbrakeIn ? 0.25 : 0)));
       }
 
-      if (v.type === 'helicopter' || v.type === 'jet' || isNavalVehicle(v.type)) {
+      if (isAirVehicle(v.type) || isNavalVehicle(v.type)) {
         this.audio.updateDriftAudio(0, 'road');
       }
 
@@ -2577,7 +2578,7 @@ export class PlayerController {
       // Update camera BEFORE firing so 3D crosshair raycast uses this exact frame's camera matrix!
       this.updateCameraTransform(dt);
 
-      const isAircraft = v.type === 'jet' || v.type === 'helicopter';
+      const isAircraft = isAirVehicle(v.type);
       if (isAircraft) {
         const rmbNow = this.mouseRight && !this.isFreeLooking;
         if (rmbNow && v.secondaryCooldown <= 0 && v.rocketsAmmo > 0) {
@@ -3110,7 +3111,7 @@ export class PlayerController {
         Vector3.LerpToRef(this.vehFollowPivot, v.position, followAlpha, this.vehFollowPivot);
       }
 
-      const isAircraft = v.type === 'helicopter' || v.type === 'jet';
+      const isAircraft = isAirVehicle(v.type);
       const isNaval = isNavalVehicle(v.type);
       const viewYaw = this.isFreeLooking ? this.orbitYaw : this.vehCamYaw;
       const viewPitch = this.isFreeLooking ? this.orbitPitch : this.vehCamPitch;

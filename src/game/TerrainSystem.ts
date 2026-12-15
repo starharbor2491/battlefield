@@ -11,6 +11,7 @@ import {
   Texture,
   UniformBuffer,
   Vector3,
+  VertexBuffer,
   VertexData,
 } from './babylon';
 import { AssetManager } from './AssetManager';
@@ -382,14 +383,59 @@ export class TerrainSystem {
   private nearestIslandGrid = new Uint8Array(128 * 128);
   private ellipseIslandGrid = new Uint8Array(128 * 128);
   private heightGrid: Float32Array;
-  private splatTex: Texture | null = null;
+  private terrainPositions: Float32Array;
+  private terrainNormals: Float32Array;
+  private terrainUvs: Float32Array;
+  private terrainIndices: Uint32Array;
+  private terrainMat: PBRMaterial | null = null;
+  private horizonSkirtMat: PBRMaterial | null = null;
+  private splatTex: RawTexture | null = null;
+  private splatBytes = new Uint8Array(512 * 512 * 4);
+  private roadRasterBuf = new Uint8Array(512 * 512);
   private causticsTex: Texture | null = null;
   private rippleNorTex: RawTexture | null = null;
   private roadMaskData = new Uint8Array(512 * 512);
   private roadSegments: [number, number, number, number, number][] = [];
 
   constructor(private scene: Scene, private assets: AssetManager) {
-    this.heightGrid = new Float32Array((this.gridRes + 1) * (this.gridRes + 1));
+    const stride = this.gridRes + 1;
+    const vertCount = stride * stride;
+    this.heightGrid = new Float32Array(vertCount);
+    this.terrainPositions = new Float32Array(vertCount * 3);
+    this.terrainNormals = new Float32Array(vertCount * 3);
+    this.terrainUvs = new Float32Array(vertCount * 2);
+    this.terrainIndices = new Uint32Array(this.gridRes * this.gridRes * 6);
+
+    const step = MAP_SIZE / this.gridRes;
+    let pOff = 0;
+    let uvOff = 0;
+    for (let iz = 0; iz <= this.gridRes; iz++) {
+      const z = -MAP_HALF + iz * step;
+      for (let ix = 0; ix <= this.gridRes; ix++) {
+        const x = -MAP_HALF + ix * step;
+        this.terrainPositions[pOff] = x;
+        this.terrainPositions[pOff + 2] = z;
+        pOff += 3;
+        this.terrainUvs[uvOff++] = (x + MAP_HALF) * 0.082;
+        this.terrainUvs[uvOff++] = (z + MAP_HALF) * 0.082;
+      }
+    }
+    let idxOff = 0;
+    for (let iz = 0; iz < this.gridRes; iz++) {
+      for (let ix = 0; ix < this.gridRes; ix++) {
+        const a = iz * stride + ix;
+        const b = a + 1;
+        const c = a + stride;
+        const d = c + 1;
+        this.terrainIndices[idxOff++] = a;
+        this.terrainIndices[idxOff++] = b;
+        this.terrainIndices[idxOff++] = c;
+        this.terrainIndices[idxOff++] = b;
+        this.terrainIndices[idxOff++] = d;
+        this.terrainIndices[idxOff++] = c;
+      }
+    }
+
     this.causticsTex = this.createCausticsTexture();
     this.rippleNorTex = this.createWaterRippleNormalMap();
     this.createSkyDome();
@@ -445,26 +491,12 @@ export class TerrainSystem {
     return this.waterLevel + h;
   }
 
-  /** Rebuilds terrain heightfield, splat mask, horizon silhouette, ocean mesh & biome shaders cleanly with 0 leaks! */
+  /** Rebuilds terrain heightfield, splat mask & ocean cutouts while reusing compiled shaders, materials & horizon skirt! */
   public rebuildForActiveMap(): void {
     const a = ACTIVE_MAP.atmosphere;
     this.sunDirection.set(a.sunDir[0], a.sunDir[1], a.sunDir[2]).normalize();
 
-    // Dispose prior map-specific meshes/materials/splat texture cleanly
-    if (this.terrainMesh) {
-      this.terrainMesh.material?.dispose(false, false);
-      this.terrainMesh.dispose(false, false);
-    }
-    if (this.splatTex) {
-      this.splatTex.dispose();
-      this.splatTex = null;
-    }
-    if (this.horizonSkirtMesh) {
-      this.horizonSkirtMesh.material?.dispose(false, false);
-      this.horizonSkirtMesh.dispose(false, false);
-    }
     if (this.waterMesh) {
-      this.waterMesh.material?.dispose(false, false);
       this.waterMesh.dispose(false, false);
     }
 
@@ -1077,108 +1109,65 @@ export class TerrainSystem {
   }
 
   private createTerrainMesh(): void {
-    const N = this.gridRes;
-    const step = MAP_SIZE / N;
-    const positions: number[] = [];
-    const uvs: number[] = [];
-    const indices: number[] = [];
-
-    for (let iz = 0; iz <= N; iz++) {
-      const z = -MAP_HALF + iz * step;
-      for (let ix = 0; ix <= N; ix++) {
-        const x = -MAP_HALF + ix * step;
-        const y = this.heightGrid[iz * (N + 1) + ix];
-        positions.push(x, y, z);
-        uvs.push((x + MAP_HALF) * 0.082, (z + MAP_HALF) * 0.082);
-      }
+    const vertCount = this.heightGrid.length;
+    for (let i = 0; i < vertCount; i++) {
+      this.terrainPositions[i * 3 + 1] = this.heightGrid[i];
     }
 
-    for (let iz = 0; iz < N; iz++) {
-      for (let ix = 0; ix < N; ix++) {
-        const a = iz * (N + 1) + ix;
-        const b = a + 1;
-        const c = a + (N + 1);
-        const d = c + 1;
-        indices.push(a, b, c);
-        indices.push(b, d, c);
-      }
-    }
-
-    const normals: number[] = [];
-    VertexData.ComputeNormals(positions, indices, normals);
-    if (normals[1] < 0) {
+    VertexData.ComputeNormals(this.terrainPositions, this.terrainIndices, this.terrainNormals);
+    if (this.terrainNormals[1] < 0) {
       throw new Error('Terrain winding inverted: normal.y must be positive!');
     }
 
-    const vd = new VertexData();
-    vd.positions = positions;
-    vd.indices = indices;
-    vd.normals = normals;
-    vd.uvs = uvs;
-
-    const mesh = new Mesh('archipelago_terrain', this.scene);
-    vd.applyToMesh(mesh, false);
-    mesh.receiveShadows = true;
-    mesh.isPickable = false;
-    mesh.freezeWorldMatrix();
-
-    // 512x512 Tactical Splat Mask Texture (R=Island Asphalt Roads, G=Coastal Sand/Mud, B=Airfield/Naval Base Concrete)
-    // Pre-rasterize road segments onto Canvas2D WITHOUT slow CSS filter blur, then smooth with a 2ms separable 3-tap blur!
-    const roadCanvas = document.createElement('canvas');
-    roadCanvas.width = 512;
-    roadCanvas.height = 512;
-    const rCtx = roadCanvas.getContext('2d')!;
-    rCtx.fillStyle = '#000';
-    rCtx.fillRect(0, 0, 512, 512);
-    rCtx.lineCap = 'round';
-    rCtx.lineJoin = 'round';
+    // Rasterize island road segments directly into a 512x512 Uint8Array (zero Canvas2D / zero Skia getImageData GPU readback stall)
+    const roadBuf = this.roadRasterBuf;
+    roadBuf.fill(0);
     const pxPerM = 511 / MAP_SIZE;
-    const roadPasses: [number, string][] = [
-      [2.6 * 2, 'rgba(64,0,0,1)'],
-      [1.8 * 2, 'rgba(148,0,0,1)'],
-      [1.1 * 2, 'rgba(218,0,0,1)'],
-      [0.65 * 2, 'rgba(255,0,0,1)'],
-    ];
-    for (let rp = 0; rp < roadPasses.length; rp++) {
-      const [padScale, col] = roadPasses[rp];
-      rCtx.strokeStyle = col;
-      for (let i = 0; i < this.roadSegments.length; i++) {
-        const [x1, z1, x2, z2, width] = this.roadSegments[i];
-        const sx1 = ((x1 + MAP_HALF) / MAP_SIZE) * 511;
-        const sy1 = (1 - (z1 + MAP_HALF) / MAP_SIZE) * 511;
-        const sx2 = ((x2 + MAP_HALF) / MAP_SIZE) * 511;
-        const sy2 = (1 - (z2 + MAP_HALF) / MAP_SIZE) * 511;
-        rCtx.lineWidth = Math.max(1.5, (width * 0.65 * 2 + (padScale - 1.3) * 1.3) * pxPerM);
-        rCtx.beginPath();
-        rCtx.moveTo(sx1, sy1);
-        rCtx.lineTo(sx2, sy2);
-        rCtx.stroke();
-      }
-    }
-    const roadPixels = rCtx.getImageData(0, 0, 512, 512).data;
+    const mPerPx = MAP_SIZE / 511;
+    for (let i = 0; i < this.roadSegments.length; i++) {
+      const [x1, z1, x2, z2, width] = this.roadSegments[i];
+      const sx1 = ((x1 + MAP_HALF) / MAP_SIZE) * 511;
+      const sy1 = (1 - (z1 + MAP_HALF) / MAP_SIZE) * 511;
+      const sx2 = ((x2 + MAP_HALF) / MAP_SIZE) * 511;
+      const sy2 = (1 - (z2 + MAP_HALF) / MAP_SIZE) * 511;
+      const coreM = width * 0.65;
+      const featherM = 3.2;
+      const outerM = coreM + featherM;
+      const padPx = outerM * pxPerM + 1.5;
+      const minX = Math.max(0, Math.floor(Math.min(sx1, sx2) - padPx));
+      const maxX = Math.min(511, Math.ceil(Math.max(sx1, sx2) + padPx));
+      const minY = Math.max(0, Math.floor(Math.min(sy1, sy2) - padPx));
+      const maxY = Math.min(511, Math.ceil(Math.max(sy1, sy2) + padPx));
+      const sdx = sx2 - sx1;
+      const sdy = sy2 - sy1;
+      const segLenSq = sdx * sdx + sdy * sdy;
+      const invSegLenSq = segLenSq > 1e-6 ? 1 / segLenSq : 0;
+      const invFeather = 1 / featherM;
 
-    // Fast separable 1D 3-tap blur (H then V) in ~1.5ms replaces 80 slow Skia Gaussian passes!
-    const roadBlurA = new Uint8Array(512 * 512);
-    const roadBlurB = new Uint8Array(512 * 512);
-    for (let py = 0; py < 512; py++) {
-      const row = py * 512;
-      for (let px = 0; px < 512; px++) {
-        const l = px > 0 ? roadPixels[(row + px - 1) * 4] : roadPixels[(row + px) * 4];
-        const c = roadPixels[(row + px) * 4];
-        const r = px < 511 ? roadPixels[(row + px + 1) * 4] : c;
-        roadBlurA[row + px] = (l + c * 2 + r) >> 2;
-      }
-    }
-    for (let py = 0; py < 512; py++) {
-      const row = py * 512;
-      const rowU = py > 0 ? row - 512 : row;
-      const rowD = py < 511 ? row + 512 : row;
-      for (let px = 0; px < 512; px++) {
-        roadBlurB[row + px] = (roadBlurA[rowU + px] + roadBlurA[row + px] * 2 + roadBlurA[rowD + px]) >> 2;
+      for (let py = minY; py <= maxY; py++) {
+        const row = py * 512;
+        const dy1 = py - sy1;
+        for (let px = minX; px <= maxX; px++) {
+          const dx1 = px - sx1;
+          let t = (dx1 * sdx + dy1 * sdy) * invSegLenSq;
+          if (t < 0) t = 0;
+          else if (t > 1) t = 1;
+          const dpx = dx1 - sdx * t;
+          const dpy = dy1 - sdy * t;
+          const distM = Math.hypot(dpx, dpy) * mPerPx;
+          if (distM < outerM) {
+            const lin = distM <= coreM ? 1 : 1 - (distM - coreM) * invFeather;
+            const sw = lin * lin * (3 - 2 * lin);
+            const val = (sw * 255 + 0.5) | 0;
+            if (val > roadBuf[row + px]) {
+              roadBuf[row + px] = val;
+            }
+          }
+        }
       }
     }
 
-    const splatBytes = new Uint8Array(512 * 512 * 4);
+    const splatBytes = this.splatBytes;
     const ruAf = ACTIVE_MAP.ruAirfield;
     const cosRu = Math.cos(ruAf.rotY);
     const sinRu = Math.sin(ruAf.rotY);
@@ -1197,7 +1186,7 @@ export class TerrainSystem {
         const gy = this.getGroundHeightOnly(vx, vz);
         const flatIdx = rowOff + px;
         const idx = flatIdx * 4;
-        const roadByte = gy > 1.2 ? roadBlurB[flatIdx] : 0;
+        const roadByte = gy > 1.2 ? roadBuf[flatIdx] : 0;
         const mud = gy > -1.0 && gy < 2.8 ? Math.max(0, Math.min(1, 1 - Math.abs(gy - 0.8) / 2.2)) : 0;
         let conc = 0;
         if (gy > 2.5) {
@@ -1217,7 +1206,7 @@ export class TerrainSystem {
             const dx = vx - hq.x;
             const dz = vz - hq.z;
             const dSq = dx * dx + dz * dz;
-            if (dSq < 1296) { // 36^2
+            if (dSq < 1296) {
               const w = (1 - Math.max(0, (Math.sqrt(dSq) - 22) / 14)) * 0.82;
               if (w > conc) conc = w;
             }
@@ -1244,13 +1233,39 @@ export class TerrainSystem {
         splatBytes[idx + 3] = 255;
       }
     }
+
+    const ta = ACTIVE_MAP.atmosphere.terrainAlbedo;
+    if (this.terrainMesh && this.terrainMat && this.splatTex) {
+      this.terrainMesh.updateVerticesData(VertexBuffer.PositionKind, this.terrainPositions);
+      this.terrainMesh.updateVerticesData(VertexBuffer.NormalKind, this.terrainNormals);
+      this.terrainMesh.unfreezeWorldMatrix();
+      this.terrainMesh.refreshBoundingInfo();
+      this.terrainMesh.freezeWorldMatrix();
+      this.splatTex.update(splatBytes);
+      this.terrainMat.albedoColor.set(ta[0], ta[1], ta[2]);
+      this.splatPlugin.syncBiomeFromActiveMap();
+      this.splatPlugin.resetCraters();
+      return;
+    }
+
+    const vd = new VertexData();
+    vd.positions = this.terrainPositions;
+    vd.indices = this.terrainIndices;
+    vd.normals = this.terrainNormals;
+    vd.uvs = this.terrainUvs;
+
+    const mesh = new Mesh('archipelago_terrain', this.scene);
+    vd.applyToMesh(mesh, true);
+    mesh.receiveShadows = true;
+    mesh.isPickable = false;
+    mesh.freezeWorldMatrix();
+
     const splatTex = RawTexture.CreateRGBATexture(splatBytes, 512, 512, this.scene, false, true, Texture.BILINEAR_SAMPLINGMODE);
     splatTex.name = 'terrain_splat_mask';
     splatTex.wrapU = Texture.CLAMP_ADDRESSMODE;
     splatTex.wrapV = Texture.CLAMP_ADDRESSMODE;
     this.splatTex = splatTex;
 
-    const ta = ACTIVE_MAP.atmosphere.terrainAlbedo;
     const mat = new PBRMaterial('caspian_terrain_pbr', this.scene);
     mat.albedoTexture = this.assets.textures.grassDiff;
     mat.bumpTexture = this.assets.textures.grassNor;
@@ -1274,6 +1289,7 @@ export class TerrainSystem {
     );
 
     mesh.material = mat;
+    this.terrainMat = mat;
     this.terrainMesh = mesh;
   }
 
@@ -1414,6 +1430,12 @@ export class TerrainSystem {
    * Renders in 1 single merged draw call with frozen matrix!
    */
   private createHorizonSkirt(): void {
+    const ht = ACTIVE_MAP.atmosphere.horizonIsletTint;
+    if (this.horizonSkirtMesh && this.horizonSkirtMat) {
+      this.horizonSkirtMat.albedoColor.set(ht[0], ht[1], ht[2]);
+      return;
+    }
+
     const outerIslets: { x: number; z: number; rx: number; rz: number; h: number; rot: number }[] = [
       { x: -1620, z: -1240, rx: 460, rz: 265, h: 68, rot: 0.42 },
       { x: -1760, z: 260, rx: 430, rz: 295, h: 58, rot: -0.35 },
@@ -1490,7 +1512,6 @@ export class TerrainSystem {
     const skirt = Mesh.MergeMeshes(parts, true, true, undefined, false, false)!;
     skirt.name = 'archipelago_horizon_islets';
 
-    const ht = ACTIVE_MAP.atmosphere.horizonIsletTint;
     const skirtMat = new PBRMaterial('caspian_horizon_pbr', this.scene);
     skirtMat.albedoTexture = this.assets.textures.cliffDiff;
     skirtMat.bumpTexture = this.assets.textures.cliffNor;
@@ -1505,6 +1526,7 @@ export class TerrainSystem {
     skirt.receiveShadows = false;
     skirt.isPickable = false;
     skirt.freezeWorldMatrix();
+    this.horizonSkirtMat = skirtMat;
     this.horizonSkirtMesh = skirt;
   }
 
@@ -1758,10 +1780,25 @@ export class TerrainSystem {
    * - Physical Beer-Lambert depth absorption, true Schlick Fresnel all the way to the shoreline (zero neon cyan band!),
    *   backlit emerald wave-crest subsurface scattering, lacy breaking coastal surf, and true 48.6° Snell's Window underwater!
    */
-  private createOceanWater(): void {
-    const rippleNorTex = this.rippleNorTex ?? (this.rippleNorTex = this.createWaterRippleNormalMap());
+  private syncWaterAtmosphere(): void {
+    if (!this.waterMat) return;
+    const a = ACTIVE_MAP.atmosphere;
+    this.waterMat.setVector3('sunDir', this.sunDirection);
+    this.waterMat.setFloat('uFogDensity', a.fogDensity);
+    this.waterMat.setColor3('uWaterDeep', Color3.FromArray(a.waterDeep));
+    this.waterMat.setColor3('uWaterMid', Color3.FromArray(a.waterMid));
+    this.waterMat.setColor3('uWaterShallow', Color3.FromArray(a.waterShallow));
+    this.waterMat.setColor3('uWaterFogMatch', Color3.FromArray(a.waterFogMatch));
+    this.waterMat.setColor3('uWaterSkyReflLo', Color3.FromArray(a.waterSkyReflLo));
+    this.waterMat.setColor3('uWaterSkyReflHi', Color3.FromArray(a.waterSkyReflHi));
+    this.waterMat.setColor3('uWaterSunRefl', Color3.FromArray(a.waterSunRefl));
+  }
 
-    Effect.ShadersStore['bfWaterVertexShader'] = `
+  private createOceanWater(): void {
+    if (!this.waterMat) {
+      const rippleNorTex = this.rippleNorTex ?? (this.rippleNorTex = this.createWaterRippleNormalMap());
+
+      Effect.ShadersStore['bfWaterVertexShader'] = `
       precision highp float;
       attribute vec3 position;
       attribute vec2 uv;
@@ -1802,7 +1839,7 @@ export class TerrainSystem {
       }
     `;
 
-    Effect.ShadersStore['bfWaterFragmentShader'] = `
+      Effect.ShadersStore['bfWaterFragmentShader'] = `
       precision highp float;
       varying vec3 vWorldPos;
       varying float vWaterDepth;
@@ -1950,6 +1987,39 @@ export class TerrainSystem {
       }
     `;
 
+      const wMat = new ShaderMaterial(
+        'bf_water_mat',
+        this.scene,
+        { vertex: 'bfWater', fragment: 'bfWater' },
+        {
+          attributes: ['position', 'uv'],
+          uniforms: [
+            'worldViewProjection',
+            'world',
+            'cameraPos',
+            'sunDir',
+            'time',
+            'uThermal',
+            'uFogDensity',
+            'uWaterDeep',
+            'uWaterMid',
+            'uWaterShallow',
+            'uWaterFogMatch',
+            'uWaterSkyReflLo',
+            'uWaterSkyReflHi',
+            'uWaterSunRefl',
+          ],
+          samplers: ['uRippleTex'],
+          needAlphaBlending: true,
+        }
+      );
+      wMat.setTexture('uRippleTex', rippleNorTex);
+      wMat.setFloat('time', 0);
+      wMat.setFloat('uThermal', 0);
+      wMat.backFaceCulling = false;
+      this.waterMat = wMat;
+    }
+
     // Inner high-res archipelago ocean mesh (208 x 208 across ±892m) + outer infinite horizon apron to ±5600m!
     const innerHalf = MAP_HALF + 12;
     const outerHalf = 5600;
@@ -2012,52 +2082,10 @@ export class TerrainSystem {
 
     const water = new Mesh('archipelago_ocean_water', this.scene);
     vd.applyToMesh(water, false);
-
-    const a = ACTIVE_MAP.atmosphere;
-    const wMat = new ShaderMaterial(
-      'bf_water_mat',
-      this.scene,
-      { vertex: 'bfWater', fragment: 'bfWater' },
-      {
-        attributes: ['position', 'uv'],
-        uniforms: [
-          'worldViewProjection',
-          'world',
-          'cameraPos',
-          'sunDir',
-          'time',
-          'uThermal',
-          'uFogDensity',
-          'uWaterDeep',
-          'uWaterMid',
-          'uWaterShallow',
-          'uWaterFogMatch',
-          'uWaterSkyReflLo',
-          'uWaterSkyReflHi',
-          'uWaterSunRefl',
-        ],
-        samplers: ['uRippleTex'],
-        needAlphaBlending: true,
-      }
-    );
-    wMat.setTexture('uRippleTex', rippleNorTex);
-    wMat.setVector3('sunDir', this.sunDirection);
-    wMat.setFloat('time', 0);
-    wMat.setFloat('uThermal', 0);
-    wMat.setFloat('uFogDensity', a.fogDensity);
-    wMat.setColor3('uWaterDeep', Color3.FromArray(a.waterDeep));
-    wMat.setColor3('uWaterMid', Color3.FromArray(a.waterMid));
-    wMat.setColor3('uWaterShallow', Color3.FromArray(a.waterShallow));
-    wMat.setColor3('uWaterFogMatch', Color3.FromArray(a.waterFogMatch));
-    wMat.setColor3('uWaterSkyReflLo', Color3.FromArray(a.waterSkyReflLo));
-    wMat.setColor3('uWaterSkyReflHi', Color3.FromArray(a.waterSkyReflHi));
-    wMat.setColor3('uWaterSunRefl', Color3.FromArray(a.waterSunRefl));
-    wMat.backFaceCulling = false;
-    water.material = wMat;
+    this.syncWaterAtmosphere();
+    water.material = this.waterMat;
     water.isPickable = false;
     water.freezeWorldMatrix();
-
-    this.waterMat = wMat;
     this.waterMesh = water;
   }
 

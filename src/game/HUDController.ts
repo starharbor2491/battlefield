@@ -26,6 +26,7 @@ import {
   VehicleType,
   WEAPONS,
   getDefaultLoadout,
+  isAirVehicle,
   isNavalVehicle,
 } from './Config';
 import { ConquestMode, ObjectiveState } from './ConquestMode';
@@ -1552,9 +1553,10 @@ export class HUDController {
     this.el.vehArmorFill.style.transition = 'none';
     this.el.vehArmorFill.style.width = '100%';
     this.el.vehArmorFill.classList.remove('damaged', 'critical');
-    void this.el.healthFill.offsetWidth;
-    this.el.healthFill.style.transition = '';
-    this.el.vehArmorFill.style.transition = '';
+    requestAnimationFrame(() => {
+      this.el.healthFill.style.transition = '';
+      this.el.vehArmorFill.style.transition = '';
+    });
     this.el.centerBanner.classList.add('hidden');
     this.el.centerBanner.classList.remove('alert');
     this.el.killFeed.innerHTML = '';
@@ -2321,13 +2323,13 @@ export class HUDController {
     const jeep1pOn = Boolean(jeepHudOn && v?.isFirstPersonCam);
     const navalHudOn = Boolean(v && isNavalVehicle(v.type));
     const naval1pOn = Boolean(navalHudOn && v?.isFirstPersonCam);
-    const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
+    const heliHudOn = Boolean(v && isAirVehicle(v.type));
 
     // Vehicle Radar Warning Receiver (RWR) Alert when a guided missile is homing on player's vehicle!
     if (v && incomingMissileDist >= 0) {
       const urgent = incomingMissileDist < 85;
       const cmLabel =
-        v.type === 'helicopter' || v.type === 'jet' ? 'FLARES' : v.type === 'submarine' ? 'DECOY' : 'SMOKE';
+        isAirVehicle(v.type) ? 'FLARES' : v.type === 'submarine' ? 'DECOY' : 'SMOKE';
       this.setToggle(e.vehRwrAlert, 'hidden', false);
       this.setToggle(e.vehRwrAlert, 'urgent', urgent);
       this.setText(e.vehRwrText, `MISSILE INBOUND (${Math.round(incomingMissileDist)}M) — [X] ${cmLabel}`);
@@ -2503,7 +2505,7 @@ export class HUDController {
     }
 
     // Compact Seeker Lock Bar (FIM-92 Stinger / FGM-148 Javelin bottom bay / Aircraft Hold-RMB upper bay)
-    const aircraftLocking = Boolean(v && (v.type === 'jet' || v.type === 'helicopter') && player.airLockHeld);
+    const aircraftLocking = Boolean(v && isAirVehicle(v.type) && player.airLockHeld);
     const showMissileBar = (!v && Boolean(activeWep.lockTargets)) || aircraftLocking;
     this.setToggle(e.missileLockHud, 'hidden', !showMissileBar);
     this.setToggle(e.missileLockHud, 'air-seeker', aircraftLocking);
@@ -3503,7 +3505,7 @@ export class HUDController {
     const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
     const isDuel = gameMode === 'duel_1v1';
     const rangeMeters =
-      curV && (curV.type === 'jet' || curV.type === 'helicopter')
+      curV && isAirVehicle(curV.type)
         ? 460
         : curV && isNavalVehicle(curV.type)
         ? 340
@@ -3703,7 +3705,7 @@ export class HUDController {
     const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
     const isDuel = gameMode === 'duel_1v1';
     const v = player.currentVehicle;
-    const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
+    const heliHudOn = Boolean(v && isAirVehicle(v.type));
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');

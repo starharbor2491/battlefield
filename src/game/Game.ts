@@ -38,6 +38,7 @@ import {
   VehicleType,
   getAltitudeGravityScale,
   getSpaceSkyFactor,
+  isAirVehicle,
   isNavalVehicle,
   setActiveMap,
 } from './Config';
@@ -124,6 +125,7 @@ export class BattlefieldGame {
   private shadowListTimer = 0;
   private readonly listenerAbort = new AbortController();
   private bootTimings: Record<string, number> = {};
+  private lastSwitchTimings: Record<string, number> = {};
 
   constructor(private canvas: HTMLCanvasElement) {
     this.engine = this.createCompatibleEngine(canvas);
@@ -1031,8 +1033,8 @@ export class BattlefieldGame {
   }
 
   /**
-   * Switches active battlefield theatre cleanly in <450ms with ZERO mesh/material/texture/collider leaks!
-   * Works seamlessly from Main Menu, 1v1 P2P Lobby, or debug API.
+   * Switches active battlefield theatre cleanly with zero mesh/material/texture/collider leaks.
+   * Callable from Main Menu, 1v1 P2P Lobby, or debug API.
    */
   public async switchMap(mapId: MapId, force = false): Promise<void> {
     if (this.mapSwitchInFlight) {
@@ -1063,9 +1065,18 @@ export class BattlefieldGame {
       if (loadingSub) loadingSub.textContent = 'REBUILDING 1760M TERRAIN & HEIGHTFIELDS...';
       if (liveMapName) liveMapName.textContent = `LOADING ${targetDef.name}...`;
       loadingEl?.classList.remove('hidden');
+      const swT0 = performance.now();
+      const swMarks: Record<string, number> = {};
+      let swPrev = swT0;
+      const markSw = (k: string) => {
+        const now = performance.now();
+        swMarks[k] = Math.round(now - swPrev);
+        swPrev = now;
+      };
       await new Promise<void>((r) =>
         requestAnimationFrame(() => requestAnimationFrame(() => window.setTimeout(r, 140)))
       );
+      markSw('uiYieldMs');
       setActiveMap(mapId);
 
       for (const tid of this.matchTimers) window.clearTimeout(tid);
@@ -1088,11 +1099,14 @@ export class BattlefieldGame {
       this.vfx.reset();
       this.destruction.clearWorld();
       this.world.dispose();
+      markSw('disposeMs');
       this.terrain.rebuildForActiveMap();
+      markSw('terrainMs');
 
       if (loadingSub) loadingSub.textContent = 'CONSTRUCTING ISLANDS, BRIDGES & STRUCTURES...';
       await new Promise<void>((r) => window.setTimeout(r, 0));
       await this.world.build(undefined, true);
+      markSw('worldBuildMs');
       if (loadingSub) loadingSub.textContent = 'DEPLOYING VEHICLES & 48P SQUADS...';
       this.conquest.rebuildForActiveMap(this.world.shadowCasters);
       this.vehicles.rebuildForActiveMap();
@@ -1110,6 +1124,7 @@ export class BattlefieldGame {
       this.freezeStaticWorldMaterials();
       this.applyDaylightAtmosphere();
       this.syncVolumetricLighting();
+      markSw('systemsAndLightsMs');
 
       this.hud.invalidateTopoCanvas();
       this.hud.resetForNewMatch(this.player.stats.team);
@@ -1129,7 +1144,12 @@ export class BattlefieldGame {
           dk.ru
         );
       }
+      markSw('hudResetMs');
+      this.world.updateDistanceCulling(this.camera.position);
       this.scene.render();
+      markSw('firstRenderMs');
+      swMarks.totalMs = Math.round(performance.now() - swT0);
+      this.lastSwitchTimings = { ...swMarks, ...Object.fromEntries(Object.entries(this.world.lastBuildTimings).map(([k, v]) => [`wb_${k}`, v])) };
     } finally {
       loadingEl?.classList.add('hidden');
       actionsEl?.classList.remove('busy');
@@ -2735,6 +2755,7 @@ export class BattlefieldGame {
       },
       resetMatch: () => this.resetMatch(),
       switchMap: (mapId: MapId) => this.switchMap(mapId),
+      getSwitchTimings: () => ({ ...this.lastSwitchTimings }),
       pressJump: () => this.player.queueJumpPress(),
       triggerImpactFeedback: (tier: ImpactFeedbackTier) => this.triggerImpactFeedback(tier),
       getActiveMapId: () => this.activeMapId,
@@ -3041,7 +3062,7 @@ export class BattlefieldGame {
         v.turretYaw = yaw;
         v.pitch = 0;
         v.roll = 0;
-        if (v.type === 'helicopter' || v.type === 'jet') {
+        if (isAirVehicle(v.type)) {
           v.hasLiftedOff = y > this.terrain.getHeightAt(x, z) + 2;
         }
         if (v.type === 'jet' && v.hasLiftedOff) {
@@ -3297,7 +3318,7 @@ export class BattlefieldGame {
           totalAlive++;
           if (!b.vehicle || !b.vehicle.alive) {
             onFoot++;
-          } else if (b.vehicle.type === 'jet' || b.vehicle.type === 'helicopter') {
+          } else if (isAirVehicle(b.vehicle.type)) {
             airVeh++;
           } else if (
             b.vehicle.type === 'patrol_boat' ||

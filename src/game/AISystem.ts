@@ -1524,12 +1524,12 @@ export class AISystem {
             if (!ev.alive || !ev.driverId || ev.team === bot.stats.team) continue;
             if (ev.type === 'submarine' && ev.subDepth > 2.5) continue;
             const d = Vector3.Distance(v.position, ev.position);
-            const priorityDist = ev.type === 'jet' || ev.type === 'helicopter' ? d * 0.62 : d;
+            const priorityDist = isAirVehicle(ev.type) ? d * 0.62 : d;
             if (d > 55 && d < 440 && priorityDist < jetTargetDist) {
               jetTargetDist = priorityDist;
               jetTargetPos = ev.position;
               jetTargetVehId = ev.id;
-              isAirTarget = ev.type === 'jet' || ev.type === 'helicopter';
+              isAirTarget = isAirVehicle(ev.type);
             }
           }
           if (!jetTargetPos && hasNearestEnemy && nearestEnemyDist > 60 && nearestEnemyDist < 340) {

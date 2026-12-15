@@ -1,3 +1,5 @@
+import { isAirVehicle, VehicleType } from './Config';
+
 /**
  * Hybrid Web Audio API Combat Sound Engine.
  * Combines real layered CC0/MIT .ogg weapon recordings with rich procedural synthesis
@@ -796,7 +798,7 @@ export class AudioManager {
   }
 
   public updateVehicleEngine(
-    mode: 'none' | 'tank' | 'jeep' | 'helicopter' | 'jet' | 'patrol_boat' | 'warship' | 'submarine',
+    mode: 'none' | VehicleType,
     speedNorm: number
   ): void {
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
@@ -823,7 +825,7 @@ export class AudioManager {
       this.vehicleOsc.start();
     }
 
-    if (mode === 'helicopter' || mode === 'jet') {
+    if (isAirVehicle(mode)) {
       const isJet = mode === 'jet';
       this.vehicleGain.gain.setTargetAtTime((isJet ? 0.09 : 0.07) + speedNorm * (isJet ? 0.09 : 0.05), now, 0.1);
       this.vehicleOsc.frequency.setTargetAtTime(
