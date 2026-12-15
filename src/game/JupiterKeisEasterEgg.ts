@@ -85,16 +85,17 @@ const SWARM_TRANSMISSIONS = [
  */
 export class JupiterKeisEasterEgg {
   private root: TransformNode;
-  private jupiterNode: TransformNode;
-  private jupiterMesh: Mesh;
-  private jupiterHaloMesh: Mesh;
-  private jupiterRingMesh: Mesh;
-  private europaMesh: Mesh;
+  private visualsBuilt = false;
+  private jupiterNode!: TransformNode;
+  private jupiterMesh!: Mesh;
+  private jupiterHaloMesh!: Mesh;
+  private jupiterRingMesh!: Mesh;
+  private europaMesh!: Mesh;
 
-  private keiMetalMat: PBRMaterial;
-  private keiBossMat: PBRMaterial;
-  private keiFaceMat: StandardMaterial;
-  private keiBossFaceMat: StandardMaterial;
+  private keiMetalMat!: PBRMaterial;
+  private keiBossMat!: PBRMaterial;
+  private keiFaceMat!: StandardMaterial;
+  private keiBossFaceMat!: StandardMaterial;
 
   private keis: KeiEntity[] = [];
   private activeTargets: HitTargetVehicle[] = [];
@@ -134,8 +135,13 @@ export class JupiterKeisEasterEgg {
     private audio: AudioManager
   ) {
     this.root = new TransformNode('jupiter_easter_egg_root', this.scene);
+  }
 
-    // 1. Procedural Gas Giant Jupiter + Atmospheric Limb + Ring + Europa
+  /** Lazily constructs Jupiter, Europa, rings, and Keis procedural textures/materials only when entering deep space. */
+  private ensureVisualsBuilt(): void {
+    if (this.visualsBuilt) return;
+    this.visualsBuilt = true;
+
     this.jupiterNode = new TransformNode('jupiter_planet_node', this.scene);
     this.jupiterNode.parent = this.root;
 
@@ -158,7 +164,6 @@ export class JupiterKeisEasterEgg {
     this.jupiterMesh.isPickable = false;
     this.jupiterMesh.alwaysSelectAsActiveMesh = true;
 
-    // Warm golden-ochre Jovian atmospheric Fresnel rim halo
     const haloMat = new StandardMaterial('jupiter_halo_mat', this.scene);
     haloMat.diffuseColor = Color3.Black();
     haloMat.specularColor = Color3.Black();
@@ -188,7 +193,6 @@ export class JupiterKeisEasterEgg {
     this.jupiterHaloMesh.isPickable = false;
     this.jupiterHaloMesh.alwaysSelectAsActiveMesh = true;
 
-    // Subtle dusty Jovian gossamer ring (very faint — unmistakably Jupiter, not Saturn!)
     const ringMat = new StandardMaterial('jupiter_ring_mat', this.scene);
     ringMat.diffuseColor = Color3.Black();
     ringMat.specularColor = Color3.Black();
@@ -210,7 +214,6 @@ export class JupiterKeisEasterEgg {
     this.jupiterRingMesh.isPickable = false;
     this.jupiterRingMesh.alwaysSelectAsActiveMesh = true;
 
-    // Icy moon Europa (2010 Keis origin moon!) orbiting Jupiter
     const europaMat = new StandardMaterial('jupiter_europa_mat', this.scene);
     europaMat.diffuseColor = new Color3(0.86, 0.82, 0.74);
     europaMat.emissiveColor = new Color3(0.55, 0.50, 0.44);
@@ -226,7 +229,6 @@ export class JupiterKeisEasterEgg {
     this.europaMesh.isPickable = false;
     this.europaMesh.alwaysSelectAsActiveMesh = true;
 
-    // 2. Shared Keis Materials (tarnished gleaming brass key bodies + eerie glowing eyes/teeth faces!)
     this.keiMetalMat = new PBRMaterial('kei_metal_mat', this.scene);
     this.keiMetalMat.albedoColor = new Color3(0.78, 0.62, 0.28);
     this.keiMetalMat.emissiveColor = new Color3(0.42, 0.26, 0.08);
@@ -271,6 +273,8 @@ export class JupiterKeisEasterEgg {
   }
 
   private setPlanetVisible(visible: boolean): void {
+    if (!visible && !this.visualsBuilt) return;
+    if (visible) this.ensureVisualsBuilt();
     this.jupiterMesh.setEnabled(visible);
     this.jupiterHaloMesh.setEnabled(visible);
     this.jupiterRingMesh.setEnabled(visible);
@@ -421,6 +425,7 @@ export class JupiterKeisEasterEgg {
 
   /** Builds a merged 2-draw-call sculpted 3D sentient house-key Kei entity! */
   private buildKeiMesh(id: string, isBoss: boolean): TransformNode {
+    this.ensureVisualsBuilt();
     const scale = isBoss ? 3.2 : 1.35;
     const keiRoot = new TransformNode(`kei_root_${id}`, this.scene);
     keiRoot.parent = this.root;
@@ -717,6 +722,8 @@ export class JupiterKeisEasterEgg {
         return;
       }
     }
+
+    this.ensureVisualsBuilt();
 
     // 1. Slowly approach Jupiter as altitude climbs AND steadily over time while cruising in space!
     const altProgress = Math.max(0, Math.min(1, (alt - JUPITER_THRESHOLDS.SPACE_TRIGGER_ALT) / 2100));

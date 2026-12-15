@@ -70,12 +70,34 @@ export class WorldBuilder {
   private radarBeaconMat: StandardMaterial | null = null;
   private radarBeaconTimer = 0;
 
-  // Global static batching buckets across ALL war-torn compounds (4 draw calls total!)
-  private compoundBrickParts: Mesh[] = [];
-  private compoundConcParts: Mesh[] = [];
-  private compoundTrimParts: Mesh[] = [];
-  private compoundDarkParts: Mesh[] = [];
-  private compoundRoots: TransformNode[] = [];
+  // Global static CPU geometry batches across ALL war-torn compounds (4 GPU uploads, 0 throwaway meshes!)
+  private static readonly BOX_POS = [
+    1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1, 1,
+    1, 1, -1, -1, 1, -1, -1, -1, -1, 1, -1, -1,
+    1, 1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1,
+    -1, 1, 1, -1, -1, 1, -1, -1, -1, -1, 1, -1,
+    -1, 1, 1, -1, 1, -1, 1, 1, -1, 1, 1, 1,
+    1, -1, 1, 1, -1, -1, -1, -1, -1, -1, -1, 1,
+  ];
+  private static readonly BOX_NORM = [
+    0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
+    0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
+    1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0,
+    -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
+    0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
+    0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0,
+  ];
+  private static readonly BOX_IDX = [
+    0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11,
+    12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23,
+  ];
+  private static readonly DEFAULT_FACE_UV: readonly [number, number, number, number][] = [
+    [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1],
+  ];
+  private compoundBrickBatch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] } = { pos: [], norm: [], uv: [], idx: [] };
+  private compoundConcBatch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] } = { pos: [], norm: [], uv: [], idx: [] };
+  private compoundTrimBatch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] } = { pos: [], norm: [], uv: [], idx: [] };
+  private compoundDarkBatch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] } = { pos: [], norm: [], uv: [], idx: [] };
   private grassIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
   private shrubIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
   private distantTrunkChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
@@ -99,6 +121,188 @@ export class WorldBuilder {
   private ownedMaterials: { dispose: (forceDisposeEffect?: boolean, forceDisposeTextures?: boolean) => void }[] = [];
   private ownedTextures: { dispose: () => void }[] = [];
   private ownedParticles: { dispose: (disposeTexture?: boolean) => void }[] = [];
+
+  private clearGeoBatch(b: { pos: number[]; norm: number[]; uv: number[]; idx: number[] }): void {
+    b.pos.length = 0;
+    b.norm.length = 0;
+    b.uv.length = 0;
+    b.idx.length = 0;
+  }
+
+  private pushBatchBox(
+    batch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] },
+    cx: number,
+    cy: number,
+    cz: number,
+    bCos: number,
+    bSin: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    w: number,
+    h: number,
+    d: number,
+    rotZ = 0,
+    rotY = 0,
+    rotX = 0,
+    faceUV: readonly [number, number, number, number][] = WorldBuilder.DEFAULT_FACE_UV
+  ): void {
+    const vBase = batch.pos.length / 3;
+    const hx = w * 0.5;
+    const hy = h * 0.5;
+    const hz = d * 0.5;
+    const czL = rotZ === 0 ? 1 : Math.cos(rotZ);
+    const szL = rotZ === 0 ? 0 : Math.sin(rotZ);
+    const cxL = rotX === 0 ? 1 : Math.cos(rotX);
+    const sxL = rotX === 0 ? 0 : Math.sin(rotX);
+    const cyL = rotY === 0 ? 1 : Math.cos(rotY);
+    const syL = rotY === 0 ? 0 : Math.sin(rotY);
+    const basePos = WorldBuilder.BOX_POS;
+    const baseNorm = WorldBuilder.BOX_NORM;
+    const baseIdx = WorldBuilder.BOX_IDX;
+
+    for (let i = 0; i < 24; i++) {
+      let px = basePos[i * 3] * hx;
+      let py = basePos[i * 3 + 1] * hy;
+      let pz = basePos[i * 3 + 2] * hz;
+      let nx = baseNorm[i * 3];
+      let ny = baseNorm[i * 3 + 1];
+      let nz = baseNorm[i * 3 + 2];
+
+      if (rotZ !== 0) {
+        const rx = px * czL - py * szL;
+        const ry = px * szL + py * czL;
+        px = rx;
+        py = ry;
+        const rnx = nx * czL - ny * szL;
+        const rny = nx * szL + ny * czL;
+        nx = rnx;
+        ny = rny;
+      }
+      if (rotX !== 0) {
+        const ry = py * cxL - pz * sxL;
+        const rz = py * sxL + pz * cxL;
+        py = ry;
+        pz = rz;
+        const rny = ny * cxL - nz * sxL;
+        const rnz = ny * sxL + nz * cxL;
+        ny = rny;
+        nz = rnz;
+      }
+      if (rotY !== 0) {
+        const rx = px * cyL + pz * syL;
+        const rz = -px * syL + pz * cyL;
+        px = rx;
+        pz = rz;
+        const rnx = nx * cyL + nz * syL;
+        const rnz = -nx * syL + nz * cyL;
+        nx = rnx;
+        nz = rnz;
+      }
+      const bx = px + lx;
+      const by = cy + py + ly;
+      const bz = pz + lz;
+      batch.pos.push(cx + bx * bCos + bz * bSin, by, cz - bx * bSin + bz * bCos);
+      batch.norm.push(nx * bCos + nz * bSin, ny, -nx * bSin + nz * bCos);
+    }
+    for (let f = 0; f < 6; f++) {
+      const [u0, v0, u1, v1] = faceUV[f];
+      batch.uv.push(u1, v1, u0, v1, u0, v0, u1, v0);
+    }
+    for (let k = 0; k < 36; k++) {
+      batch.idx.push(vBase + baseIdx[k]);
+    }
+  }
+
+  private pushBatchCylinder(
+    batch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] },
+    cx: number,
+    cy: number,
+    cz: number,
+    bCos: number,
+    bSin: number,
+    lx: number,
+    ly: number,
+    lz: number,
+    diameter: number,
+    height: number,
+    tessellation = 8
+  ): void {
+    const r = diameter * 0.5;
+    const hh = height * 0.5;
+    const step = (Math.PI * 2) / tessellation;
+    const sideBase = batch.pos.length / 3;
+
+    for (let i = 0; i <= tessellation; i++) {
+      const a = i * step;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const bx = lx + ca * r;
+      const bz = lz + sa * r;
+      const wx = cx + bx * bCos + bz * bSin;
+      const wz = cz - bx * bSin + bz * bCos;
+      const wnx = ca * bCos + sa * bSin;
+      const wnz = -ca * bSin + sa * bCos;
+      const u = i / tessellation;
+
+      batch.pos.push(wx, cy + ly - hh, wz, wx, cy + ly + hh, wz);
+      batch.norm.push(wnx, 0, wnz, wnx, 0, wnz);
+      batch.uv.push(u, 0, u, 1);
+    }
+    for (let i = 0; i < tessellation; i++) {
+      const i0 = sideBase + i * 2;
+      const i1 = i0 + 2;
+      batch.idx.push(i0, i1, i1 + 1, i0, i1 + 1, i0 + 1);
+    }
+
+    // Top cap (+Y normal)
+    const topCenter = batch.pos.length / 3;
+    const cwX = cx + lx * bCos + lz * bSin;
+    const cwZ = cz - lx * bSin + lz * bCos;
+    batch.pos.push(cwX, cy + ly + hh, cwZ);
+    batch.norm.push(0, 1, 0);
+    batch.uv.push(0.5, 0.5);
+    for (let i = 0; i <= tessellation; i++) {
+      const a = i * step;
+      const ca = Math.cos(a);
+      const sa = Math.sin(a);
+      const bx = lx + ca * r;
+      const bz = lz + sa * r;
+      batch.pos.push(cx + bx * bCos + bz * bSin, cy + ly + hh, cz - bx * bSin + bz * bCos);
+      batch.norm.push(0, 1, 0);
+      batch.uv.push(0.5 + ca * 0.5, 0.5 + sa * 0.5);
+    }
+    for (let i = 0; i < tessellation; i++) {
+      batch.idx.push(topCenter, topCenter + 1 + i, topCenter + 2 + i);
+    }
+  }
+
+  private uploadGeoBatch(
+    batch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] },
+    name: string,
+    mat: PBRMaterial,
+    shadowCast: boolean,
+    pickable: boolean,
+    boxUvScale: number,
+    addToAboveWater = true
+  ): Mesh | null {
+    if (batch.pos.length === 0) return null;
+    const mesh = new Mesh(name, this.scene);
+    const vd = new VertexData();
+    vd.positions = new Float32Array(batch.pos);
+    vd.normals = new Float32Array(batch.norm);
+    vd.uvs = new Float32Array(batch.uv);
+    vd.indices = new Uint32Array(batch.idx);
+    vd.applyToMesh(mesh, false);
+    mesh.material = mat;
+    if (boxUvScale > 0) this.applyBoxProjectedUVs(mesh, boxUvScale);
+    mesh.receiveShadows = true;
+    mesh.isPickable = pickable;
+    mesh.freezeWorldMatrix();
+    if (shadowCast) this.shadowCasters.push(mesh);
+    if (addToAboveWater) this.aboveWaterWorldMeshes.push(mesh);
+    return mesh;
+  }
 
   constructor(
     private scene: Scene,
@@ -220,11 +424,10 @@ export class WorldBuilder {
     }
     this.runwayMat = null;
     this.radarBeaconMat = null;
-    this.compoundBrickParts.length = 0;
-    this.compoundConcParts.length = 0;
-    this.compoundTrimParts.length = 0;
-    this.compoundDarkParts.length = 0;
-    this.compoundRoots.length = 0;
+    this.clearGeoBatch(this.compoundBrickBatch);
+    this.clearGeoBatch(this.compoundConcBatch);
+    this.clearGeoBatch(this.compoundTrimBatch);
+    this.clearGeoBatch(this.compoundDarkBatch);
     this.grassIslandChunks.length = 0;
     this.shrubIslandChunks.length = 0;
     this.distantTrunkChunks.length = 0;
@@ -972,42 +1175,16 @@ export class WorldBuilder {
    */
   private buildArchipelagoBridges(): void {
     const asphaltDeckMat = this.bridgeAsphaltMat;
-    const basePos = [
-      1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1, 1,
-      1, 1, -1, -1, 1, -1, -1, -1, -1, 1, -1, -1,
-      1, 1, -1, 1, -1, -1, 1, -1, 1, 1, 1, 1,
-      -1, 1, 1, -1, -1, 1, -1, -1, -1, -1, 1, -1,
-      -1, 1, 1, -1, 1, -1, 1, 1, -1, 1, 1, 1,
-      1, -1, 1, 1, -1, -1, -1, -1, -1, -1, -1, 1,
-    ];
-    const baseNorm = [
-      0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1,
-      0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1,
-      1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0,
-      -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0, 0,
-      0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0,
-      0, -1, 0, 0, -1, 0, 0, -1, 0, 0, -1, 0,
-    ];
-    const baseIdx = [
-      0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7, 8, 9, 10, 8, 10, 11,
-      12, 13, 14, 12, 14, 15, 16, 17, 18, 16, 18, 19, 20, 21, 22, 20, 22, 23,
-    ];
-    const defaultFaceUV: [number, number, number, number][] = [
-      [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1], [0, 0, 1, 1],
-    ];
-    const deckFaceUV: [number, number, number, number][] = [
+    const deckFaceUV: readonly [number, number, number, number][] = [
       [0.14, 0, 0.42, 1], [0.14, 0, 0.42, 1], [0.14, 0, 0.42, 1],
       [0.14, 0, 0.42, 1], [0, 0, 1, 1], [0.14, 0, 0.42, 1],
     ];
-
-    interface BoxBatch { pos: number[]; norm: number[]; uv: number[]; idx: number[]; }
-    const mkBatch = (): BoxBatch => ({ pos: [], norm: [], uv: [], idx: [] });
+    const mkBatch = () => ({ pos: [] as number[], norm: [] as number[], uv: [] as number[], idx: [] as number[] });
     const deckBatch = mkBatch();
     const concBatch = mkBatch();
     const steelBatch = mkBatch();
-
     const pushBox = (
-      batch: BoxBatch,
+      batch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] },
       cx: number,
       cz: number,
       bCos: number,
@@ -1020,76 +1197,15 @@ export class WorldBuilder {
       d: number,
       rotZ = 0,
       rotY = 0,
-      faceUV = defaultFaceUV
-    ) => {
-      const vBase = batch.pos.length / 3;
-      const hx = w * 0.5;
-      const hy = h * 0.5;
-      const hz = d * 0.5;
-      const czL = rotZ === 0 ? 1 : Math.cos(rotZ);
-      const szL = rotZ === 0 ? 0 : Math.sin(rotZ);
-      const cyL = rotY === 0 ? 1 : Math.cos(rotY);
-      const syL = rotY === 0 ? 0 : Math.sin(rotY);
-
-      for (let i = 0; i < 24; i++) {
-        let px = basePos[i * 3] * hx;
-        let py = basePos[i * 3 + 1] * hy;
-        let pz = basePos[i * 3 + 2] * hz;
-        let nx = baseNorm[i * 3];
-        let ny = baseNorm[i * 3 + 1];
-        let nz = baseNorm[i * 3 + 2];
-
-        if (rotZ !== 0) {
-          const rx = px * czL - py * szL;
-          const ry = px * szL + py * czL;
-          px = rx;
-          py = ry;
-          const rnx = nx * czL - ny * szL;
-          const rny = nx * szL + ny * czL;
-          nx = rnx;
-          ny = rny;
-        }
-        if (rotY !== 0) {
-          const rx = px * cyL + pz * syL;
-          const rz = -px * syL + pz * cyL;
-          px = rx;
-          pz = rz;
-          const rnx = nx * cyL + nz * syL;
-          const rnz = -nx * syL + nz * cyL;
-          nx = rnx;
-          nz = rnz;
-        }
-        const bx = px + lx;
-        const by = py + ly;
-        const bz = pz + lz;
-        batch.pos.push(cx + bx * bCos + bz * bSin, by, cz - bx * bSin + bz * bCos);
-        batch.norm.push(nx * bCos + nz * bSin, ny, -nx * bSin + nz * bCos);
-      }
-      for (let f = 0; f < 6; f++) {
-        const [u0, v0, u1, v1] = faceUV[f];
-        batch.uv.push(u1, v1, u0, v1, u0, v0, u1, v0);
-      }
-      for (let k = 0; k < 36; k++) {
-        batch.idx.push(vBase + baseIdx[k]);
-      }
-    };
-
-    const uploadBatch = (batch: BoxBatch, name: string, mat: PBRMaterial, shadowCast: boolean, boxUvScale: number) => {
-      if (batch.pos.length === 0) return;
-      const mesh = new Mesh(name, this.scene);
-      const vd = new VertexData();
-      vd.positions = new Float32Array(batch.pos);
-      vd.normals = new Float32Array(batch.norm);
-      vd.uvs = new Float32Array(batch.uv);
-      vd.indices = new Uint32Array(batch.idx);
-      vd.applyToMesh(mesh, false);
-      mesh.material = mat;
-      if (boxUvScale > 0) this.applyBoxProjectedUVs(mesh, boxUvScale);
-      mesh.receiveShadows = true;
-      mesh.isPickable = true;
-      mesh.freezeWorldMatrix();
-      if (shadowCast) this.shadowCasters.push(mesh);
-    };
+      faceUV = WorldBuilder.DEFAULT_FACE_UV
+    ) => this.pushBatchBox(batch, cx, 0, cz, bCos, bSin, lx, ly, lz, w, h, d, rotZ, rotY, 0, faceUV);
+    const uploadBatch = (
+      batch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] },
+      name: string,
+      mat: PBRMaterial,
+      shadowCast: boolean,
+      boxUvScale: number
+    ) => this.uploadGeoBatch(batch, name, mat, shadowCast, true, boxUvScale, false);
 
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
@@ -1500,74 +1616,61 @@ export class WorldBuilder {
       }
     }
     const baseY = yC;
-    const root = new TransformNode(`${name}_root`, this.scene);
-    root.position.set(x, baseY - 0.55, z);
-    root.rotation.y = rotY;
+    const rootY = baseY - 0.55;
+    const masonryBatch = useBrick ? this.compoundBrickBatch : this.compoundConcBatch;
+    const trimBatch = this.compoundTrimBatch;
+    const darkBatch = this.compoundDarkBatch;
 
-    const wallMat = useBrick ? this.brickMat : this.concreteMat;
-    const masonryBucket = useBrick ? this.compoundBrickParts : this.compoundConcParts;
+    const addBox = (
+      batch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] },
+      lx: number,
+      ly: number,
+      lz: number,
+      bw: number,
+      bh: number,
+      bd: number,
+      rx = 0,
+      ry = 0,
+      rz = 0
+    ) => this.pushBatchBox(batch, x, rootY, z, cosR, sinR, lx, ly, lz, bw, bh, bd, rz, ry, rx);
 
-    // Grounded monolithic main structure
-    const body = MeshBuilder.CreateBox(`${name}_body`, { width: w, height: h, depth: d }, this.scene);
-    body.position.set(0, h * 0.5, 0);
-    body.parent = root;
-    body.material = wallMat;
-    masonryBucket.push(body);
+    const addCyl = (
+      batch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] },
+      lx: number,
+      ly: number,
+      lz: number,
+      diameter: number,
+      ch: number,
+      tess: number
+    ) => this.pushBatchCylinder(batch, x, rootY, z, cosR, sinR, lx, ly, lz, diameter, ch, tess);
 
-    // Deep concrete foundation plinth base extending well below lowest corner slope (ZERO floating corners on hills!)
+    // Main monolithic wall structure + deep concrete foundation plinth
+    addBox(masonryBatch, 0, h * 0.5, 0, w, h, d);
     const dropDepth = Math.max(1.6, baseY - minCornerY + 1.8);
-    const plinth = MeshBuilder.CreateBox(`${name}_plinth`, { width: w + 0.42, height: dropDepth + 1.1, depth: d + 0.42 }, this.scene);
-    plinth.position.set(0, 1.1 - (dropDepth + 1.1) * 0.5, 0);
-    plinth.parent = root;
-    plinth.material = this.concreteMat;
-    this.compoundTrimParts.push(plinth);
+    addBox(trimBatch, 0, 1.1 - (dropDepth + 1.1) * 0.5, 0, w + 0.42, dropDepth + 1.1, d + 0.42);
 
-    // 4 Structural vertical concrete corner pilasters (breaks up simple box corners!)
+    // Corner pilasters, roof cornice, optional mid-floor stringcourse band
     for (const sx of [-1, 1]) {
       for (const sz of [-1, 1]) {
-        const pil = MeshBuilder.CreateBox(`${name}_pil_${sx}_${sz}`, { width: 0.52, height: h + 0.3, depth: 0.52 }, this.scene);
-        pil.position.set(sx * (w * 0.5 - 0.08), h * 0.5 + 0.1, sz * (d * 0.5 - 0.08));
-        pil.parent = root;
-        pil.material = this.concreteMat;
-        this.compoundTrimParts.push(pil);
+        addBox(trimBatch, sx * (w * 0.5 - 0.08), h * 0.5 + 0.1, sz * (d * 0.5 - 0.08), 0.52, h + 0.3, 0.52);
       }
     }
-
-    // Reinforced concrete roof cornice + mid-floor stringcourse band (for 2-story buildings)
-    const cornice = MeshBuilder.CreateBox(`${name}_cornice`, { width: w + 0.55, height: 0.55, depth: d + 0.55 }, this.scene);
-    cornice.position.set(0, h + 0.15, 0);
-    cornice.parent = root;
-    cornice.material = this.concreteMat;
-    this.compoundTrimParts.push(cornice);
-
+    addBox(trimBatch, 0, h + 0.15, 0, w + 0.55, 0.55, d + 0.55);
     if (h > 6.5) {
-      const midBand = MeshBuilder.CreateBox(`${name}_midband`, { width: w + 0.32, height: 0.32, depth: d + 0.32 }, this.scene);
-      midBand.position.set(0, 4.15, 0);
-      midBand.parent = root;
-      midBand.material = this.concreteMat;
-      this.compoundTrimParts.push(midBand);
+      addBox(trimBatch, 0, 4.15, 0, w + 0.32, 0.32, d + 0.32);
     }
 
-    // Stepped & battle-notched roof parapet walls (breaks up flat rectilinear roofline + creates authentic sniper firing notches!)
+    // Stepped & battle-notched roof parapet walls
     for (const side of [-1, 1]) {
       const segW = w * 0.37;
       for (const sx of [-1, 1]) {
-        const pH = sx === side ? 1.15 : 0.78; // Asymmetric war-damaged height variation
-        const pZ = MeshBuilder.CreateBox(`${name}_par_z_${side}_${sx}`, { width: segW, height: pH, depth: 0.42 }, this.scene);
-        pZ.position.set(sx * (w * 0.5 - segW * 0.5 + 0.12), h + 0.42 + pH * 0.5, side * (d * 0.5 - 0.15));
-        pZ.parent = root;
-        pZ.material = this.concreteMat;
-        this.compoundTrimParts.push(pZ);
+        const pH = sx === side ? 1.15 : 0.78;
+        addBox(trimBatch, sx * (w * 0.5 - segW * 0.5 + 0.12), h + 0.42 + pH * 0.5, side * (d * 0.5 - 0.15), segW, pH, 0.42);
       }
-
-      const pX = MeshBuilder.CreateBox(`${name}_par_x_${side}`, { width: 0.42, height: side === 1 ? 1.05 : 0.76, depth: d * 0.84 }, this.scene);
-      pX.position.set(side * (w * 0.5 - 0.15), h + (side === 1 ? 0.90 : 0.76), 0);
-      pX.parent = root;
-      pX.material = this.concreteMat;
-      this.compoundTrimParts.push(pX);
+      addBox(trimBatch, side * (w * 0.5 - 0.15), h + (side === 1 ? 0.90 : 0.76), 0, 0.42, side === 1 ? 1.05 : 0.76, d * 0.84);
     }
 
-    // Real 3D Framed Architectural Window Bays (lintel + sill + jambs + center mullion around dark recessed glass!)
+    // Framed 3D window bays, recessed doorway canopy, lintels, sills, jambs, mullions & soot streaks
     const floors = h > 6.5 ? 2 : 1;
     const colsX = Math.max(2, Math.floor(w / 3.4));
     for (let fl = 0; fl < floors; fl++) {
@@ -1576,150 +1679,71 @@ export class WorldBuilder {
       for (let c = 0; c < colsX; c++) {
         const wx = -w * 0.5 + ((c + 0.5) / colsX) * w;
         for (const side of [-1, 1]) {
-          // Ground-floor center bay on front facade becomes a recessed concrete-canopy doorway!
           if (fl === 0 && side === 1 && c === Math.floor(colsX / 2)) {
-            const door = MeshBuilder.CreateBox(`${name}_door`, { width: 1.55, height: 2.55, depth: 0.24 }, this.scene);
-            door.position.set(wx, 1.85, side * (d * 0.5 + 0.01));
-            door.parent = root;
-            door.material = this.winDarkMat;
-            this.compoundDarkParts.push(door);
-
-            const canopy = MeshBuilder.CreateBox(`${name}_canopy`, { width: 2.15, height: 0.24, depth: 0.95 }, this.scene);
-            canopy.position.set(wx, 3.22, side * (d * 0.5 + 0.35));
-            canopy.parent = root;
-            canopy.material = this.concreteMat;
-            this.compoundTrimParts.push(canopy);
+            addBox(darkBatch, wx, 1.85, side * (d * 0.5 + 0.01), 1.55, 2.55, 0.24);
+            addBox(trimBatch, wx, 3.22, side * (d * 0.5 + 0.35), 2.15, 0.24, 0.95);
             continue;
           }
-
           const zFace = side * (d * 0.5 + 0.02);
-          const wBay = MeshBuilder.CreateBox(`${name}_w_${fl}_${c}_${side}`, { width: 1.38, height: 1.72, depth: 0.14 }, this.scene);
-          wBay.position.set(wx, wy, zFace);
-          wBay.parent = root;
-          wBay.material = this.winDarkMat;
-          this.compoundDarkParts.push(wBay);
-
-          // Top concrete lintel + bottom projecting sill
-          const lintel = MeshBuilder.CreateBox(`${name}_lint_${fl}_${c}_${side}`, { width: 1.72, height: 0.22, depth: 0.28 }, this.scene);
-          lintel.position.set(wx, wy + 0.94, side * (d * 0.5 + 0.08));
-          lintel.parent = root;
-          lintel.material = this.concreteMat;
-          this.compoundTrimParts.push(lintel);
-
-          const sill = MeshBuilder.CreateBox(`${name}_sill_${fl}_${c}_${side}`, { width: 1.76, height: 0.22, depth: 0.36 }, this.scene);
-          sill.position.set(wx, wy - 0.94, side * (d * 0.5 + 0.11));
-          sill.parent = root;
-          sill.material = this.concreteMat;
-          this.compoundTrimParts.push(sill);
-
-          // Left & right protruding masonry jambs + thin vertical center mullion
+          addBox(darkBatch, wx, wy, zFace, 1.38, 1.72, 0.14);
+          addBox(trimBatch, wx, wy + 0.94, side * (d * 0.5 + 0.08), 1.72, 0.22, 0.28);
+          addBox(trimBatch, wx, wy - 0.94, side * (d * 0.5 + 0.11), 1.76, 0.22, 0.36);
           for (const jSide of [-1, 1]) {
-            const jamb = MeshBuilder.CreateBox(`${name}_jamb_${fl}_${c}_${side}_${jSide}`, { width: 0.16, height: 1.72, depth: 0.24 }, this.scene);
-            jamb.position.set(wx + jSide * 0.72, wy, side * (d * 0.5 + 0.07));
-            jamb.parent = root;
-            jamb.material = this.concreteMat;
-            this.compoundTrimParts.push(jamb);
+            addBox(trimBatch, wx + jSide * 0.72, wy, side * (d * 0.5 + 0.07), 0.16, 1.72, 0.24);
           }
-          const mullion = MeshBuilder.CreateBox(`${name}_mul_${fl}_${c}_${side}`, { width: 0.09, height: 1.72, depth: 0.20 }, this.scene);
-          mullion.position.set(wx, wy, side * (d * 0.5 + 0.07));
-          mullion.parent = root;
-          mullion.material = this.concreteMat;
-          this.compoundTrimParts.push(mullion);
-
-          // Subtle fire-blast soot streak above alternating damaged window lintels (0 extra draw calls)
+          addBox(trimBatch, wx, wy, side * (d * 0.5 + 0.07), 0.09, 1.72, 0.20);
           if ((fl + c + (side > 0 ? 1 : 0)) % 3 === 0 && wy + 1.42 < h - 0.35) {
-            const soot = MeshBuilder.CreateBox(`${name}_soot_${fl}_${c}_${side}`, { width: 1.18, height: 0.58, depth: 0.04 }, this.scene);
-            soot.position.set(wx, wy + 1.34, side * (d * 0.5 + 0.015));
-            soot.parent = root;
-            soot.material = this.winDarkMat;
-            this.compoundDarkParts.push(soot);
+            addBox(darkBatch, wx, wy + 1.34, side * (d * 0.5 + 0.015), 1.18, 0.58, 0.04);
           }
         }
       }
-      // End-wall framed windows
       for (const side of [-1, 1]) {
-        const eBay = MeshBuilder.CreateBox(`${name}_ew_${fl}_${side}`, { width: 0.14, height: 1.72, depth: 1.44 }, this.scene);
-        eBay.position.set(side * (w * 0.5 + 0.02), wy, 0);
-        eBay.parent = root;
-        eBay.material = this.winDarkMat;
-        this.compoundDarkParts.push(eBay);
-
-        const eLintel = MeshBuilder.CreateBox(`${name}_elint_${fl}_${side}`, { width: 0.28, height: 0.22, depth: 1.76 }, this.scene);
-        eLintel.position.set(side * (w * 0.5 + 0.08), wy + 0.94, 0);
-        eLintel.parent = root;
-        eLintel.material = this.concreteMat;
-        this.compoundTrimParts.push(eLintel);
-
-        const eSill = MeshBuilder.CreateBox(`${name}_esill_${fl}_${side}`, { width: 0.34, height: 0.22, depth: 1.78 }, this.scene);
-        eSill.position.set(side * (w * 0.5 + 0.11), wy - 0.94, 0);
-        eSill.parent = root;
-        eSill.material = this.concreteMat;
-        this.compoundTrimParts.push(eSill);
+        addBox(darkBatch, side * (w * 0.5 + 0.02), wy, 0, 0.14, 1.72, 1.44);
+        addBox(trimBatch, side * (w * 0.5 + 0.08), wy + 0.94, 0, 0.28, 0.22, 1.76);
+        addBox(trimBatch, side * (w * 0.5 + 0.11), wy - 0.94, 0, 0.34, 0.22, 1.78);
       }
     }
 
-    // Rooftop concrete stairwell access penthouse + steel HVAC ducting + comms mast (kills boxy slab silhouette!)
-    const penthouse = MeshBuilder.CreateBox(`${name}_pent`, { width: 2.8, height: 2.1, depth: 2.4 }, this.scene);
-    penthouse.position.set(-w * 0.18, h + 1.25, -d * 0.12);
-    penthouse.parent = root;
-    penthouse.material = this.concreteMat;
-    this.compoundTrimParts.push(penthouse);
+    // Rooftop penthouse, HVAC unit, exhaust stack & comms mast
+    addBox(trimBatch, -w * 0.18, h + 1.25, -d * 0.12, 2.8, 2.1, 2.4);
+    addBox(darkBatch, w * 0.20, h + 0.95, d * 0.14, 2.2, 1.35, 1.8);
+    addCyl(darkBatch, w * 0.26, h + 1.85, -d * 0.20, 0.42, 2.4, 8);
+    addCyl(darkBatch, -w * 0.25, h + 2.6, d * 0.2, 0.12, 4.8, 6);
 
-    const hvac = MeshBuilder.CreateBox(`${name}_hvac`, { width: 2.2, height: 1.35, depth: 1.8 }, this.scene);
-    hvac.position.set(w * 0.20, h + 0.95, d * 0.14);
-    hvac.parent = root;
-    hvac.material = this.winDarkMat;
-    this.compoundDarkParts.push(hvac);
-
-    const ventPipe = MeshBuilder.CreateCylinder(`${name}_vent`, { diameter: 0.42, height: 2.4, tessellation: 8 }, this.scene);
-    ventPipe.position.set(w * 0.26, h + 1.85, -d * 0.20);
-    ventPipe.parent = root;
-    ventPipe.material = this.winDarkMat;
-    this.compoundDarkParts.push(ventPipe);
-
-    const ant = MeshBuilder.CreateCylinder(`${name}_ant`, { diameter: 0.12, height: 4.8, tessellation: 6 }, this.scene);
-    ant.position.set(-w * 0.25, h + 2.6, d * 0.2);
-    ant.parent = root;
-    ant.material = this.winDarkMat;
-    this.compoundDarkParts.push(ant);
-
-    // Exterior weathered concrete rubble chunks grounded cleanly to actual terrain height along the plinth!
+    // Exterior concrete rubble chunks grounded to actual terrain height
     for (let rb = 0; rb < 3; rb++) {
       const lx = (rb - 1) * (w * 0.34);
       const lz = (rb % 2 === 0 ? 1 : -1) * (d * 0.5 + 0.55);
       const wx = x + lx * cosR + lz * sinR;
       const wz = z - lx * sinR + lz * cosR;
       const groundY = this.terrain.getHeightAt(wx, wz);
-      const rChunk = MeshBuilder.CreateBox(
-        `${name}_rubble_${rb}`,
-        { width: 0.95 + rb * 0.22, height: 0.55 + (rb % 2) * 0.24, depth: 0.85 },
-        this.scene
+      addBox(
+        trimBatch,
+        lx,
+        groundY - baseY + 0.14,
+        lz,
+        0.95 + rb * 0.22,
+        0.55 + (rb % 2) * 0.24,
+        0.85,
+        0.10 * rb,
+        0.55 * rb,
+        -0.08 * rb
       );
-      rChunk.position.set(lx, groundY - baseY + 0.14, lz);
-      rChunk.rotation.set(0.10 * rb, 0.55 * rb, -0.08 * rb);
-      rChunk.parent = root;
-      rChunk.material = this.concreteMat;
-      this.compoundTrimParts.push(rChunk);
     }
-
-    root.computeWorldMatrix(true);
-    this.compoundRoots.push(root);
 
     this.destruction.addStaticCollider(`${name}_col`, x, baseY + h * 0.5, z, w + 0.15, h + 1.4, d + 0.15, rotY);
   }
 
-  /** Flushes all 7 war-torn compounds across Caspian Valley into just 4 static GPU draw calls! */
+  /** Flushes all batched war-torn compounds into 4 static GPU draw calls with zero intermediate mesh churn. */
   private flushBatchedCompounds(): void {
-    this.mergeStaticGroup(this.compoundBrickParts, 'world_compounds_brick', true, true, 0.22);
-    this.mergeStaticGroup(this.compoundConcParts, 'world_compounds_concrete', true, true, 0.22);
-    this.mergeStaticGroup(this.compoundTrimParts, 'world_compounds_trim', false, true, 0.25);
-    this.mergeStaticGroup(this.compoundDarkParts, 'world_compounds_dark', false, false);
-    for (const r of this.compoundRoots) r.dispose();
-    this.compoundBrickParts.length = 0;
-    this.compoundConcParts.length = 0;
-    this.compoundTrimParts.length = 0;
-    this.compoundDarkParts.length = 0;
-    this.compoundRoots.length = 0;
+    this.uploadGeoBatch(this.compoundBrickBatch, 'world_compounds_brick', this.brickMat, true, true, 0.22, true);
+    this.uploadGeoBatch(this.compoundConcBatch, 'world_compounds_concrete', this.concreteMat, true, true, 0.22, true);
+    this.uploadGeoBatch(this.compoundTrimBatch, 'world_compounds_trim', this.concreteMat, false, true, 0.25, true);
+    this.uploadGeoBatch(this.compoundDarkBatch, 'world_compounds_dark', this.winDarkMat, false, false, 0, true);
+    this.clearGeoBatch(this.compoundBrickBatch);
+    this.clearGeoBatch(this.compoundConcBatch);
+    this.clearGeoBatch(this.compoundTrimBatch);
+    this.clearGeoBatch(this.compoundDarkBatch);
   }
 
   /** Objective B: Ruined Village Plaza (Authentic War-Torn Concrete/Brick Battlefield Compound + Destructible Walls!) */
@@ -3558,51 +3582,30 @@ export class WorldBuilder {
 
   /** Concrete Naval Base Harbor Piers with Mooring Bollards & Pilings for US & RU Naval Fleets (2 merged draw calls!) */
   private buildNavalPiers(): void {
-    const concParts: Mesh[] = [];
-    const steelParts: Mesh[] = [];
-    const roots: TransformNode[] = [];
+    const concBatch = { pos: [] as number[], norm: [] as number[], uv: [] as number[], idx: [] as number[] };
+    const steelBatch = { pos: [] as number[], norm: [] as number[], uv: [] as number[], idx: [] as number[] };
 
     for (const team of ['US', 'RU'] as const) {
       const berth = NAVAL_BERTHS[team].pier;
-      const root = new TransformNode(`naval_pier_${team}`, this.scene);
-      root.position.set(berth.x, 0, berth.z);
-      root.rotation.y = berth.rotY;
-      roots.push(root);
+      const cosR = Math.cos(berth.rotY);
+      const sinR = Math.sin(berth.rotY);
 
-      // Sturdy concrete pier deck extending from beach out into deep water (top surface at +1.45m above waterline)
-      const deck = MeshBuilder.CreateBox(`pier_deck_${team}`, { width: 32, height: 1.4, depth: 8.4 }, this.scene);
-      deck.position.set(0, 0.75, 0);
-      deck.parent = root;
-      deck.material = this.concreteMat;
-      concParts.push(deck);
+      this.pushBatchBox(concBatch, berth.x, 0, berth.z, cosR, sinR, 0, 0.75, 0, 32, 1.4, 8.4);
 
-      // Deep submerged concrete pier pilings anchored down into seabed
       for (const px of [-12, -4, 4, 12]) {
         for (const pz of [-3.2, 3.2]) {
-          const piling = MeshBuilder.CreateCylinder(`pier_pile_${team}_${px}_${pz}`, { diameter: 0.9, height: 14, tessellation: 8 }, this.scene);
-          piling.position.set(px, -6.5, pz);
-          piling.parent = root;
-          piling.material = this.concreteMat;
-          concParts.push(piling);
+          this.pushBatchCylinder(concBatch, berth.x, 0, berth.z, cosR, sinR, px, -6.5, pz, 0.9, 14, 8);
         }
-        // Steel mooring bollards along pier edge
         for (const pz of [-3.7, 3.7]) {
-          const bollard = MeshBuilder.CreateCylinder(`pier_bol_${team}_${px}_${pz}`, { diameter: 0.36, height: 0.62, tessellation: 8 }, this.scene);
-          bollard.position.set(px, 1.72, pz);
-          bollard.parent = root;
-          bollard.material = this.darkMetalMat;
-          steelParts.push(bollard);
+          this.pushBatchCylinder(steelBatch, berth.x, 0, berth.z, cosR, sinR, px, 1.72, pz, 0.36, 0.62, 8);
         }
       }
 
-      // Substructure OBB collider strictly below the +1.45m walkable deck (maxY=+1.05m): ships & swimmers collide solidly while infantry walk on top with zero shove/teleport!
       this.destruction.addStaticCollider(`naval_pier_col_${team}`, berth.x, -1.35, berth.z, 31.8, 4.8, 8.2, berth.rotY);
     }
 
-    for (const r of roots) r.computeWorldMatrix(true);
-    this.mergeStaticGroup(concParts, 'naval_piers_concrete_merged', true, true, 0.35);
-    this.mergeStaticGroup(steelParts, 'naval_piers_steel_merged', false, false);
-    for (const r of roots) r.dispose();
+    this.uploadGeoBatch(concBatch, 'naval_piers_concrete_merged', this.concreteMat, true, true, 0.35, false);
+    this.uploadGeoBatch(steelBatch, 'naval_piers_steel_merged', this.darkMetalMat, false, false, 0, false);
   }
 
   /**

@@ -1929,94 +1929,97 @@ export class VehicleSystem {
     const cloneId = `${pad.padId}_r${pad.cloneCounter}`;
 
     const root = new TransformNode(`veh_master_${cloneId}`, this.scene);
-    const nodeMap = new Map<unknown, TransformNode>();
-    nodeMap.set(t.root, root);
+      const nodeMap = new Map<unknown, TransformNode>();
+      nodeMap.set(t.root, root);
 
-    const cloneSubNode = (src: TransformNode | null, suffix: string, fixedY?: number): TransformNode | null => {
-      if (!src) return null;
-      const n = new TransformNode(`${cloneId}_${suffix}`, this.scene);
-      n.position.set(src.position.x, fixedY ?? src.position.y, src.position.z);
-      n.rotation.set(0, 0, 0);
-      n.scaling.set(1, 1, 1);
-      n.parent = root;
-      nodeMap.set(src, n);
-      return n;
-    };
+      const cloneSubNode = (src: TransformNode | null, suffix: string, fixedY?: number): TransformNode | null => {
+        if (!src) return null;
+        const n = new TransformNode(`${cloneId}_${suffix}`, this.scene);
+        n.position.set(src.position.x, fixedY ?? src.position.y, src.position.z);
+        n.rotation.set(0, 0, 0);
+        n.scaling.set(1, 1, 1);
+        n.parent = root;
+        nodeMap.set(src, n);
+        return n;
+      };
 
-    const turretNode = cloneSubNode(t.turretNode, 'turret_pivot');
-    const barrelNode = cloneSubNode(t.barrelNode, 'barrel_pivot');
-    const mainRotorNode = cloneSubNode(t.mainRotorNode, 'main_rotor');
-    const tailRotorNode = cloneSubNode(t.tailRotorNode, 'tail_rotor');
-    const afterburnerMesh = cloneSubNode(t.afterburnerMesh, 'afterburner_pivot');
-    const landingGearNode = cloneSubNode(t.landingGearNode, 'landing_gear');
-    const radarNode = cloneSubNode(t.radarNode, 'radar_mast');
-    const periscopeNode = cloneSubNode(t.periscopeNode, 'periscope', t.type === 'submarine' ? 4.72 : undefined);
+      const turretNode = cloneSubNode(t.turretNode, 'turret_pivot');
+      const barrelNode = cloneSubNode(t.barrelNode, 'barrel_pivot');
+      const mainRotorNode = cloneSubNode(t.mainRotorNode, 'main_rotor');
+      const tailRotorNode = cloneSubNode(t.tailRotorNode, 'tail_rotor');
+      const afterburnerMesh = cloneSubNode(t.afterburnerMesh, 'afterburner_pivot');
+      const landingGearNode = cloneSubNode(t.landingGearNode, 'landing_gear');
+      const radarNode = cloneSubNode(t.radarNode, 'radar_mast');
+      const periscopeNode = cloneSubNode(t.periscopeNode, 'periscope', t.type === 'submarine' ? 4.72 : undefined);
 
-    // Clone any per-wheel pivot TransformNodes (e.g. US Humvee spinning wheels)
-    const frontSet = new Set<TransformNode>(t.frontWheelNodes);
-    const frontWheelNodes: TransformNode[] = [];
-    for (let wi = 0; wi < t.wheelMeshes.length; wi++) {
-      const wm = t.wheelMeshes[wi];
-      if (wm.parent && wm.parent !== t.root && wm.parent instanceof TransformNode && !nodeMap.has(wm.parent)) {
-        const clonedWNode = cloneSubNode(wm.parent, `wheel_piv_${wi}`);
-        if (clonedWNode && (frontSet.has(wm.parent) || wm.parent.position.z > 0.1)) {
-          frontWheelNodes.push(clonedWNode);
+      // Clone any per-wheel pivot TransformNodes (e.g. US Humvee spinning wheels)
+      const frontSet = new Set<TransformNode>(t.frontWheelNodes);
+      const frontWheelNodes: TransformNode[] = [];
+      for (let wi = 0; wi < t.wheelMeshes.length; wi++) {
+        const wm = t.wheelMeshes[wi];
+        if (wm.parent && wm.parent !== t.root && wm.parent instanceof TransformNode && !nodeMap.has(wm.parent)) {
+          const clonedWNode = cloneSubNode(wm.parent, `wheel_piv_${wi}`);
+          if (clonedWNode && (frontSet.has(wm.parent) || wm.parent.position.z > 0.1)) {
+            frontWheelNodes.push(clonedWNode);
+          }
         }
       }
-    }
 
-    const detailSet = new Set<AbstractMesh>(t.detailMeshes);
-    const wheelSet = new Set<AbstractMesh>(t.wheelMeshes);
-    const allMeshes: AbstractMesh[] = [];
-    const detailMeshes: AbstractMesh[] = [];
-    const wheelMeshes: AbstractMesh[] = [];
-    const savedMaterials = new Map<AbstractMesh, Material | null>();
-    let rotorDisc: Mesh | null = null;
-    let tailRotorDisc: Mesh | null = null;
-    let wakeMesh: Mesh | null = null;
+      const detailSet = new Set<AbstractMesh>(t.detailMeshes);
+      const wheelSet = new Set<AbstractMesh>(t.wheelMeshes);
+      const allMeshes: AbstractMesh[] = [];
+      const detailMeshes: AbstractMesh[] = [];
+      const wheelMeshes: AbstractMesh[] = [];
+      const savedMaterials = new Map<AbstractMesh, Material | null>();
+      let rotorDisc: Mesh | null = null;
+      let tailRotorDisc: Mesh | null = null;
+      let wakeMesh: Mesh | null = null;
 
-    for (let i = 0; i < t.meshes.length; i++) {
-      const m = t.meshes[i];
-      if (!(m instanceof Mesh)) continue;
-      const parentNode = (m.parent && nodeMap.get(m.parent)) || root;
-      const cloned = m.clone(`${cloneId}_m_${i}`, parentNode, true);
-      if (!cloned) continue;
-      cloned.isPickable = m.isPickable;
-      cloned.receiveShadows = m.receiveShadows;
-      cloned.alwaysSelectAsActiveMesh = false;
-      cloned.setEnabled(true);
+      for (let i = 0; i < t.meshes.length; i++) {
+        const m = t.meshes[i];
+        if (!(m instanceof Mesh)) continue;
+        const parentNode = (m.parent && nodeMap.get(m.parent)) || root;
+        const cloned = m.clone(`${cloneId}_m_${i}`, parentNode, true);
+        if (!cloned) continue;
+        cloned.isPickable = m.isPickable;
+        cloned.receiveShadows = m.receiveShadows;
+        cloned.alwaysSelectAsActiveMesh = false;
+        cloned.setEnabled(true);
 
-      // Restore pristine un-charred original PBR material even if template hull is currently a burnt wreck!
-      if (t.savedMaterials.has(m)) {
-        const origMat = t.savedMaterials.get(m) ?? null;
-        cloned.material = origMat;
-        savedMaterials.set(cloned, origMat);
+        // Restore pristine un-charred original PBR material even if template hull is currently a burnt wreck!
+        if (t.savedMaterials.has(m)) {
+          const origMat = t.savedMaterials.get(m) ?? null;
+          cloned.material = origMat;
+          savedMaterials.set(cloned, origMat);
+        }
+
+        if (m === t.rotorDisc) rotorDisc = cloned;
+        else if (m === t.tailRotorDisc) tailRotorDisc = cloned;
+        else if (m === t.wakeMesh) {
+          wakeMesh = cloned;
+          cloned.scaling.set(1, 1, 1);
+        }
+        if (detailSet.has(m)) detailMeshes.push(cloned);
+        if (wheelSet.has(m)) wheelMeshes.push(cloned);
+        allMeshes.push(cloned);
       }
 
-      if (m === t.rotorDisc) rotorDisc = cloned;
-      else if (m === t.tailRotorDisc) tailRotorDisc = cloned;
-      else if (m === t.wakeMesh) {
-        wakeMesh = cloned;
-        cloned.scaling.set(1, 1, 1);
+      if (rotorDisc) rotorDisc.setEnabled(true);
+      if (tailRotorDisc) tailRotorDisc.setEnabled(true);
+      if (afterburnerMesh) afterburnerMesh.setEnabled(false);
+      if (landingGearNode) landingGearNode.setEnabled(true);
+      if (wakeMesh) wakeMesh.setEnabled(false);
+
+      root.rotationQuaternion = null;
+      root.position.copyFrom(pad.spawnPos);
+      root.rotation.set(0, pad.spawnYaw, 0);
+      root.setEnabled(true);
+      root.computeWorldMatrix(true);
+      for (let i = 0; i < allMeshes.length; i++) {
+        allMeshes[i].computeWorldMatrix(true);
       }
-      if (detailSet.has(m)) detailMeshes.push(cloned);
-      if (wheelSet.has(m)) wheelMeshes.push(cloned);
-      allMeshes.push(cloned);
-    }
 
-    if (rotorDisc) rotorDisc.setEnabled(true);
-    if (tailRotorDisc) tailRotorDisc.setEnabled(true);
-    if (afterburnerMesh) afterburnerMesh.setEnabled(false);
-    if (landingGearNode) landingGearNode.setEnabled(true);
-    if (wakeMesh) wakeMesh.setEnabled(false);
-
-    root.rotationQuaternion = null;
-    root.position.copyFrom(pad.spawnPos);
-    root.rotation.set(0, pad.spawnYaw, 0);
-    root.setEnabled(true);
-    this.assets.forceUpdateHierarchy(root);
-
-    const cloneVeh: VehicleInstance = {
+      const cloneVeh: VehicleInstance = {
       id: cloneId,
       padId: pad.padId,
       isExtraClone: true,
@@ -2115,11 +2118,11 @@ export class VehicleSystem {
       thermalMaterials: t.thermalMaterials.slice(),
     };
 
-    this.vehicles.push(cloneVeh);
-    if (this.thermalActive) {
-      this.refreshThermalEmissives();
-    }
-    return cloneVeh;
+      this.vehicles.push(cloneVeh);
+      if (this.thermalActive) {
+        this.refreshThermalEmissives();
+      }
+      return cloneVeh;
   }
 
   /** Restores entire vehicle fleet cleanly on match reset, disposing dynamic pad clones & wreck smoke plumes. */
@@ -4905,6 +4908,7 @@ export class VehicleSystem {
         }
       }
 
+      let spawnedFreshCloneThisTick = false;
       for (let pi = 0; pi < this.spawnPads.length; pi++) {
         const pad = this.spawnPads[pi];
         let padOccupied = false;
@@ -4932,6 +4936,10 @@ export class VehicleSystem {
 
         pad.respawnTimer += padDt;
         if (pad.respawnTimer >= VEHICLE_CAPS.PAD_RESPAWN_SEC) {
+          if (!deadPoolVeh && spawnedFreshCloneThisTick) {
+            pad.respawnTimer = VEHICLE_CAPS.PAD_RESPAWN_SEC;
+            continue;
+          }
           const padType = pad.template.type;
           const isJetPad = padType === 'jet';
           const isHeliPad = padType === 'helicopter';
@@ -5017,6 +5025,7 @@ export class VehicleSystem {
               }
             }
             this.cloneVehicleFromTemplate(pad);
+            spawnedFreshCloneThisTick = true;
             totalAliveCount++;
             if (isJetPad) liveJetCount++;
             else if (isHeliPad) liveHeliCount++;

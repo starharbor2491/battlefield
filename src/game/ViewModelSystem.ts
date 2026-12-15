@@ -264,20 +264,6 @@ export class ViewModelSystem {
     return mat;
   }
 
-  public async preloadAll(): Promise<void> {
-    let firstRig: LoadedWeaponRig | null = null;
-    for (const def of Object.values(WEAPONS)) {
-      const rig = this.ensureWeaponLoaded(def);
-      if (rig && !firstRig) {
-        firstRig = rig;
-      }
-      await new Promise<void>((r) => setTimeout(r, 0));
-    }
-    if (firstRig) {
-      this.positionArmsForWeapon(firstRig);
-    }
-  }
-
   private createMulticamTexture(): DynamicTexture {
     const tex = new DynamicTexture('fp_multicam_tex', 512, this.scene, true);
     const ctx = getCanvas2DContext(tex);

@@ -224,17 +224,24 @@ def main() -> None:
                 result["subsystem_breakdown"] = page.evaluate("() => window.__BF_DEBUG.profileSubsystems(180, 0.016)")
                 print(f"[perf] subsystems: {result['subsystem_breakdown']}", file=sys.stderr, flush=True)
 
-            # Explosion stress: detonate 4 vehicles / explosions around player view
-            page.evaluate("""() => {
+            # Explosion stress: genuinely detonate 4 death-scale volumetric explosions around player view
+            spawned_explosions = page.evaluate("""() => {
                 const dbg = window.__BF_DEBUG;
+                if (typeof dbg.spawnExplosionAt !== 'function') {
+                    throw new Error('spawnExplosionAt missing from __BF_DEBUG');
+                }
                 const s = dbg.getPlayerState();
                 const pos = s.pos || [0, 8, 0];
-                if (typeof dbg.spawnTestExplosion === 'function') {
-                    for (let i = 0; i < 4; i++) {
-                        dbg.spawnTestExplosion(pos[0] + (i - 1.5) * 18, pos[1] + 2, pos[2] + 45, 2.8);
+                let count = 0;
+                for (let i = 0; i < 4; i++) {
+                    if (dbg.spawnExplosionAt(pos[0] + (i - 1.5) * 18, pos[1] + 2, pos[2] + 45, 2.8, false, true)) {
+                        count++;
                     }
                 }
+                return count;
             }""")
+            assert spawned_explosions == 4, f"Expected 4 explosions spawned, got {spawned_explosions}"
+            result["explosion_stress_spawned"] = spawned_explosions
             result["explosion_stress_sim"] = measure_sim_ticks(page, warmup=10, measured=150, dt=0.016)
             page.evaluate("() => window.__BF_DEBUG.renderOnly()")
             st_exp = page.evaluate("() => window.__BF_DEBUG.getState()")

@@ -452,18 +452,8 @@ def main() -> None:
             }
             print("[6/10] Jeep roadkill/driving, 5s pad respawn & ground-heavy domain caps PASSED", flush=True)
 
-            # PILLAR 6: 500 m/s Guaranteed Player Missiles + Enemy Plane/Missile Always-Miss + High-Altitude Physics
-            page.evaluate("() => { window.__BF_DEBUG.healPlayer(); window.__BF_DEBUG.enterVehicleByType('jet', false, 'US'); }")
-            step(page, 0.08, 0.04)
-            flaring = page.evaluate("() => window.__BF_DEBUG.testPlayerMissileHit('flaring_jet')")
-            assert flaring["ok"], f"Flaring jet test setup failed: {flaring}"
-            step(page, 1.8, 0.04)
-            flaring_after = page.evaluate(f"() => window.__BF_DEBUG.getVehicleHpById('{flaring['targetId']}')")
-            assert not flaring_after or not flaring_after["alive"] or flaring_after["hp"] < flaring["beforeHp"], (
-                f"500 m/s player missile missed flaring jet: before={flaring['beforeHp']} after={flaring_after}"
-            )
-
-            # Enemy jet missile + autocannon must always miss (0 HP damage)
+            # PILLAR 6: Enemy Plane/Missile Always-Miss + 500 m/s Guaranteed Player Missiles + High-Altitude Physics
+            # Run enemy-jet ordnance check first (while RU jet is alive), then blow up the flaring RU jet with our 500 m/s missile
             page.evaluate("""() => {
                 const dbg = window.__BF_DEBUG;
                 dbg.healPlayer();
@@ -473,7 +463,8 @@ def main() -> None:
             }""")
             step(page, 0.08, 0.04)
             before_ord = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); const v = window.__BF_DEBUG.getVehicles().find(x => x.id === s.inVehicleId); return { hp: s.hp, vhp: v.hp }; }")
-            assert page.evaluate("() => window.__BF_DEBUG.prepEnemyOrdnanceTest('jet').ok")
+            prep_res = page.evaluate("() => window.__BF_DEBUG.prepEnemyOrdnanceTest('jet')")
+            assert prep_res["ok"], f"prepEnemyOrdnanceTest('jet') failed: {prep_res}"
             seen_ru_msl = 0
             for _ in range(16):
                 step(page, 0.08, 0.04)
@@ -484,6 +475,14 @@ def main() -> None:
             assert seen_ru_msl > 0, "Enemy jet did not fire missile"
             after_ord = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); const v = window.__BF_DEBUG.getVehicles().find(x => x.id === s.inVehicleId); return { hp: s.hp, vhp: v.hp }; }")
             assert after_ord == before_ord, f"Enemy jet damaged player: {before_ord} -> {after_ord}"
+
+            flaring = page.evaluate("() => window.__BF_DEBUG.testPlayerMissileHit('flaring_jet')")
+            assert flaring["ok"], f"Flaring jet test setup failed: {flaring}"
+            step(page, 1.8, 0.04)
+            flaring_after = page.evaluate(f"() => window.__BF_DEBUG.getVehicleHpById('{flaring['targetId']}')")
+            assert not flaring_after or not flaring_after["alive"] or flaring_after["hp"] < flaring["beforeHp"], (
+                f"500 m/s player missile missed flaring jet: before={flaring['beforeHp']} after={flaring_after}"
+            )
 
             alt_low = page.evaluate("() => window.__BF_DEBUG.getAltitudePhysics(50)")
             alt_mid = page.evaluate("() => window.__BF_DEBUG.getAltitudePhysics(2200)")
