@@ -764,6 +764,8 @@ export class BattlefieldGame {
       n.startsWith('ph_') ||
       n.includes('boulder') ||
       n.includes('rock') ||
+      n.includes('barrier') ||
+      n.includes('crate') ||
       n.includes('barrel') ||
       n.includes('bridge') ||
       n.includes('runway') ||
@@ -777,7 +779,7 @@ export class BattlefieldGame {
       if (!('maxSimultaneousLights' in m)) continue;
       const mat = m as unknown as { maxSimultaneousLights: number };
       if (this.isStaticWorldMaterialName((m.name || '').toLowerCase())) {
-        mat.maxSimultaneousLights = 2;
+        if (mat.maxSimultaneousLights !== 2) mat.maxSimultaneousLights = 2;
       } else if (mat.maxSimultaneousLights > 3) {
         mat.maxSimultaneousLights = 3;
       }
@@ -787,7 +789,7 @@ export class BattlefieldGame {
   private freezeStaticWorldMaterials(): void {
     for (let i = 0; i < this.scene.materials.length; i++) {
       const m = this.scene.materials[i];
-      if (this.isStaticWorldMaterialName((m.name || '').toLowerCase())) {
+      if (!m.isFrozen && this.isStaticWorldMaterialName((m.name || '').toLowerCase())) {
         m.freeze();
       }
     }

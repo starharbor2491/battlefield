@@ -389,15 +389,38 @@ export class HUDController {
   private lastWedgeTf = ['', '', '', ''];
 
   // Dirty-checking helpers for textContent, class toggles & CSSOM writes (ZERO redundant mutations at 120-240 FPS!)
+  private textCache = new WeakMap<HTMLElement, string>();
+  private toggleCache = new WeakMap<Element, Map<string, boolean>>();
+  private classCache = new WeakMap<HTMLElement, string>();
+
+  private clearDomCaches(): void {
+    this.textCache = new WeakMap();
+    this.toggleCache = new WeakMap();
+    this.classCache = new WeakMap();
+  }
+
   private setText(node: HTMLElement, text: string): void {
+    if (this.textCache.get(node) === text) return;
+    this.textCache.set(node, text);
     if (node.textContent !== text) node.textContent = text;
   }
 
   private setToggle(node: Element, cls: string, on: boolean): void {
-    if (node.classList.contains(cls) !== on) node.classList.toggle(cls, on);
+    let map = this.toggleCache.get(node);
+    if (!map) {
+      map = new Map<string, boolean>();
+      this.toggleCache.set(node, map);
+    } else if (map.get(cls) === on) {
+      return;
+    }
+    map.set(cls, on);
+    node.classList.toggle(cls, on);
   }
 
   private setClass(node: HTMLElement, cls: string): void {
+    if (this.classCache.get(node) === cls) return;
+    this.classCache.set(node, cls);
+    this.toggleCache.delete(node);
     if (node.className !== cls) node.className = cls;
   }
 
@@ -1338,6 +1361,7 @@ export class HUDController {
       this.el.aimLockBanner.classList.remove('in-optic');
       this.scoreboardEl.classList.add('hidden');
     }
+    this.clearDomCaches();
   }
 
   public setScoreboardVisible(
@@ -1579,6 +1603,7 @@ export class HUDController {
     this.el.vehRwrAlert.classList.add('hidden');
     this.el.airstrikeReadyBadge.classList.add('hidden');
     this.el.c4ArmedBadge.classList.add('hidden');
+    this.clearDomCaches();
   }
 
   public showGameOver(

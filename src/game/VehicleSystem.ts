@@ -1991,7 +1991,7 @@ export class VehicleSystem {
         // Restore pristine un-charred original PBR material even if template hull is currently a burnt wreck!
         if (t.savedMaterials.has(m)) {
           const origMat = t.savedMaterials.get(m) ?? null;
-          cloned.material = origMat;
+          if (cloned.material !== origMat) cloned.material = origMat;
           savedMaterials.set(cloned, origMat);
         }
 
