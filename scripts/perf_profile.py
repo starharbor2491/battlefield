@@ -147,39 +147,42 @@ def main() -> None:
 
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(
-                headless=True,
-                args=[
-                    "--use-gl=angle",
-                    "--use-angle=swiftshader",
-                    "--enable-webgl",
-                    "--enable-unsafe-swiftshader",
-                    "--ignore-gpu-blocklist",
-                    "--no-sandbox",
-                    "--disable-dev-shm-usage",
-                    "--autoplay-policy=no-user-gesture-required",
-                ],
-            )
+            launch_args = [
+                "--use-gl=angle",
+                "--use-angle=swiftshader",
+                "--enable-webgl",
+                "--enable-unsafe-swiftshader",
+                "--ignore-gpu-blocklist",
+                "--no-sandbox",
+                "--disable-dev-shm-usage",
+                "--autoplay-policy=no-user-gesture-required",
+            ]
 
-            # 1. Cold boot replicates (fresh browser context each time, cache disabled)
+            # 1. True cold-process boot replicates (fresh Chromium process + context + disabled HTTP cache each run)
             for run_idx in range(args.boot_runs):
-                ctx = browser.new_context(viewport={"width": 1280, "height": 720})
-                ctx.add_init_script(POINTER_LOCK_STUB_JS)
-                page = ctx.new_page()
-                cdp = ctx.new_cdp_session(page)
-                cdp.send("Network.enable")
-                cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
-                t0 = time.monotonic()
-                page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_function("() => window.__BF_DEBUG && window.__BF_DEBUG.getState().phase === 'MENU'", timeout=90000)
-                sec = round(time.monotonic() - t0, 3)
-                result["cold_boot_sec"].append(sec)
-                print(f"[perf] cold boot {run_idx + 1}/{args.boot_runs}: {sec}s", file=sys.stderr, flush=True)
-                ctx.close()
+                cold_browser = p.chromium.launch(headless=True, args=launch_args)
+                try:
+                    ctx = cold_browser.new_context(viewport={"width": 1280, "height": 720})
+                    ctx.add_init_script(POINTER_LOCK_STUB_JS)
+                    page = ctx.new_page()
+                    cdp = ctx.new_cdp_session(page)
+                    cdp.send("Network.enable")
+                    cdp.send("Network.setCacheDisabled", {"cacheDisabled": True})
+                    t0 = time.monotonic()
+                    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+                    page.wait_for_function("() => window.__BF_DEBUG && window.__BF_DEBUG.getState().phase === 'MENU'", timeout=90000)
+                    sec = round(time.monotonic() - t0, 3)
+                    result["cold_boot_sec"].append(sec)
+                    print(f"[perf] true cold-process boot {run_idx + 1}/{args.boot_runs}: {sec}s", file=sys.stderr, flush=True)
+                    ctx.close()
+                finally:
+                    cold_browser.close()
 
             result["cold_boot_median_sec"] = round(statistics.median(result["cold_boot_sec"]), 3)
+            result["map_switch_timings"] = {}
 
-            # 2. Main profiling session
+            # 2. Main profiling session (fresh browser process)
+            browser = p.chromium.launch(headless=True, args=launch_args)
             ctx = browser.new_context(viewport={"width": 1280, "height": 720})
             ctx.add_init_script(POINTER_LOCK_STUB_JS)
             page = ctx.new_page()
@@ -190,13 +193,16 @@ def main() -> None:
             page.wait_for_function("() => window.__BF_DEBUG && window.__BF_DEBUG.getState().phase === 'MENU'", timeout=90000)
             page.evaluate("() => { window.__BF_DEBUG.setRenderLoopActive(false); window.__BF_DEBUG.advanceSim(0.04); }")
 
-            # Map switches
+            # Map switches (with archived internal stage breakdown)
             for map_id in ["frostbite_fjord", "crimson_canyon", "iron_archipelago"]:
                 t0 = time.monotonic()
                 page.evaluate(f"() => window.__BF_DEBUG.switchMap('{map_id}')")
                 page.wait_for_function(f"() => window.__BF_DEBUG.getActiveMapId() === '{map_id}'", timeout=60000)
                 sec = round(time.monotonic() - t0, 3)
                 result["map_switch_sec"][map_id] = sec
+                has_sw = page.evaluate("() => typeof window.__BF_DEBUG.getSwitchTimings === 'function'")
+                if has_sw:
+                    result["map_switch_timings"][map_id] = page.evaluate("() => window.__BF_DEBUG.getSwitchTimings()")
                 print(f"[perf] switchMap({map_id}): {sec}s", file=sys.stderr, flush=True)
 
             # Deploy into active combat

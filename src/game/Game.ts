@@ -2946,6 +2946,18 @@ export class BattlefieldGame {
           add('jupiter', performance.now() - t0);
 
           t0 = performance.now();
+          const totalCombatants = 1 + this.ai.bots.length;
+          if (this.cachedCombatants.length !== totalCombatants) {
+            this.cachedCombatants = [
+              { team: this.player.stats.team, position: this.player.position, alive: false, isPlayer: true },
+              ...this.ai.bots.map((b) => ({ team: b.stats.team, position: b.position, alive: b.alive, isPlayer: false })),
+            ];
+          }
+          this.cachedCombatants[0].team = this.player.stats.team;
+          this.cachedCombatants[0].alive = this.player.alive && this.phase === 'PLAYING';
+          for (let ci = 0; ci < this.ai.bots.length; ci++) {
+            this.cachedCombatants[ci + 1].alive = this.ai.bots[ci].alive;
+          }
           const playerObj = this.conquest.update(dt, this.elapsedSec, this.cachedCombatants, this.onObjectiveCapturedCb);
           add('conquest', performance.now() - t0);
 

@@ -50,12 +50,31 @@ for (const file of tsFiles) {
   const lines = text.split('\n');
   const r = rel(file);
 
+  // Multiline air-vehicle check outside Config.ts (catches single/double quotes, multiline ||, and !==)
+  if (r !== 'src/game/Config.ts') {
+    const stripped = text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    if (
+      /(===|!==)\s*['"]helicopter['"]\s*(\|\||&&)\s*[^;{}]{0,80}(===|!==)\s*['"]jet['"]|(===|!==)\s*['"]jet['"]\s*(\|\||&&)\s*[^;{}]{0,80}(===|!==)\s*['"]helicopter['"]/.test(
+        stripped
+      )
+    ) {
+      fail('NO_RAW_AIR_VEHICLE_CHECK', file, 1, 'Use isAirVehicle(type) from ./Config instead of duplicating jet/helicopter checks');
+    }
+  }
+
   lines.forEach((ln, idx) => {
     const lineNo = idx + 1;
 
-    // NO_ANY / NO_TS_SUPPRESS
-    if (!/^\s*(\/\/|\*|\/\*)/.test(ln) && (/:\s*any\b|\bas\s+any\b|<[^>\n]*\bany\b|\bany\[\]|@ts-ignore|@ts-expect-error|@ts-nocheck/.test(ln))) {
-      fail('NO_ANY_OR_TS_SUPPRESS', file, lineNo, ln.trim());
+    // NO_TS_SUPPRESS (must run on ALL lines including comments, because TS directives live in comments!)
+    if (/@ts-(ignore|expect-error|nocheck)\b/.test(ln)) {
+      fail('NO_TS_SUPPRESS', file, lineNo, ln.trim());
+    }
+
+    const isCommentLine = /^\s*(\/\/|\*|\/\*)/.test(ln);
+
+    // NO_ANY (code lines only)
+    if (!isCommentLine && (/:\s*any\b|\bas\s+any\b|<[^>\n]*\bany\b|\bany\[\]/.test(ln))) {
+      fail('NO_ANY', file, lineNo, ln.trim());
     }
 
     // NO_RAW_CANVAS_CAST outside babylon.ts
@@ -64,7 +83,7 @@ for (const file of tsFiles) {
     }
 
     // NO_BROWSER_STORAGE
-    if (/\b(localStorage|sessionStorage)\.(setItem|removeItem|clear)\b|\bdocument\.cookie\s*=/.test(ln)) {
+    if (!isCommentLine && /\b(localStorage|sessionStorage)\.(setItem|removeItem|clear)\b|\bdocument\.cookie\s*=/.test(ln)) {
       fail('NO_BROWSER_STORAGE', file, lineNo, 'Game must remain 100% stateless with zero storage/cookie writes');
     }
 
@@ -80,18 +99,14 @@ for (const file of tsFiles) {
       fail('NO_STALE_CLAIMS', file, lineNo, `Outdated comment claim: ${ln.trim()}`);
     }
 
-    const isCommentLine = /^\s*(\/\/|\*|\/\*)/.test(ln);
     if (!isCommentLine) {
-      // NO_RAW_AIR_VEHICLE_CHECK outside Config.ts
-      if (
-        r !== 'src/game/Config.ts' &&
-        /(=== 'helicopter'\s*\|\|\s*[^;\n]*=== 'jet'|=== 'jet'\s*\|\|\s*[^;\n]*=== 'helicopter')/.test(ln)
-      ) {
-        fail('NO_RAW_AIR_VEHICLE_CHECK', file, lineNo, 'Use isAirVehicle(type) from ./Config instead of duplicating jet/helicopter checks');
-      }
-
       // NO_FORCED_HUD_REFLOW inside HUDController.ts
-      if (r === 'src/game/HUDController.ts' && /\.(offsetWidth|offsetHeight|offsetTop|offsetLeft)\b/.test(ln)) {
+      if (
+        r === 'src/game/HUDController.ts' &&
+        /(\.(offsetWidth|offsetHeight|offsetTop|offsetLeft|scrollWidth|scrollHeight|scrollTop|scrollLeft)\b|\bgetBoundingClientRect\s*\(|\bgetComputedStyle\s*\()/.test(
+          ln
+        )
+      ) {
         fail('NO_FORCED_HUD_REFLOW', file, lineNo, 'Avoid synchronous layout reflow reads in HUDController; use requestAnimationFrame or cached dimensions');
       }
 
@@ -105,10 +120,14 @@ for (const file of tsFiles) {
         fail('NO_TRIG_ANGLE_WRAP', file, lineNo, 'Use wrapAnglePi() from ./Config instead of Math.atan2(Math.sin(...), Math.cos(...))');
       }
 
-      // NO_GPU_CANVAS_READBACK: getImageData() without a nearby software canvas { willReadFrequently: true } causes multi-second Skia GPU stalls
+      // NO_GPU_CANVAS_READBACK: getImageData() without a nearby non-comment software canvas { willReadFrequently: true } causes multi-second Skia GPU stalls
       if (/\.getImageData\(/.test(ln)) {
-        const ctxWindow = lines.slice(Math.max(0, idx - 20), idx).join('\n');
-        if (!/willReadFrequently\s*:\s*true/.test(ctxWindow)) {
+        const ctxWindow = lines
+          .slice(Math.max(0, idx - 20), idx)
+          .filter((wln) => !/^\s*(\/\/|\*|\/\*)/.test(wln))
+          .join('\n')
+          .replace(/\/\/.*$/gm, '');
+        if (!/getContext\(\s*['"]2d['"]\s*,\s*\{[^}]*willReadFrequently\s*:\s*true/.test(ctxWindow)) {
           fail('NO_GPU_CANVAS_READBACK', file, lineNo, 'getImageData() requires a local CPU 2D canvas with { willReadFrequently: true } to avoid GPU readback stalls');
         }
       }
@@ -130,7 +149,7 @@ for (const pureRel of [
   }
 }
 
-// 3. XSS Regression Lock: pushKillFeed and pushScoreEvent must never assign innerHTML
+// 3. XSS Regression Lock: pushKillFeed and pushScoreEvent must never assign innerHTML/outerHTML/insertAdjacentHTML
 {
   const hudPath = path.join(ROOT, 'src/game/HUDController.ts');
   const hudText = fs.readFileSync(hudPath, 'utf8');
@@ -139,8 +158,8 @@ for (const pureRel of [
     const match = hudText.match(re);
     if (!match) {
       fail('XSS_FEED_LOCK', hudPath, 1, `Expected method ${methodName} not found`);
-    } else if (/\.innerHTML\s*=/.test(match[0])) {
-      fail('XSS_FEED_LOCK', hudPath, 1, `${methodName} must use DOM nodes + textContent, never innerHTML`);
+    } else if (/(\.(innerHTML|outerHTML)\s*[\+]?=|\binsertAdjacentHTML\s*\()/.test(match[0])) {
+      fail('XSS_FEED_LOCK', hudPath, 1, `${methodName} must use DOM nodes + textContent, never innerHTML/outerHTML/insertAdjacentHTML`);
     }
   }
 }

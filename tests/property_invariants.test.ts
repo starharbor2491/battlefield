@@ -354,6 +354,41 @@ test('Property: Coyote time (120ms) and jump input buffer (110ms) honor exact ti
   buf = stepCoyoteJump(true, false, false, false, buf.coyoteTimer, buf.jumpBufferTimer, 0.016);
   assert.equal(buf.triggered, true, 'Buffered jump 70ms before landing must fire on touchdown');
 
+  // Randomized 1,000-step multi-tick trajectory fuzzing:
+  // Invariant: between leaving the ground and landing again, AT MOST 1 jump may ever trigger,
+  // and timers always remain in [0, COYOTE_TIME_SEC] / [0, JUMP_BUFFER_SEC] with zero NaN.
+  let coyote = 0;
+  let jBuf = 0;
+  let grounded = true;
+  let jumpsSinceAirborne = 0;
+  let totalFuzzJumps = 0;
+  for (let tick = 0; tick < 1000; tick++) {
+    const dt = 0.008 + rng() * 0.04;
+    if (grounded && rng() < 0.22) {
+      grounded = false;
+      jumpsSinceAirborne = 0;
+    } else if (!grounded && rng() < 0.18) {
+      grounded = true;
+      jumpsSinceAirborne = 0;
+    }
+    const pressed = rng() < 0.35;
+    const res = stepCoyoteJump(grounded, false, false, pressed, coyote, jBuf, dt);
+    assert.ok(res.coyoteTimer >= 0 && res.coyoteTimer <= COYOTE_TIME_SEC + 1e-12);
+    assert.ok(res.jumpBufferTimer >= 0 && res.jumpBufferTimer <= JUMP_BUFFER_SEC + 1e-12);
+    coyote = res.coyoteTimer;
+    jBuf = res.jumpBufferTimer;
+    if (res.triggered) {
+      totalFuzzJumps++;
+      if (!grounded) {
+        jumpsSinceAirborne++;
+        assert.ok(jumpsSinceAirborne <= 1, `Double jump detected on airborne episode at tick ${tick}`);
+      }
+      grounded = false;
+      jumpsSinceAirborne = 1;
+    }
+  }
+  assert.ok(totalFuzzJumps > 20, `Expected fuzz trajectory to exercise real jumps, got ${totalFuzzJumps}`);
+
   let swimClears = 0;
   for (let i = 0; i < 200; i++) {
     const swim = rng() < 0.5;

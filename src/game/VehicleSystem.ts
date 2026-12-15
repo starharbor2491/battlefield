@@ -20,7 +20,7 @@ import {
 } from './babylon';
 import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
-import { evaluateGroundRoadkill, isDomainAtCap, VEHICLE_CAPS } from './CombatInvariants';
+import { evaluateGroundRoadkill, isDomainAtCap, PLAYER_INCOMING_DAMAGE_SCALE, VEHICLE_CAPS } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   AI_HELI_CEILING_LIMIT,
@@ -1687,6 +1687,7 @@ export class VehicleSystem {
       thermalMaterials: Array.from(thermalMatSet),
     };
     this.vehicles.push(veh);
+    this.vehiclesVersion++;
     this.spawnPads.push({
       padId: id,
       template: veh,
@@ -1898,6 +1899,7 @@ export class VehicleSystem {
       thermalMaterials: Array.from(thermalMatSet),
     };
     this.vehicles.push(veh);
+    this.vehiclesVersion++;
     this.spawnPads.push({
       padId: id,
       template: veh,
@@ -2119,6 +2121,7 @@ export class VehicleSystem {
     };
 
       this.vehicles.push(cloneVeh);
+      this.vehiclesVersion++;
       if (this.thermalActive) {
         this.refreshThermalEmissives();
       }
@@ -2140,6 +2143,7 @@ export class VehicleSystem {
         this.vehicles.splice(i, 1);
       }
     }
+    this.vehiclesVersion++;
     this.cachedHitTargets = [];
     for (const pad of this.spawnPads) {
       pad.respawnTimer = 0;
@@ -2272,6 +2276,8 @@ export class VehicleSystem {
   }
 
   private cachedHitTargets: HitTargetVehicle[] = [];
+  private vehiclesVersion = 0;
+  private cachedHitTargetsVersion = -1;
   private activeDamageCb:
     | ((
         veh: VehicleInstance,
@@ -2294,7 +2300,8 @@ export class VehicleSystem {
     ) => void
   ): HitTargetVehicle[] {
     if (onVehicleDamaged) this.activeDamageCb = onVehicleDamaged;
-    if (this.cachedHitTargets.length !== this.vehicles.length) {
+    if (this.cachedHitTargetsVersion !== this.vehiclesVersion || this.cachedHitTargets.length !== this.vehicles.length) {
+      this.cachedHitTargetsVersion = this.vehiclesVersion;
       this.cachedHitTargets = this.vehicles.map((v) => {
         const invMassScale = Math.min(1.8, 12.0 / Math.max(4.5, this.getVehicleMass(v.type)));
         return {
@@ -2334,7 +2341,7 @@ export class VehicleSystem {
           },
           onHit: (damage, attackerId, weaponName, _hitPos, isRearHit, zoneLabel) => {
             if (!v.alive) return;
-            const appliedDamage = v.driverId === 'player' ? damage * 0.1 : damage;
+            const appliedDamage = v.driverId === 'player' ? damage * PLAYER_INCOMING_DAMAGE_SCALE : damage;
             v.hp -= appliedDamage;
             v.timeSinceDamage = 0;
             v.lastAttackerId = attackerId;
@@ -2619,7 +2626,7 @@ export class VehicleSystem {
       if (otherTarget && otherTarget.alive) {
         otherTarget.onHit(ramDmg, pilotId, weaponTag, fxPos, false);
       } else {
-        otherVehicle.hp -= otherVehicle.driverId === 'player' ? ramDmg * 0.1 : ramDmg;
+        otherVehicle.hp -= otherVehicle.driverId === 'player' ? ramDmg * PLAYER_INCOMING_DAMAGE_SCALE : ramDmg;
         if (otherVehicle.hp <= 0 && otherVehicle.alive) {
           otherVehicle.lastAttackerId = pilotId;
           otherVehicle.lastWeaponName = weaponTag;
@@ -2640,7 +2647,7 @@ export class VehicleSystem {
     const cappedSelfDmg =
       !isJet && !isHeli && impactSpeed < instaBoomThresh ? Math.min(135, rawSelfDmg) : rawSelfDmg;
     const selfDmg =
-      v.driverId === 'player' && impactSpeed < instaBoomThresh ? cappedSelfDmg * 0.1 : cappedSelfDmg;
+      v.driverId === 'player' && impactSpeed < instaBoomThresh ? cappedSelfDmg * PLAYER_INCOMING_DAMAGE_SCALE : cappedSelfDmg;
 
     v.hp -= selfDmg;
     v.timeSinceDamage = 0;
@@ -5022,6 +5029,9 @@ export class VehicleSystem {
                   continue;
                 }
                 this.disposeExtraClone(recycleCandidate);
+              } else {
+                pad.respawnTimer = VEHICLE_CAPS.PAD_RESPAWN_SEC;
+                continue;
               }
             }
             this.cloneVehicleFromTemplate(pad);
@@ -5474,6 +5484,7 @@ export class VehicleSystem {
     const idx = this.vehicles.indexOf(v);
     if (idx !== -1) {
       this.vehicles.splice(idx, 1);
+      this.vehiclesVersion++;
     }
     v.root.setEnabled(false);
     v.root.dispose(false, false);

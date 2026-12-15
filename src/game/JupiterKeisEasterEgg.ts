@@ -679,6 +679,24 @@ export class JupiterKeisEasterEgg {
     return this.activeTargets;
   }
 
+  private updateJupiterTransform(cameraPos: Vector3, dt: number): void {
+    this.ensureVisualsBuilt();
+    const distFromCam = 1280 - this.approach * 560;
+    const planetRadius = 110 + this.approach * 200;
+    this.jupiterNode.position.set(
+      cameraPos.x + this.approachDirX * distFromCam,
+      cameraPos.y + 42 + (1 - this.approach) * 95,
+      cameraPos.z + this.approachDirZ * distFromCam
+    );
+    this.jupiterNode.scaling.set(planetRadius, planetRadius, planetRadius);
+    this.jupiterMesh.rotation.y = Math.atan2(this.approachDirX, this.approachDirZ) + 1.15 + this.elapsed * 0.035;
+    this.jupiterRingMesh.rotation.y -= dt * 0.018;
+    this.jupiterNode.computeWorldMatrix(true);
+
+    const europaAngle = this.elapsed * 0.24 + 0.8;
+    this.europaMesh.position.set(Math.cos(europaAngle) * 1.62, Math.sin(europaAngle * 0.5) * 0.14, Math.sin(europaAngle) * 1.62);
+  }
+
   public update(
     dt: number,
     playerPos: Vector3,
@@ -718,6 +736,8 @@ export class JupiterKeisEasterEgg {
         this.transmissionTimer = 4.5;
         this.setPlanetVisible(true);
         this.audio.playJupiterPulse(0.65);
+        this.updateJupiterTransform(cameraPos, dt);
+        return;
       } else if (this.phase === 'dormant') {
         return;
       }
@@ -740,23 +760,7 @@ export class JupiterKeisEasterEgg {
     this.approachDirX /= nLen;
     this.approachDirZ /= nLen;
 
-    // Position Jupiter looming majestically ahead in deep space, growing steadily larger as you approach!
-    const distFromCam = 1280 - this.approach * 560; // 1280m -> 720m
-    const planetRadius = 110 + this.approach * 200; // 110m -> 310m radius (620m colossal gas giant!)
-    this.jupiterNode.position.set(
-      cameraPos.x + this.approachDirX * distFromCam,
-      cameraPos.y + 42 + (1 - this.approach) * 95,
-      cameraPos.z + this.approachDirZ * distFromCam
-    );
-    this.jupiterNode.scaling.set(planetRadius, planetRadius, planetRadius);
-    // Keep the Great Red Spot & equatorial storm bands prominently facing the player while rotating slowly
-    this.jupiterMesh.rotation.y = Math.atan2(this.approachDirX, this.approachDirZ) + 1.15 + this.elapsed * 0.035;
-    this.jupiterRingMesh.rotation.y -= dt * 0.018;
-    this.jupiterNode.computeWorldMatrix(true);
-
-    // Orbit Europa cleanly around Jupiter
-    const europaAngle = this.elapsed * 0.24 + 0.8;
-    this.europaMesh.position.set(Math.cos(europaAngle) * 1.62, Math.sin(europaAngle * 0.5) * 0.14, Math.sin(europaAngle) * 1.62);
+    this.updateJupiterTransform(cameraPos, dt);
 
     // Periodic eerie Jovian electromagnetic drone pulse
     this.droneTimer -= dt;

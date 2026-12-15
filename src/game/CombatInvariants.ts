@@ -252,7 +252,7 @@ export function stepJupiterEncounterPhase(
   playerAlive: boolean,
   victoryCooldown: number
 ): JupiterStateTransition {
-  if (altitudeY < JUPITER_THRESHOLDS.SPACE_RESET_ALT) {
+  if (!Number.isFinite(altitudeY) || altitudeY < JUPITER_THRESHOLDS.SPACE_RESET_ALT) {
     return {
       phase: 'dormant',
       shouldReset: phase !== 'dormant',

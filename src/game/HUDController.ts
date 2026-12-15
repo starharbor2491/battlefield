@@ -443,6 +443,8 @@ export class HUDController {
   private vehicleMarkers: HTMLDivElement[] = [];
   private rivalMarker: HTMLDivElement | null = null;
   private losCache = new Map<string, { ok: boolean; exp: number }>();
+  private losSimTimeSec = 0;
+  private lastLosCamPos = new Vector3(1e9, 1e9, 1e9);
   private lastJupBarW = '';
   private static readonly COMPARE_DIST_ASC = (a: { dist: number }, b: { dist: number }) => a.dist - b.dist;
   private markerPosCache = new WeakMap<HTMLElement, { x: number; y: number }>();
@@ -535,6 +537,8 @@ export class HUDController {
     this.topoCanvas = null;
     this.deployTimer = 0;
     this.minimapTimer = 0;
+    this.losCache.clear();
+    this.lastLosCamPos.set(1e9, 1e9, 1e9);
   }
 
   /** Updates all UI map names, live badges, scoreboard/pause titles & active map card states! */
@@ -1525,6 +1529,9 @@ export class HUDController {
     this.bannerPriorityActive = false;
     this.hitmarkerTimer = 0;
     this.concussionFlash = 0;
+    this.losCache.clear();
+    this.losSimTimeSec = 0;
+    this.lastLosCamPos.set(1e9, 1e9, 1e9);
     this.hideDeathRecap();
     if (this.lastFlashOp !== '0') {
       this.lastFlashOp = '0';
@@ -2158,6 +2165,7 @@ export class HUDController {
     gameMode: GameMode = 'conquest',
     duelElapsedSec = 0
   ): void {
+    this.losSimTimeSec += dt;
     const e = this.el;
 
     // Hitmarker & banner timers
@@ -3846,10 +3854,12 @@ export class HUDController {
     let rivalVisible = false;
 
     const now = performance.now() * 0.001;
+    const losNow = this.losSimTimeSec;
     const deepSubmerged = Boolean(v && v.type === 'submarine' && v.subDepth > 6.2);
-    if (this.losCache.size > 160) {
+    if (Vector3.DistanceSquared(camPos, this.lastLosCamPos) > 100 || this.losCache.size > 160) {
       this.losCache.clear();
     }
+    this.lastLosCamPos.copyFrom(camPos);
 
     if (!deepSubmerged && !isDuel) {
       for (let bi = 0; bi < ai.bots.length; bi++) {
@@ -3876,7 +3886,7 @@ export class HUDController {
         Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
         if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 16)) continue;
 
-        if (!this.getCachedTerrainLOS(bot.id, now, camPos, this.tmpWmPos, terrain, destruction)) continue;
+        if (!this.getCachedTerrainLOS(bot.id, losNow, camPos, this.tmpWmPos, terrain, destruction)) continue;
 
         if (maybeEnemy) {
           let m = this.spotMarkers[spotUsed];
@@ -3925,7 +3935,7 @@ export class HUDController {
             this.tmpWmProj.z >= 0 &&
             this.tmpWmProj.z <= 1 &&
             isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 48) &&
-            this.getCachedTerrainLOS('remote_rival', now, camPos, this.tmpWmPos, terrain, destruction)
+            this.getCachedTerrainLOS('remote_rival', losNow, camPos, this.tmpWmPos, terrain, destruction)
           ) {
             if (!this.rivalMarker) {
               const rm = document.createElement('div');
@@ -4008,7 +4018,7 @@ export class HUDController {
       const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
       if (!isRivalVeh && player.isAds && centerDist < 120) continue;
 
-      if (!this.getCachedTerrainLOS(veh.id, now, camPos, this.tmpWmPos, terrain, destruction)) continue;
+      if (!this.getCachedTerrainLOS(veh.id, losNow, camPos, this.tmpWmPos, terrain, destruction)) continue;
 
       vehCandidates.push({ veh, x: this.tmpWmProj.x, y: this.tmpWmProj.y, dist, centerDist });
     }

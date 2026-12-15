@@ -1432,6 +1432,7 @@ export class TerrainSystem {
   private createHorizonSkirt(): void {
     const ht = ACTIVE_MAP.atmosphere.horizonIsletTint;
     if (this.horizonSkirtMesh && this.horizonSkirtMat) {
+      this.horizonSkirtMat.unfreeze();
       this.horizonSkirtMat.albedoColor.set(ht[0], ht[1], ht[2]);
       return;
     }

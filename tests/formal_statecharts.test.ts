@@ -232,6 +232,20 @@ test('Formal BFS Model Check: JupiterKeis encounter statechart safety, hysteresi
   assert.equal(p5.phase, 'wave1');
   assert.equal(p5.shouldSpawnWave, true);
 
+  // Exact threshold boundary + NaN safety assertions (740 / 920 / 1600 / 1950 / NaN)
+  assert.equal(stepJupiterEncounterPhase('wave1', 739.99, 0.5, 3, true, 0).shouldReset, true);
+  assert.equal(stepJupiterEncounterPhase('wave1', 740, 0.5, 3, true, 0).shouldReset, false);
+  assert.equal(stepJupiterEncounterPhase('dormant', 919.99, 0, 0, true, 0).shouldActivate, false);
+  assert.equal(stepJupiterEncounterPhase('dormant', 920, 0, 0, true, 0).shouldActivate, true);
+  assert.equal(stepJupiterEncounterPhase('approaching', 1949.99, 0.519, 0, true, 0).shouldSpawnWave, false);
+  assert.equal(stepJupiterEncounterPhase('approaching', 1950, 0.0, 0, true, 0).shouldSpawnWave, true);
+  assert.equal(stepJupiterEncounterPhase('approaching', 1200, 0.52, 0, true, 0).shouldSpawnWave, true);
+  assert.equal(stepJupiterEncounterPhase('victory', 1599.99, 0.9, 0, true, 0).shouldSpawnWave, false);
+  assert.equal(stepJupiterEncounterPhase('victory', 1600, 0.9, 0, true, 0).shouldSpawnWave, true);
+  const nanReset = stepJupiterEncounterPhase('boss', Number.NaN, 0.9, 1, true, 0);
+  assert.equal(nanReset.phase, 'dormant');
+  assert.equal(nanReset.shouldReset, true);
+
   // Non-vacuous coverage assertions
   assert.ok(visited.size >= 80, `Expected >=80 reachable Jupiter states, got ${visited.size}`);
   assert.ok(transitionsChecked >= 500, `Expected >=500 checked transitions, got ${transitionsChecked}`);

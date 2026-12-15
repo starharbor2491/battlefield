@@ -666,6 +666,9 @@ export class ViewModelSystem {
       m.isPickable = false;
       m.alwaysSelectAsActiveMesh = true;
       this.armMeshes.push(m);
+      if (m.material) {
+        m.material.forceCompilationAsync(m).catch(() => {});
+      }
     }
 
     return root;
@@ -1919,7 +1922,7 @@ export class ViewModelSystem {
     const targetAds = isAds && !isReloading && !isKnife ? 1 : 0;
     this.adsBlend += (targetAds - this.adsBlend) * Math.min(1, dt * 15);
     if (rig.adsOnlyShroud) {
-      const wantShroud = this.visible && this.adsBlend > 0.80 && !isReloading;
+      const wantShroud = this.visible && this.adsBlend > 0.975 && !isReloading;
       if (rig.adsOnlyShroud.isEnabled() !== wantShroud) {
         rig.adsOnlyShroud.setEnabled(wantShroud);
       }
@@ -1943,7 +1946,7 @@ export class ViewModelSystem {
     } else {
       this.bobPhase += dt * 1.6;
     }
-    const bobScale = (moveSpeed > 0.4 ? (isSprinting ? 0.015 : 0.007) : 0.0018) * (1 - this.adsBlend * 0.85);
+    const bobScale = (moveSpeed > 0.4 ? (isSprinting ? 0.015 : 0.007) : 0.0018) * (1 - this.adsBlend);
     const bobX = Math.cos(this.bobPhase) * bobScale;
     const bobY = Math.abs(Math.sin(this.bobPhase)) * bobScale * 1.15;
 

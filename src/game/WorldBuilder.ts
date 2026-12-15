@@ -1248,7 +1248,7 @@ export class WorldBuilder {
       for (const dir of [-1, 1]) {
         pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 0.4), b.abutY - 8.1, 0, 11.0, 16.0, b.deckWidth + 1.0);
         pushBox(steelBatch, b.cx, b.cz, b.cos, b.sin, dir * b.halfSpan, b.abutY + 0.04, 0, 0.85, 0.14, b.deckWidth);
-        pushBox(deckBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 3.8), b.abutY - 0.96, 0, 8.2, 1.8, b.deckWidth + 0.2, dir * -0.024, 0);
+        pushBox(deckBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 3.8), b.abutY - 0.96, 0, 8.2, 1.8, b.deckWidth + 0.2, dir * -0.024, 0, deckFaceUV);
 
         for (const side of [-1, 1]) {
           pushBox(concBatch, b.cx, b.cz, b.cos, b.sin, dir * (b.halfSpan + 0.3), b.abutY + 0.18, side * (halfW + 0.12), 1.35, 2.5, 1.15);

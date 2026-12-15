@@ -260,9 +260,15 @@ def main() -> None:
             report["pillars"]["maps_and_zero_leaks"] = {"first": first_res, "second": second_res}
             print("[2/10] All 3 maps & repeated-switch resource leak bounds PASSED", flush=True)
 
-            # Switch back to iron_archipelago for deterministic gameplay coordinate tests
+            # Switch back to iron_archipelago (warm visit #3) and enforce STRICT zero-slack == leak check vs warm visit #2
             page.evaluate("() => window.__BF_DEBUG.switchMap('iron_archipelago')")
             page.wait_for_function("() => window.__BF_DEBUG.getActiveMapId() === 'iron_archipelago'", timeout=60000)
+            step(page, 0.08, 0.04)
+            page.evaluate("() => window.__BF_DEBUG.renderOnly()")
+            warm_v2 = second_res["iron_archipelago"]
+            warm_v3 = page.evaluate("() => window.__BF_DEBUG.getResourceCounts()")
+            assert warm_v3 == warm_v2, f"Warm map-switch leak on iron_archipelago (v2 -> v3): {warm_v2} -> {warm_v3}"
+            report["pillars"]["maps_and_zero_leaks"]["iron_warm_v3_strict_eq"] = warm_v3
 
             # PILLAR 2: Deploy + Infantry Game Feel (Coyote Time, Jump Buffer, Swimming + Shooting in Water)
             page.evaluate("() => window.__BF_DEBUG.deploy('assault', 'HQ_US')")
@@ -295,6 +301,19 @@ def main() -> None:
                     break
             post_buf = page.evaluate("() => window.__BF_DEBUG.getPlayerState()")
             assert landed_buf and post_buf["bufferedJumpCount"] >= 1, f"Jump input buffer did not fire: {post_buf}"
+
+            # 2b2. High-altitude parachute deploy & toggle-off (proves parachute-vs-buffer fix preserves real chute deploy!)
+            step(page, 1.2, 0.04)
+            page.evaluate("() => window.__BF_DEBUG.liftPlayerForTest(18.0)")
+            step(page, 0.20, 0.04)  # past 120ms coyote expiry, high altitude >3.2m
+            page.evaluate("() => window.__BF_DEBUG.pressJump()")
+            step(page, 0.04, 0.04)
+            chute_on = page.evaluate("() => window.__BF_DEBUG.getPlayerState().isParachuting")
+            assert chute_on is True, "Parachute failed to deploy at high altitude (18m)"
+            page.evaluate("() => window.__BF_DEBUG.pressJump()")
+            step(page, 0.04, 0.04)
+            chute_off = page.evaluate("() => window.__BF_DEBUG.getPlayerState().isParachuting")
+            assert chute_off is False, "Parachute failed to toggle off cleanly"
 
             # 2c. Swimming + shooting in water
             page.evaluate("() => { window.__BF_DEBUG.teleport(-115, -165, 0, 0); }")
@@ -380,12 +399,13 @@ def main() -> None:
             reg2 = page.evaluate("() => window.__BF_DEBUG.getVehicleRegenState()")
             assert reg2["vehMaxHp"] == reg1["vehMaxHp"], f"3x HP boost NOT idempotent: {reg1} -> {reg2}"
 
-            # Damage vehicle & player, step -> both regen
-            page.evaluate("() => { window.__BF_DEBUG.damageCurrentVehicle(300); }")
+            # Damage BOTH vehicle AND player, step -> both must strictly regenerate
+            page.evaluate("() => { window.__BF_DEBUG.damageCurrentVehicle(300); window.__BF_DEBUG.damagePlayerNow(400); }")
             reg_dmg = page.evaluate("() => window.__BF_DEBUG.getVehicleRegenState()")
+            assert reg_dmg["playerHp"] < 100, f"Expected damaged player before regen test: {reg_dmg}"
             step(page, 6.5, 0.05)
             reg_healed = page.evaluate("() => window.__BF_DEBUG.getVehicleRegenState()")
-            assert reg_healed["vehHp"] > reg_dmg["vehHp"] and reg_healed["playerHp"] >= reg_dmg["playerHp"], (
+            assert reg_healed["vehHp"] > reg_dmg["vehHp"] and reg_healed["playerHp"] > reg_dmg["playerHp"], (
                 f"Vehicle/player regen failed: {reg_dmg} -> {reg_healed}"
             )
 
@@ -519,10 +539,15 @@ def main() -> None:
             # PILLAR 8: Jupiter 2011 / The Keis Full Encounter Loop
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('jet', false, 'US')")
             st_earth = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
+            rc_pre_jup = page.evaluate("() => window.__BF_DEBUG.getResourceCounts()")
             assert st_earth["phase"] == "dormant" and st_earth["visible"] is False, f"Jupiter not dormant on Earth: {st_earth}"
             page.evaluate("() => window.__BF_DEBUG.jumpToJupiterSpace(1350, 0)")
             step(page, 0.5, 0.05)
             st_a1 = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
+            rc_in_jup = page.evaluate("() => window.__BF_DEBUG.getResourceCounts()")
+            assert rc_in_jup["materials"] > rc_pre_jup["materials"] and rc_in_jup["textures"] > rc_pre_jup["textures"], (
+                f"Jupiter did not lazily allocate materials/textures on first space entry: {rc_pre_jup} -> {rc_in_jup}"
+            )
             step(page, 2.5, 0.05)
             st_a2 = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
             assert st_a1["phase"] == "approaching" and st_a2["approachPct"] > st_a1["approachPct"], f"Jupiter approach stuck: {st_a1} -> {st_a2}"

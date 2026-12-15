@@ -5195,22 +5195,32 @@ input[type="range"]:focus-visible,
     padding: 6px 16px;
   }
   .deploy-warroom-grid {
-    gap: 12px;
-    padding: 8px 14px 10px;
+    gap: 10px;
+    padding: 6px 14px 8px;
     grid-template-columns: auto minmax(440px, 1fr);
+    align-items: start;
   }
   #deploy-map-frame,
   .deploy-legend {
-    width: min(440px, 64vh);
+    width: min(420px, 62vh);
   }
   #deploy-map-frame {
-    height: min(440px, 64vh);
+    height: min(420px, 62vh);
   }
   .deploy-command-col {
-    gap: 6px;
+    gap: 5px;
+    justify-content: flex-start;
+  }
+  .class-card {
+    padding: 7px 10px;
+  }
+  .deploy-loadout-bar,
+  .deploy-veh-bar {
+    padding: 6px 10px;
+    gap: 5px;
   }
   .deploy-cta-row {
-    padding: 8px 12px;
+    padding: 7px 12px;
   }
 }
 
