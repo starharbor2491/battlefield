@@ -1,5 +1,4 @@
 import {
-  AbstractMesh,
   Color3,
   Matrix,
   Mesh,
@@ -282,7 +281,6 @@ export class WeaponBallistics {
   private c4Mat: PBRMaterial;
   private c4LedMat: StandardMaterial;
   private projSeq = 0;
-  private allPoolMeshes: AbstractMesh[] = [];
 
   // Zero-GC pre-allocated ordnance mesh pools (eliminates runtime instantiate/dispose churn!)
   private ordnancePools: Record<Exclude<ProjectileKind, 'bullet'>, TransformNode[]> = {
@@ -476,11 +474,6 @@ export class WeaponBallistics {
     Quaternion.RotationYawPitchRollToRef(yaw, pitch, roll, out);
   }
 
-  /** Returns all pooled ordnance meshes so Game.init() compiles their PBR shaders synchronously before Frame 1! */
-  public getPoolMeshes(): AbstractMesh[] {
-    return this.allPoolMeshes;
-  }
-
   private createMergedPart(
     name: string,
     parts: Mesh[],
@@ -493,7 +486,6 @@ export class WeaponBallistics {
     m.parent = parent;
     m.isPickable = false;
     m.alwaysSelectAsActiveMesh = true;
-    this.allPoolMeshes.push(m);
     return m;
   }
 
@@ -503,7 +495,6 @@ export class WeaponBallistics {
     pivot.rotationQuaternion = Quaternion.Identity();
 
     if (kind === 'rocket') {
-      // Sculpted realistic RPG-7 / Bazooka HEAT Rocket oriented strictly along +Z (warhead tip +Z, stabilizer fins & exhaust -Z!)
       const rInst = this.assets.instantiate('weapon_rocket', `pool_rkt_${seq}`, false);
       if (rInst) {
         const rawNorm = this.assets.normalizeTransform(rInst.root, { targetHeight: 0.92, groundAtZero: false });
@@ -518,7 +509,6 @@ export class WeaponBallistics {
         for (const rm of rInst.meshes) {
           rm.isPickable = false;
           rm.alwaysSelectAsActiveMesh = true;
-          this.allPoolMeshes.push(rm);
         }
       } else {
         const nose = MeshBuilder.CreateCylinder(`rkt_n_${seq}`, { diameterTop: 0.015, diameterBottom: 0.11, height: 0.30, tessellation: 10 }, this.scene);
@@ -759,7 +749,6 @@ export class WeaponBallistics {
       for (const gm of gInst.meshes) {
         gm.isPickable = false;
         gm.alwaysSelectAsActiveMesh = true;
-        this.allPoolMeshes.push(gm);
       }
       return pivot;
     }
@@ -2040,44 +2029,27 @@ export class WeaponBallistics {
     let lny = 1;
     let lnz = 0;
 
-    const testPart = (
-      zone: SoldierHitZone,
-      cx: number,
-      cy: number,
-      cz: number,
-      hx: number,
-      hy: number,
-      hz: number,
-      mult: number,
-      isHS: boolean
-    ) => {
-      if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, cx, cy, cz, hx, hy, hz, slab)) {
-        if (slab.t < bestT) {
-          bestT = slab.t;
-          bestZone = zone;
-          bestMult = mult;
-          bestHS = isHS;
-          lnx = slab.nx;
-          lny = slab.ny;
-          lnz = slab.nz;
-        }
-      }
-    };
-
-    // 1. Head & Helmet (tight cranium envelope with genuine side-ear/shoulder clearance)
-    testPart('head', 0, (crouch ? 1.66 : 1.69) * hs, crouch ? 0.09 : 0.02, 0.135, 0.145 * hs, 0.145, headshotMult, true);
-    // 2. Upper Chest / Plate Carrier
-    testPart('chest', 0, (crouch ? 1.25 : 1.30) * hs, crouch ? 0.05 : 0.0, 0.21, 0.215 * hs, 0.15, 1.05, false);
-    // 3. Abdomen & Pelvis
-    testPart('abdomen', 0, (crouch ? 0.88 : 0.94) * hs, 0.0, 0.185, 0.145 * hs, 0.14, 1.0, false);
-    // 4. Left Arm
-    testPart('arm_l', -0.285, (crouch ? 1.20 : 1.24) * hs, crouch ? 0.12 : 0.06, 0.075, 0.24 * hs, 0.10, 0.78, false);
-    // 5. Right Arm (trigger hand slightly forward)
-    testPart('arm_r', 0.285, (crouch ? 1.20 : 1.24) * hs, crouch ? 0.14 : 0.08, 0.075, 0.24 * hs, 0.10, 0.78, false);
-    // 6. Left Leg (x in [-0.225, -0.065] -> genuine 13cm gap between legs!)
-    testPart('leg_l', -0.145, 0.40 * hs, stride, 0.08, 0.40 * hs, crouch ? 0.14 : 0.105, 0.72, false);
-    // 7. Right Leg (x in [+0.065, +0.225])
-    testPart('leg_r', 0.145, 0.40 * hs, -stride, 0.08, 0.40 * hs, crouch ? 0.14 : 0.105, 0.72, false);
+    if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, 0, (crouch ? 1.66 : 1.69) * hs, crouch ? 0.09 : 0.02, 0.135, 0.145 * hs, 0.145, slab) && slab.t < bestT) {
+      bestT = slab.t; bestZone = 'head'; bestMult = headshotMult; bestHS = true; lnx = slab.nx; lny = slab.ny; lnz = slab.nz;
+    }
+    if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, 0, (crouch ? 1.25 : 1.30) * hs, crouch ? 0.05 : 0.0, 0.21, 0.215 * hs, 0.15, slab) && slab.t < bestT) {
+      bestT = slab.t; bestZone = 'chest'; bestMult = 1.05; bestHS = false; lnx = slab.nx; lny = slab.ny; lnz = slab.nz;
+    }
+    if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, 0, (crouch ? 0.88 : 0.94) * hs, 0.0, 0.185, 0.145 * hs, 0.14, slab) && slab.t < bestT) {
+      bestT = slab.t; bestZone = 'abdomen'; bestMult = 1.0; bestHS = false; lnx = slab.nx; lny = slab.ny; lnz = slab.nz;
+    }
+    if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, -0.285, (crouch ? 1.20 : 1.24) * hs, crouch ? 0.12 : 0.06, 0.075, 0.24 * hs, 0.10, slab) && slab.t < bestT) {
+      bestT = slab.t; bestZone = 'arm_l'; bestMult = 0.78; bestHS = false; lnx = slab.nx; lny = slab.ny; lnz = slab.nz;
+    }
+    if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, 0.285, (crouch ? 1.20 : 1.24) * hs, crouch ? 0.14 : 0.08, 0.075, 0.24 * hs, 0.10, slab) && slab.t < bestT) {
+      bestT = slab.t; bestZone = 'arm_r'; bestMult = 0.78; bestHS = false; lnx = slab.nx; lny = slab.ny; lnz = slab.nz;
+    }
+    if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, -0.145, 0.40 * hs, stride, 0.08, 0.40 * hs, crouch ? 0.14 : 0.105, slab) && slab.t < bestT) {
+      bestT = slab.t; bestZone = 'leg_l'; bestMult = 0.72; bestHS = false; lnx = slab.nx; lny = slab.ny; lnz = slab.nz;
+    }
+    if (this.segmentIntersectsAABBWithNormal(lax, lay, laz, lbx, lby, lbz, 0.145, 0.40 * hs, -stride, 0.08, 0.40 * hs, crouch ? 0.14 : 0.105, slab) && slab.t < bestT) {
+      bestT = slab.t; bestZone = 'leg_r'; bestMult = 0.72; bestHS = false; lnx = slab.nx; lny = slab.ny; lnz = slab.nz;
+    }
 
     if (bestT <= 1.0) {
       out.hit = true;

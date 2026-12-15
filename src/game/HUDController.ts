@@ -431,7 +431,13 @@ export class HUDController {
 
   // Pooled 3D world marker elements for zero DOM thrashing (JS-cached CSSOM state avoids Chromium normalization mismatches!)
   private flagMarkers = new Map<string, HTMLDivElement>();
-  private dynamicMarkers: HTMLDivElement[] = [];
+  private spotMarkers: HTMLDivElement[] = [];
+  private friendlyMarkers: HTMLDivElement[] = [];
+  private vehicleMarkers: HTMLDivElement[] = [];
+  private rivalMarker: HTMLDivElement | null = null;
+  private losCache = new Map<string, { ok: boolean; exp: number }>();
+  private lastJupBarW = '';
+  private static readonly COMPARE_DIST_ASC = (a: { dist: number }, b: { dist: number }) => a.dist - b.dist;
   private markerPosCache = new WeakMap<HTMLElement, { x: number; y: number }>();
   private markerStyleCache = new WeakMap<
     HTMLElement,
@@ -3118,8 +3124,9 @@ export class HUDController {
         if (snapArmor) {
           e.vehArmorFill.style.transition = 'none';
           e.vehArmorFill.style.width = vehArmorW;
-          void e.vehArmorFill.offsetWidth;
-          e.vehArmorFill.style.transition = '';
+          requestAnimationFrame(() => {
+            e.vehArmorFill.style.transition = '';
+          });
         } else {
           e.vehArmorFill.style.width = vehArmorW;
         }
@@ -3128,7 +3135,6 @@ export class HUDController {
       this.setToggle(e.vehArmorFill, 'critical', pct < 25);
       this.setText(e.vehArmorVal, vehArmorW);
 
-      // Deduplicate secondary ammo/CM row whenever a dedicated telemetry dash/avionics cluster is already visible!
       const hasDedicatedVehHud = tankOpticOn || tank3pOn || jeepHudOn || navalHudOn || heliHudOn;
       this.setToggle(e.vehExtraRow, 'hidden', hasDedicatedVehHud);
       if (!hasDedicatedVehHud) {
@@ -3149,7 +3155,13 @@ export class HUDController {
       const slot = player.getActiveSlot();
       const gDef = GADGET_DEFS[player.activeLoadout.gadgetId] ?? CLASSES[player.stats.classId].gadget;
       const isMelee = slot.def.category === 'melee';
-      const hasLauncher = player.slots.some((s) => s.def.category === 'launcher');
+      let hasLauncher = false;
+      for (let si = 0; si < player.slots.length; si++) {
+        if (player.slots[si].def.category === 'launcher') {
+          hasLauncher = true;
+          break;
+        }
+      }
       this.setText(e.weaponName, slot.def.name);
       const fireTag = isMelee
         ? 'SLASH [LMB] • STAB [RMB]'
@@ -3158,7 +3170,6 @@ export class HUDController {
         : slot.def.fireMode;
       this.setText(e.fireMode, fireTag);
 
-      // Live Reload Progress Bar + Remaining Seconds
       this.setToggle(e.hudReloadWrap, 'hidden', !player.isReloading || isMelee);
       if (player.isReloading && !isMelee) {
         const relPct = Math.max(0, Math.min(100, (1 - player.reloadTimer / Math.max(0.1, slot.def.reloadTime)) * 100));
@@ -3181,7 +3192,6 @@ export class HUDController {
         this.setText(e.ammoReserve, String(slot.reserve));
       }
 
-      // Gadget Cooldown Sweep & Loadout Slot Strip
       this.setToggle(e.hudSlots, 'has-launcher', hasLauncher);
       this.setToggle(e.slotGadgetItem, 'hidden', !hasLauncher);
       this.setText(e.slotNames[0], player.slots[0]?.def.shortName ?? '');
@@ -3226,7 +3236,6 @@ export class HUDController {
         this.setToggle(e.slotItems[idx], 'active', idx === player.activeSlot);
       }
 
-      // Crisp Infantry Stance Indicator SVG (Stand / Crouch / Swim / Parachute)
       const stanceKey: 'stand' | 'crouch' | 'swim' | 'chute' = player.isParachuting
         ? 'chute'
         : player.isSwimming
@@ -3258,8 +3267,9 @@ export class HUDController {
         if (snapHp) {
           e.healthFill.style.transition = 'none';
           e.healthFill.style.width = healthW;
-          void e.healthFill.offsetWidth;
-          e.healthFill.style.transition = '';
+          requestAnimationFrame(() => {
+            e.healthFill.style.transition = '';
+          });
         } else {
           e.healthFill.style.width = healthW;
         }
@@ -3650,8 +3660,6 @@ export class HUDController {
     const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
     const isDuel = gameMode === 'duel_1v1';
     const v = player.currentVehicle;
-    const isScoped = false;
-    const javelinScoped = false;
     const heliHudOn = Boolean(v && (v.type === 'helicopter' || v.type === 'jet'));
     const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
     const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
@@ -3661,7 +3669,7 @@ export class HUDController {
     const naval1pOn = Boolean(navalHudOn && v?.isFirstPersonCam);
     const isSniper3dScoped = !v && player.isAds && Boolean(player.getActiveWeapon().isScoped);
     const aimBannerVisible = !player.pointerLocked && this.bannerTimer <= 0;
-    const centerBannerActive = this.bannerTimer > 0 && !isScoped && !tankOpticOn && !heliHudOn && !jeep1pOn && !naval1pOn;
+    const centerBannerActive = this.bannerTimer > 0 && !tankOpticOn && !heliHudOn && !jeep1pOn && !naval1pOn;
 
     const isInsideSafeViewport = (px: number, py: number, padX = 28): boolean => {
       if (isSniper3dScoped && Math.hypot(px - cx, py - cy) > cssH * 0.28) return false;
@@ -3669,14 +3677,12 @@ export class HUDController {
       const bottomPad = heliHudOn ? 108 : tankOpticOn ? 124 : tank3pOn || jeepHudOn || navalHudOn ? 70 : 46;
       if (py > cssH - bottomPad) return false;
 
-      // Protect Aircraft left (COLL/SPD) & right (ALT AGL/VSI) avionics tapes AND bottom gunship weapons rack!
       if (heliHudOn) {
         if (px > cx - 332 && px < cx - 138 && py > cy - 122 && py < cy + 122) return false;
         if (px > cx + 138 && px < cx + 332 && py > cy - 122 && py < cy + 122) return false;
         if (px > cssW * 0.28 && px < cssW * 0.72 && py > cssH - 204) return false;
       }
 
-      // Protect top-center Compass + Conquest Bar + active Banners + Aim-Lock Pill + Vehicle Headers
       const inTopBar = px > cssW * 0.22 && px < cssW * 0.78;
       let minY = 64;
       if (inTopBar) {
@@ -3696,14 +3702,12 @@ export class HUDController {
       }
       if (py < minY) return false;
 
-      // Protect bottom-left Minimap & bottom-right Vitals + Vehicle Dash Clusters
       if (px < 248 && py > cssH - 278) return false;
       const rightPanelH = tank3pOn || jeepHudOn || navalHudOn ? 278 : 168;
       if (px > cssW - 368 && py > cssH - rightPanelH) return false;
       return true;
     };
 
-    // 1. Objective Flag Markers A–E (strict bidirectional persisted AABB deconfliction -> ZERO overlapping diamonds!)
     const visibleFlags = this.visibleFlagsBuf;
     visibleFlags.length = 0;
 
@@ -3731,9 +3735,7 @@ export class HUDController {
         const dist = Math.round(Vector3.Distance(player.position, obj.position));
         const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
         let baseOp = dist > 420 ? 0.78 : dist > 260 ? 0.88 : 0.96;
-        if (isScoped) {
-          baseOp = centerDist < 135 ? 0.14 : Math.min(baseOp, 0.68);
-        } else if (heliHudOn) {
+        if (heliHudOn) {
           baseOp = centerDist < 205 ? 0.08 : Math.min(baseOp, 0.84);
         } else if (tankOpticOn) {
           baseOp = centerDist < 175 ? 0.16 : Math.min(baseOp, 0.84);
@@ -3754,18 +3756,16 @@ export class HUDController {
       }
     }
 
-    // Track ALL placed marker AABBs (center x, center y, halfW, halfH) so neither flags nor vehicle tags EVER overlap!
     const placedBoxes = this.placedBoxesBuf;
     placedBoxes.length = 0;
 
-    // Sort nearest-first so nearer objectives keep exact anchor & priority; farther flags resolve against ALL placed boxes!
-    visibleFlags.sort((a, b) => a.dist - b.dist);
+    visibleFlags.sort(HUDController.COMPARE_DIST_ASC);
     for (let i = 0; i < visibleFlags.length; i++) {
       const f = visibleFlags[i];
       let op = f.baseOp;
       let fy = f.y;
-      const hw = 27; // Full visual flag badge half-width (54px box)
-      const hh = 26; // Full visual flag diamond + distance half-height (52px box)
+      const hw = 27;
+      const hh = 26;
 
       for (let pass = 0; pass < 4; pass++) {
         let pushed = false;
@@ -3795,36 +3795,30 @@ export class HUDController {
       this.setMarkerZ(el, String(10 - i));
     }
 
-    // 2. Dynamic markers (LOS-verified / Spotted Enemy Doritos + Nearby Friendlies + 1v1 Rival Tag + Vehicle Tags!)
-    let used = 0;
-    const allocMarker = (): HTMLDivElement => {
-      if (used < this.dynamicMarkers.length) {
-        const m = this.dynamicMarkers[used++];
-        this.setMarkerDisplay(m, 'flex');
-        return m;
-      }
-      const m = document.createElement('div');
-      this.worldMarkersEl.appendChild(m);
-      this.dynamicMarkers.push(m);
-      this.setMarkerDisplay(m, 'flex');
-      used++;
-      return m;
-    };
+    let spotUsed = 0;
+    let friendUsed = 0;
+    let vehUsed = 0;
+    let rivalVisible = false;
 
     const now = performance.now() * 0.001;
     const deepSubmerged = Boolean(v && v.type === 'submarine' && v.subDepth > 6.2);
+    if (this.losCache.size > 160) {
+      this.losCache.clear();
+    }
 
     if (!deepSubmerged && !isDuel) {
       for (let bi = 0; bi < ai.bots.length; bi++) {
         const bot = ai.bots[bi];
         if (!bot.alive || bot.vehicle) continue;
-        const dist = Vector3.Distance(player.position, bot.position);
-        if (dist > 155) continue;
+        const bdx = bot.position.x - player.position.x;
+        const bdy = bot.position.y - player.position.y;
+        const bdz = bot.position.z - player.position.z;
+        const distSq = bdx * bdx + bdy * bdy + bdz * bdz;
+        if (distSq > 155 * 155) continue;
 
-        // Reject by cheap team/range/spotted checks BEFORE running expensive LOS raycast!
         const explicitlySpotted = bot.spottedUntil > now;
-        const maybeEnemy = bot.stats.team === enemyTeam && (explicitlySpotted || dist < 48);
-        const maybeFriend = bot.stats.team === myTeam && dist < 85;
+        const maybeEnemy = bot.stats.team === enemyTeam && (explicitlySpotted || distSq < 48 * 48);
+        const maybeFriend = bot.stats.team === myTeam && distSq < 85 * 85;
         if (!maybeEnemy && !maybeFriend) continue;
 
         this.tmpWmPos.set(bot.position.x, bot.position.y + 2.2, bot.position.z);
@@ -3837,37 +3831,41 @@ export class HUDController {
         Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
         if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 16)) continue;
 
-        if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
-        const isVisibleEnemy = maybeEnemy;
-        const isNearbyFriend = maybeFriend;
+        if (!this.getCachedTerrainLOS(bot.id, now, camPos, this.tmpWmPos, terrain, destruction)) continue;
 
-        const m = allocMarker();
-        this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
-        const cDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
-        if (isNearbyFriend) {
+        if (maybeEnemy) {
+          let m = this.spotMarkers[spotUsed];
+          if (!m) {
+            m = document.createElement('div');
+            m.className = 'wm-spot';
+            const span = document.createElement('span');
+            span.className = 'wm-spot-dorito';
+            m.appendChild(span);
+            this.worldMarkersEl.appendChild(m);
+            this.spotMarkers.push(m);
+          }
+          spotUsed++;
+          this.setMarkerDisplay(m, 'flex');
+          this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
+          this.setMarkerOpacity(m, '1');
+        } else {
+          let m = this.friendlyMarkers[friendUsed];
+          if (!m) {
+            m = document.createElement('div');
+            m.className = 'wm-friendly';
+            this.worldMarkersEl.appendChild(m);
+            this.friendlyMarkers.push(m);
+          }
+          friendUsed++;
+          this.setMarkerDisplay(m, 'flex');
+          this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
+          const cDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
           const fOp = player.isAds && cDist < 120 ? '0.18' : cDist < 65 ? '0.35' : '0.92';
           this.setMarkerOpacity(m, fOp);
-        } else {
-          this.setMarkerOpacity(m, '1');
-        }
-        const stateKey = isVisibleEnemy ? 'ru-spot' : 'us-fr';
-        const st = this.getMarkerStyle(m);
-        if (st.sk !== stateKey) {
-          st.sk = stateKey;
-          st.vid = '';
-          st.vdist = -1;
-          if (isVisibleEnemy) {
-            m.className = 'wm-spot';
-            m.innerHTML = `<span class="wm-spot-dorito"></span>`;
-          } else {
-            m.className = 'wm-friendly';
-            m.innerHTML = '';
-          }
         }
       }
     }
 
-    // Live 1v1 Rival 3D world marker (LOS-verified so you never wall-hack through mountains/buildings!)
     if (!deepSubmerged && isDuel && remotePlayer && remotePlayer.active && remotePlayer.alive && !remotePlayer.vehicle) {
       const dist = Vector3.Distance(player.position, remotePlayer.position);
       if (dist <= 260) {
@@ -3882,9 +3880,29 @@ export class HUDController {
             this.tmpWmProj.z >= 0 &&
             this.tmpWmProj.z <= 1 &&
             isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 48) &&
-            this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)
+            this.getCachedTerrainLOS('remote_rival', now, camPos, this.tmpWmPos, terrain, destruction)
           ) {
-            const m = allocMarker();
+            if (!this.rivalMarker) {
+              const rm = document.createElement('div');
+              rm.className = 'wm-rival';
+              const rTag = document.createElement('span');
+              rTag.className = 'wm-rival-tag';
+              const rBar = document.createElement('div');
+              rBar.className = 'wm-rival-bar';
+              const rFill = document.createElement('div');
+              rFill.className = 'wm-rival-fill';
+              rBar.appendChild(rFill);
+              rm.appendChild(rTag);
+              rm.appendChild(rBar);
+              this.worldMarkersEl.appendChild(rm);
+              const rst = this.getMarkerStyle(rm);
+              rst.rTag = rTag;
+              rst.rFill = rFill;
+              this.rivalMarker = rm;
+            }
+            const m = this.rivalMarker;
+            rivalVisible = true;
+            this.setMarkerDisplay(m, 'flex');
             this.setMarkerPos(m, this.tmpWmProj.x, this.tmpWmProj.y);
             const rCenterDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
             const rOp = rCenterDist < 55 || (player.isAds && rCenterDist < 110) ? '0.20' : '0.92';
@@ -3892,15 +3910,6 @@ export class HUDController {
             const distInt = Math.round(dist);
             const hpPct = Math.max(0, Math.min(100, Math.round(remotePlayer.hp)));
             const st = this.getMarkerStyle(m);
-            if (st.sk !== 'rival') {
-              st.sk = 'rival';
-              st.vdist = -1;
-              st.vid = '';
-              m.className = 'wm-rival';
-              m.innerHTML = `<span class="wm-rival-tag"></span><div class="wm-rival-bar"><div class="wm-rival-fill"></div></div>`;
-              st.rTag = m.querySelector('.wm-rival-tag') as HTMLSpanElement;
-              st.rFill = m.querySelector('.wm-rival-fill') as HTMLDivElement;
-            }
             if (st.vdist !== distInt && st.rTag) {
               st.vdist = distInt;
               st.rTag.textContent = `RIVAL ${distInt}M`;
@@ -3915,51 +3924,51 @@ export class HUDController {
       }
     }
 
-    // Collect candidate vehicle labels, sort nearest-first, and AABB-deconflict against flags & adjacent vehicle tags!
     const vehCandidates = this.vehCandidatesBuf;
     vehCandidates.length = 0;
 
-    if (!javelinScoped) {
-      for (let vi = 0; vi < vehicles.vehicles.length; vi++) {
-        const veh = vehicles.vehicles[vi];
-        if (!veh.alive || veh === player.currentVehicle) continue;
-        if (deepSubmerged && !isNavalVehicle(veh.type)) continue;
-        const isRivalVeh = isDuel && veh.driverId === 'remote_peer';
-        if (veh.type === 'submarine' && veh.subDepth > 2.5 && veh.team === enemyTeam && veh.spottedUntil < now && !isRivalVeh) continue;
-        const dist = Vector3.Distance(player.position, veh.position);
-        const maxTagDist = isRivalVeh
-          ? 340
-          : !veh.driverId && veh.team === myTeam
-          ? 65
-          : isNavalVehicle(veh.type)
-          ? 260
-          : 185;
-        if (dist > maxTagDist) continue;
+    for (let vi = 0; vi < vehicles.vehicles.length; vi++) {
+      const veh = vehicles.vehicles[vi];
+      if (!veh.alive || veh === player.currentVehicle) continue;
+      if (deepSubmerged && !isNavalVehicle(veh.type)) continue;
+      const isRivalVeh = isDuel && veh.driverId === 'remote_peer';
+      if (veh.type === 'submarine' && veh.subDepth > 2.5 && veh.team === enemyTeam && veh.spottedUntil < now && !isRivalVeh) continue;
+      const vdx = veh.position.x - player.position.x;
+      const vdy = veh.position.y - player.position.y;
+      const vdz = veh.position.z - player.position.z;
+      const distSq = vdx * vdx + vdy * vdy + vdz * vdz;
+      const maxTagDist = isRivalVeh
+        ? 340
+        : !veh.driverId && veh.team === myTeam
+        ? 65
+        : isNavalVehicle(veh.type)
+        ? 260
+        : 185;
+      if (distSq > maxTagDist * maxTagDist) continue;
 
-        const spotted = veh.spottedUntil > now || isRivalVeh;
-        if (veh.team === enemyTeam && !spotted && dist > (isNavalVehicle(veh.type) ? 145 : 95)) continue;
+      const dist = Math.sqrt(distSq);
+      const spotted = veh.spottedUntil > now || isRivalVeh;
+      if (veh.team === enemyTeam && !spotted && dist > (isNavalVehicle(veh.type) ? 145 : 95)) continue;
 
-        this.tmpWmPos.set(veh.position.x, veh.position.y + veh.height + 1.6, veh.position.z);
-        this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
-        const invLen = 1 / (this.tmpWmDelta.length() || 1);
-        const forwardDot =
-          (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
-        if (forwardDot <= 0.14) continue;
+      this.tmpWmPos.set(veh.position.x, veh.position.y + veh.height + 1.6, veh.position.z);
+      this.tmpWmDelta.set(this.tmpWmPos.x - camPos.x, this.tmpWmPos.y - camPos.y, this.tmpWmPos.z - camPos.z);
+      const invLen = 1 / (this.tmpWmDelta.length() || 1);
+      const forwardDot =
+        (this.tmpWmDelta.x * camFwd.x + this.tmpWmDelta.y * camFwd.y + this.tmpWmDelta.z * camFwd.z) * invLen;
+      if (forwardDot <= 0.14) continue;
 
-        Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
-        if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 96)) continue;
+      Vector3.ProjectToRef(this.tmpWmPos, Matrix.IdentityReadOnly, this.tmpWmTransform, vp, this.tmpWmProj);
+      if (this.tmpWmProj.z < 0 || this.tmpWmProj.z > 1 || !isInsideSafeViewport(this.tmpWmProj.x, this.tmpWmProj.y, 96)) continue;
 
-        const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
-        if (!isRivalVeh && isScoped && centerDist < 240) continue;
-        if (!isRivalVeh && player.isAds && centerDist < 120) continue;
+      const centerDist = Math.hypot(this.tmpWmProj.x - cx, this.tmpWmProj.y - cy);
+      if (!isRivalVeh && player.isAds && centerDist < 120) continue;
 
-        if (!this.hasTerrainLOS(camPos, this.tmpWmPos, terrain, destruction)) continue;
+      if (!this.getCachedTerrainLOS(veh.id, now, camPos, this.tmpWmPos, terrain, destruction)) continue;
 
-        vehCandidates.push({ veh, x: this.tmpWmProj.x, y: this.tmpWmProj.y, dist, centerDist });
-      }
+      vehCandidates.push({ veh, x: this.tmpWmProj.x, y: this.tmpWmProj.y, dist, centerDist });
     }
 
-    vehCandidates.sort((a, b) => a.dist - b.dist);
+    vehCandidates.sort(HUDController.COMPARE_DIST_ASC);
     const labeledPadPositions = this.labeledPadPositions;
     labeledPadPositions.clear();
     for (let i = 0; i < vehCandidates.length; i++) {
@@ -3970,8 +3979,8 @@ export class HUDController {
           continue;
         }
       }
-      const vhw = 74; // ~148px wide vehicle pill
-      const vhh = 13; // ~26px tall pill (anchored at bottom edge -> center at vy - 11)
+      const vhw = 74;
+      const vhh = 13;
       let vy = c.y;
       let clear = true;
 
@@ -3998,7 +4007,6 @@ export class HUDController {
       }
 
       if (!clear || !isInsideSafeViewport(c.x, vy, 96)) continue;
-      // Final verification that resolved position doesn't collide with any already-placed box
       let finalConflict = false;
       for (let j = 0; j < placedBoxes.length; j++) {
         const b = placedBoxes[j];
@@ -4014,7 +4022,16 @@ export class HUDController {
         labeledPadPositions.set(c.veh.padId, c.veh.position);
       }
 
-      const m = allocMarker();
+      let m = this.vehicleMarkers[vehUsed];
+      if (!m) {
+        m = document.createElement('div');
+        m.className = 'wm-vehicle';
+        this.worldMarkersEl.appendChild(m);
+        this.vehicleMarkers.push(m);
+      }
+      vehUsed++;
+      this.setMarkerDisplay(m, 'flex');
+
       const veh = c.veh;
       const isRivalVeh = isDuel && veh.driverId === 'remote_peer';
       let vOp = '0.92';
@@ -4046,9 +4063,40 @@ export class HUDController {
       }
     }
 
-    for (let i = used; i < this.dynamicMarkers.length; i++) {
-      this.setMarkerDisplay(this.dynamicMarkers[i], 'none');
+    for (let i = spotUsed; i < this.spotMarkers.length; i++) {
+      this.setMarkerDisplay(this.spotMarkers[i], 'none');
     }
+    for (let i = friendUsed; i < this.friendlyMarkers.length; i++) {
+      this.setMarkerDisplay(this.friendlyMarkers[i], 'none');
+    }
+    for (let i = vehUsed; i < this.vehicleMarkers.length; i++) {
+      this.setMarkerDisplay(this.vehicleMarkers[i], 'none');
+    }
+    if (this.rivalMarker && !rivalVisible) {
+      this.setMarkerDisplay(this.rivalMarker, 'none');
+    }
+  }
+
+  private getCachedTerrainLOS(
+    key: string,
+    nowSec: number,
+    camPos: Vector3,
+    targetPos: Vector3,
+    terrain: TerrainSystem,
+    destruction: DestructionSystem
+  ): boolean {
+    const cached = this.losCache.get(key);
+    if (cached && nowSec < cached.exp) {
+      return cached.ok;
+    }
+    const ok = this.hasTerrainLOS(camPos, targetPos, terrain, destruction);
+    if (cached) {
+      cached.ok = ok;
+      cached.exp = nowSec + 0.12;
+    } else {
+      this.losCache.set(key, { ok, exp: nowSec + 0.12 });
+    }
+    return ok;
   }
 
   private jupHudEls: {
@@ -4130,7 +4178,10 @@ export class HUDController {
           ? 100
           : snap.approachPct;
       const w = `${pct}%`;
-      if (j.barFill.style.width !== w) j.barFill.style.width = w;
+      if (this.lastJupBarW !== w) {
+        this.lastJupBarW = w;
+        j.barFill.style.width = w;
+      }
     }
 
     if (j.meta) {

@@ -958,23 +958,51 @@ export class JupiterKeisEasterEgg {
     return null;
   }
 
+  private static readonly DORMANT_HUD_SNAPSHOT: JupiterHudSnapshot = Object.freeze({
+    visible: false,
+    phase: 'dormant' as const,
+    approachPct: 0,
+    distanceKm: 628120,
+    transmission: '',
+    keisAlive: 0,
+    keisDefeated: 0,
+    bossName: '',
+    bossHp: 0,
+    bossMaxHp: 0,
+    glitchIntensity: 0,
+  });
+  private readonly liveHudSnapshot: JupiterHudSnapshot = {
+    visible: false,
+    phase: 'dormant',
+    approachPct: 0,
+    distanceKm: 628120,
+    transmission: '',
+    keisAlive: 0,
+    keisDefeated: 0,
+    bossName: '',
+    bossHp: 0,
+    bossMaxHp: 0,
+    glitchIntensity: 0,
+  };
+
   public getHudSnapshot(): JupiterHudSnapshot {
+    if (this.phase === 'dormant') {
+      return JupiterKeisEasterEgg.DORMANT_HUD_SNAPSHOT;
+    }
     const boss = this.getBossKei();
-    const visible = this.phase !== 'dormant';
-    const distanceKm = Math.max(120, Math.round((1 - this.approach) * 628000 + 120));
-    return {
-      visible,
-      phase: this.phase,
-      approachPct: Math.round(this.approach * 100),
-      distanceKm,
-      transmission: this.currentTransmission,
-      keisAlive: this.countAliveKeis(),
-      keisDefeated: this.keisDefeated,
-      bossName: boss ? boss.name : '',
-      bossHp: boss ? Math.max(0, Math.round(boss.hp)) : 0,
-      bossMaxHp: boss ? boss.maxHp : 0,
-      glitchIntensity: Number(this.glitchIntensity.toFixed(2)),
-    };
+    const s = this.liveHudSnapshot;
+    s.visible = true;
+    s.phase = this.phase;
+    s.approachPct = Math.round(this.approach * 100);
+    s.distanceKm = Math.max(120, Math.round((1 - this.approach) * 628000 + 120));
+    s.transmission = this.currentTransmission;
+    s.keisAlive = this.countAliveKeis();
+    s.keisDefeated = this.keisDefeated;
+    s.bossName = boss ? boss.name : '';
+    s.bossHp = boss ? Math.max(0, Math.round(boss.hp)) : 0;
+    s.bossMaxHp = boss ? boss.maxHp : 0;
+    s.glitchIntensity = Math.round(this.glitchIntensity * 100) * 0.01;
+    return s;
   }
 
   /** Debug / verification helper to immediately advance approach to encounter phase. */

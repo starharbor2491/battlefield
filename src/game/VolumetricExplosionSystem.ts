@@ -787,6 +787,7 @@ export class VolumetricExplosionSystem {
     this.quadMaster.material = this.quadMat;
     this.quadMaster.isPickable = false;
     this.quadMaster.alwaysSelectAsActiveMesh = true;
+    this.quadMaster.doNotSyncBoundingInfo = true;
     this.quadMaster.renderingGroupId = 1;
     this.quadMaster.thinInstanceSetBuffer('matrix', this.identityMatrices, 16, true);
     this.quadMaster.thinInstanceSetBuffer('aPuff1', this.puffData1, 4, false);
@@ -1609,14 +1610,25 @@ export class VolumetricExplosionSystem {
     }
   }
 
-  private flushBuffersToGPU(): void {
+  private readonly comparePuffFarFirst = (a: number, b: number): number =>
+    this.pool[b].camDistSq - this.pool[a].camDistSq;
+
+  private flushBuffersToGPU(hasVisiblePuff = true): void {
+    if (!hasVisiblePuff) {
+      if (this.lastCount !== 0) {
+        this.quadMaster.thinInstanceCount = 0;
+        this.quadMaster.setEnabled(false);
+        this.lastCount = 0;
+      }
+      return;
+    }
+
     const cam = this.scene.activeCamera;
     const camPos = cam?.globalPosition ?? Vector3.Zero();
 
     if (cam) {
       const viewMat = cam.getViewMatrix();
       const m = viewMat.m;
-      // Babylon LH view matrix rows -> world camera right, up, forward!
       this.tmpRight.set(m[0], m[4], m[8]).normalize();
       this.tmpUp.set(m[1], m[5], m[9]).normalize();
       this.tmpFwd.set(m[2], m[6], m[10]).normalize();
@@ -1627,7 +1639,6 @@ export class VolumetricExplosionSystem {
     this.quadMat.setVector3('uCamUp', this.tmpUp);
     this.quadMat.setVector3('uCamFwd', this.tmpFwd);
 
-    // Gather active visible puffs & compute distance squared to camera
     this.activeIndices.length = 0;
     for (let i = 0; i < this.pool.length; i++) {
       const p = this.pool[i];
@@ -1649,8 +1660,7 @@ export class VolumetricExplosionSystem {
       return;
     }
 
-    // Back-to-front sort (farthest first -> nearest last) for 100% glitch-free transparent volumetric layering!
-    this.activeIndices.sort((a, b) => this.pool[b].camDistSq - this.pool[a].camDistSq);
+    this.activeIndices.sort(this.comparePuffFarFirst);
 
     for (let idx = 0; idx < count; idx++) {
       const p = this.pool[this.activeIndices[idx]];
@@ -1662,11 +1672,9 @@ export class VolumetricExplosionSystem {
       const heat = p.initHeat * Math.exp(-p.age * p.heatDecay);
       const fadeIn = Math.min(1, p.age / 0.12);
       const rawDissolve = ageNorm <= p.dissolveStart ? 0 : (ageNorm - p.dissolveStart) / (1 - p.dissolveStart);
-      // Smooth S-curve dissolve so smoke eases gradually into translucent wisps & fades completely to 0!
       const dissolve = rawDissolve * rawDissolve * (3 - 2 * rawDissolve);
       const bounce = p.initBounce * Math.exp(-p.age * p.bounceDecay);
 
-      // Pack bounce (quantized 0..24 steps * 0.12 = 0..2.88) + ageFrac (0..0.998 -> 0..24s)
       const bounceInt = Math.min(24, Math.max(0, Math.round(bounce / 0.12)));
       const ageFrac = Math.min(0.998, p.age / 24.0);
 
@@ -1703,6 +1711,7 @@ export class VolumetricExplosionSystem {
 
   public update(dt: number, getTerrainHeight?: (x: number, z: number) => number): void {
     const camPos = this.scene.activeCamera?.globalPosition ?? Vector3.Zero();
+    let hasVisiblePuff = false;
 
     for (let i = 0; i < this.pool.length; i++) {
       const p = this.pool[i];
@@ -1716,6 +1725,7 @@ export class VolumetricExplosionSystem {
         p.active = false;
         continue;
       }
+      hasVisiblePuff = true;
 
       const damp = Math.exp(-p.drag * dt);
       p.vx *= damp;
@@ -1739,7 +1749,7 @@ export class VolumetricExplosionSystem {
       }
     }
 
-    this.flushBuffersToGPU();
+    this.flushBuffersToGPU(hasVisiblePuff);
 
     for (let i = 0; i < this.shocks.length; i++) {
       const sw = this.shocks[i];
@@ -1770,10 +1780,6 @@ export class VolumetricExplosionSystem {
       this.tmpScorch.set(sc.age, sc.maxAge, sc.seed, sc.emberPower);
       sc.mat.setVector4('uScorchParams', this.tmpScorch);
     }
-  }
-
-  public getActiveLobeCount(): { solid: number; soft: number } {
-    return { solid: this.lastCount, soft: 0 };
   }
 
   public reset(): void {

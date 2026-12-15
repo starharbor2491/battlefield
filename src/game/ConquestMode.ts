@@ -363,15 +363,21 @@ export class ConquestMode {
     let usFlags = 0;
     let ruFlags = 0;
 
-    for (const obj of this.objectives) {
+    for (let oi = 0; oi < this.objectives.length; oi++) {
+      const obj = this.objectives[oi];
       let us = 0;
       let ru = 0;
       let playerInside = false;
+      const ox = obj.def.x;
+      const oz = obj.def.z;
+      const radSq = obj.def.radius * obj.def.radius;
 
-      for (const c of combatants) {
+      for (let ci = 0; ci < combatants.length; ci++) {
+        const c = combatants[ci];
         if (!c.alive) continue;
-        const d = Math.hypot(c.position.x - obj.def.x, c.position.z - obj.def.z);
-        if (d <= obj.def.radius) {
+        const dx = c.position.x - ox;
+        const dz = c.position.z - oz;
+        if (dx * dx + dz * dz <= radSq) {
           if (c.team === 'US') us++;
           else ru++;
           if (c.isPlayer) playerInside = true;

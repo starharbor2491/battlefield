@@ -1826,24 +1826,31 @@ export class DestructionSystem {
     return n;
   }
 
+  private itemCullTimer = 0;
+  private lastItemCullCam = new Vector3(99999, 0, 99999);
+
   public update(dt: number, elapsedSec: number, camPos?: Vector3): void {
-    // Blink aviation red beacons on Comm Tower (dirty-guarded to avoid per-frame submesh invalidation!)
     const wantBeacon = this.towerState !== 'FALLEN' && Math.sin(elapsedSec * 4.5) > 0.15;
     for (let bi = 0; bi < this.towerBeacons.length; bi++) {
       const b = this.towerBeacons[bi];
       if (b.isEnabled() !== wantBeacon) b.setEnabled(wantBeacon);
     }
 
-    // Distance-cull small destructible cover walls & barrels beyond 115m to keep WebGL draw calls ultra-lean!
     if (camPos) {
-      for (const item of this.items) {
-        if (item.destroyed || item.kind === 'tower_leg' || !item.mesh) continue;
-        const show = Vector3.DistanceSquared(item.position, camPos) < 115 * 115;
-        if (item.mesh.isEnabled() !== show) item.mesh.setEnabled(show);
+      this.itemCullTimer -= dt;
+      const movedSq = Vector3.DistanceSquared(camPos, this.lastItemCullCam);
+      if (this.itemCullTimer <= 0 || movedSq > 64) {
+        this.itemCullTimer = 0.16;
+        this.lastItemCullCam.copyFrom(camPos);
+        for (let i = 0; i < this.items.length; i++) {
+          const item = this.items[i];
+          if (item.destroyed || item.kind === 'tower_leg' || !item.mesh) continue;
+          const show = Vector3.DistanceSquared(item.position, camPos) < 115 * 115;
+          if (item.mesh.isEnabled() !== show) item.mesh.setEnabled(show);
+        }
       }
     }
 
-    // Step toppling pine & birch trees (ONLY updates GPU thin-instance matrix buffer when a tree is actively falling!)
     for (let i = 0; i < this.trees.length; i++) {
       const tree = this.trees[i];
       if (tree.state !== 'FALLING') continue;
@@ -1858,8 +1865,10 @@ export class DestructionSystem {
           const tipX = tree.pos.x + Math.sin(tree.fallYaw) * 6.5;
           const tipZ = tree.pos.z + Math.cos(tree.fallYaw) * 6.5;
           const tipY = this.terrain.getGroundHeightOnly(tipX, tipZ);
-          this.vfx.spawnImpact(new Vector3(tipX, tipY + 0.3, tipZ), Vector3.Up(), 'dirt');
-          this.vfx.spawnDirectionalDebrisBurst(new Vector3(tipX, tipY + 0.4, tipZ), null, 6, 'wood', 6.0, 0.85, 1.5);
+          this.tmpTreePos.set(tipX, tipY + 0.3, tipZ);
+          this.vfx.spawnImpact(this.tmpTreePos, Vector3.UpReadOnly, 'dirt');
+          this.tmpTreePos.y = tipY + 0.4;
+          this.vfx.spawnDirectionalDebrisBurst(this.tmpTreePos, null, 6, 'wood', 6.0, 0.85, 1.5);
         } else {
           tree.state = 'FALLEN';
           tree.fallVel = 0;

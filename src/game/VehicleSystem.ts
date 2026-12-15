@@ -28,17 +28,19 @@ import {
   HELI_CEILING_LIMIT,
   HELI_CEILING_START,
   HQ_SPAWNS,
+  isAirVehicle,
   isNavalVehicle,
   JET_CEILING_LIMIT,
   JET_CEILING_START,
   MAP_HALF,
   NAVAL_BERTHS,
   OBJECTIVES,
-  stepZenoBorderCoord,
-  stepZenoCeiling,
+  stepZenoBorderCoordToRef,
+  stepZenoCeilingToRef,
   Team,
   VehicleType,
   wrapAnglePi,
+  ZenoStepResult,
 } from './Config';
 import { CircleResolveResult, DestructionSystem, SATResult } from './DestructionSystem';
 import { NavalMeshBuilder } from './NavalMeshBuilder';
@@ -143,6 +145,8 @@ export interface VehicleInstance {
   abandonedTimer: number;
   savedMaterials: Map<AbstractMesh, Material | null>;
   thermalMaterials: PBRMaterial[];
+  lastShowDetails?: boolean;
+  lastAlwaysActive?: boolean;
 }
 
 export interface VehicleSpawnPadSpec {
@@ -196,10 +200,15 @@ export class VehicleSystem {
   private wreckCharMat: PBRMaterial;
   private thermalActive = false;
   private waveClock = 0;
+  private padCheckAccum = 0;
 
   // Reusable zero-GC scratch structures for hot loops
   private tmpColRes: CircleResolveResult = { x: 0, z: 0, hit: false, normalX: 0, normalZ: 0 };
   private tmpSat: SATResult = { hit: false, pen: 0, normalX: 0, normalZ: 0 };
+  private tmpWalkSurf = { y: 0, onBridge: false };
+  private tmpZenoX: ZenoStepResult = { next: 0, vel: 0, factor: 1 };
+  private tmpZenoY: ZenoStepResult = { next: 0, vel: 0, factor: 1 };
+  private tmpZenoZ: ZenoStepResult = { next: 0, vel: 0, factor: 1 };
   private tmpQuat = new Quaternion();
   private tmpVecA = new Vector3();
   private tmpVecB = new Vector3();
@@ -3416,8 +3425,8 @@ export class VehicleSystem {
     const navLimit = MAP_HALF + 22;
     const prevX = v.position.x;
     const prevZ = v.position.z;
-    const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, navStart, navLimit);
-    const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, navStart, navLimit);
+    const zx = stepZenoBorderCoordToRef(prevX, v.velocity.x, dt, navStart, navLimit, this.tmpZenoX);
+    const zz = stepZenoBorderCoordToRef(prevZ, v.velocity.z, dt, navStart, navLimit, this.tmpZenoZ);
     v.borderSlowFactor = Math.min(zx.factor, zz.factor);
     v.ceilingSlowFactor = 1;
 
@@ -3707,12 +3716,11 @@ export class VehicleSystem {
     // Zeno's Paradox asymptotic border slowdown (frame-rate independent progressive slowdown!)
     const borderStart = MAP_HALF - 52;
     const borderLimit = MAP_HALF - 8;
-    const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, borderStart, borderLimit);
-    const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, borderStart, borderLimit);
+    const zx = stepZenoBorderCoordToRef(prevX, v.velocity.x, dt, borderStart, borderLimit, this.tmpZenoX);
+    const zz = stepZenoBorderCoordToRef(prevZ, v.velocity.z, dt, borderStart, borderLimit, this.tmpZenoZ);
     v.borderSlowFactor = Math.min(zx.factor, zz.factor);
     v.ceilingSlowFactor = 1;
 
-    // Deep-water submersion failsafe: if a ground vehicle ever drops into deep ocean (>2.5m), flood engine & destroy cleanly!
     if (depth > 2.55) {
       v.velocity.scaleInPlace(Math.pow(0.06, dt));
       v.lastAttackerId = v.driverId === 'player' ? 'player' : null;
@@ -3728,19 +3736,10 @@ export class VehicleSystem {
     let nextX = zx.next;
     let nextZ = zz.next;
 
-    // Ground vehicles wade coastal shallows up to 1.85m, ALWAYS allow reversing/steering back toward dry land,
-    // and smoothly slide along curved island shorelines instead of dead-stopping!
-    const evalGroundWaterDepth = (cx: number, cz: number, refY = v.position.y): number => {
-      const w = this.terrain.getWalkableHeightAt(cx, refY, cz);
-      if (w.onBridge) return 0;
-      return Math.max(0, this.terrain.waterLevel - w.y);
-    };
-    const canGroundOccupy = (cx: number, cz: number, refY = v.position.y): boolean => evalGroundWaterDepth(cx, cz, refY) <= 1.85;
-    const prevDepth = evalGroundWaterDepth(prevX, prevZ);
-    const candDepth = evalGroundWaterDepth(nextX, nextZ);
+    const prevDepth = this.evalGroundWaterDepth(prevX, prevZ, v.position.y);
+    const candDepth = this.evalGroundWaterDepth(nextX, nextZ, v.position.y);
     const wasSafeStart = prevDepth <= 1.85;
     if (candDepth > 1.85 && candDepth >= prevDepth - 0.005) {
-      // Project along curved shoreline contour using terrain landward gradient!
       const eps = 3.0;
       const gx = this.terrain.getGroundHeightOnly(nextX + eps, nextZ) - this.terrain.getGroundHeightOnly(nextX - eps, nextZ);
       const gz = this.terrain.getGroundHeightOnly(nextX, nextZ + eps) - this.terrain.getGroundHeightOnly(nextX, nextZ - eps);
@@ -3754,7 +3753,7 @@ export class VehicleSystem {
         if (intoSea < 0) {
           const slideX = prevX + (stepX - lnx * intoSea);
           const slideZ = prevZ + (stepZ - lnz * intoSea);
-          if (evalGroundWaterDepth(slideX, slideZ) <= Math.max(1.85, prevDepth)) {
+          if (this.evalGroundWaterDepth(slideX, slideZ, v.position.y) <= Math.max(1.85, prevDepth)) {
             nextX = slideX;
             nextZ = slideZ;
           } else {
@@ -3893,7 +3892,7 @@ export class VehicleSystem {
       o.position.x = Math.max(-borderLimit, Math.min(borderLimit, oCol.x));
       o.position.z = Math.max(-borderLimit, Math.min(borderLimit, oCol.z));
       if (oIsGround) {
-        if (!canGroundOccupy(o.position.x, o.position.z, o.position.y) && canGroundOccupy(oPrevX, oPrevZ, o.position.y)) {
+        if (this.evalGroundWaterDepth(o.position.x, o.position.z, o.position.y) > 1.85 && this.evalGroundWaterDepth(oPrevX, oPrevZ, o.position.y) <= 1.85) {
           o.position.x = oPrevX;
           o.position.z = oPrevZ;
         }
@@ -3921,8 +3920,7 @@ export class VehicleSystem {
       }
     }
 
-    // Context-aware walkable floor height + airborne crest jump physics!
-    const walk = this.terrain.getWalkableHeightAt(v.position.x, prevY, v.position.z);
+    const walk = this.terrain.getWalkableHeightToRef(v.position.x, prevY, v.position.z, this.tmpWalkSurf);
     const groundY = walk.y;
     const ballisticY = prevY + v.velocity.y * dt - 0.5 * 18.5 * dt * dt;
     if (ballisticY > groundY + 0.16 && (v.airborneTime > 0 || prevY - groundY > 0.18 || Math.hypot(v.velocity.x, v.velocity.z) > 13.0)) {
@@ -3938,13 +3936,12 @@ export class VehicleSystem {
       v.velocity.y = Math.max(0, (groundY - prevY) / Math.max(0.001, dt));
     }
 
-    // Sheer cliff-only slope guard (norm.y < 0.36 = >69° sheer cliff; tanks & 4x4 Humvees climb all normal island hills smoothly!)
     let norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
     if (!walk.onBridge && v.airborneTime <= 0 && norm.y < 0.36) {
       const push = (0.36 - norm.y) * 10 * dt;
       const slopeX = Math.max(-borderLimit, Math.min(borderLimit, v.position.x + norm.x * push));
       const slopeZ = Math.max(-borderLimit, Math.min(borderLimit, v.position.z + norm.z * push));
-      if (canGroundOccupy(slopeX, slopeZ)) {
+      if (this.evalGroundWaterDepth(slopeX, slopeZ, v.position.y) <= 1.85) {
         v.position.x = slopeX;
         v.position.z = slopeZ;
         needsPostPushColliderResolve = true;
@@ -3978,8 +3975,7 @@ export class VehicleSystem {
       norm = this.terrain.getNormalAtToRef(v.position.x, v.position.z, this.tmpNorm, v.position.y);
     }
 
-    // Final post-pushout shoreline invariant: never shove a dry ground vehicle into deep ocean (while ALWAYS allowing moving drier!)
-    const postDepth = evalGroundWaterDepth(v.position.x, v.position.z);
+    const postDepth = this.evalGroundWaterDepth(v.position.x, v.position.z, v.position.y);
     if (wasSafeStart && postDepth > 1.85 && postDepth >= prevDepth) {
       v.position.x = prevX;
       v.position.z = prevZ;
@@ -4188,9 +4184,9 @@ export class VehicleSystem {
     const prevX = v.position.x;
     const prevY = v.position.y;
     const prevZ = v.position.z;
-    const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, airStart, airLimit);
-    const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, airStart, airLimit);
-    const zy = stepZenoCeiling(prevY, v.velocity.y, dt, HELI_CEILING_START, HELI_CEILING_LIMIT);
+    const zx = stepZenoBorderCoordToRef(prevX, v.velocity.x, dt, airStart, airLimit, this.tmpZenoX);
+    const zz = stepZenoBorderCoordToRef(prevZ, v.velocity.z, dt, airStart, airLimit, this.tmpZenoZ);
+    const zy = stepZenoCeilingToRef(prevY, v.velocity.y, dt, HELI_CEILING_START, HELI_CEILING_LIMIT, this.tmpZenoY);
     v.ceilingSlowFactor = zy.factor;
     v.borderSlowFactor = Math.min(zx.factor, zz.factor, zy.factor);
 
@@ -4298,7 +4294,7 @@ export class VehicleSystem {
     const prevY = v.position.y;
     const nextX = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.x + v.velocity.x * dt));
     const nextZ = Math.max(-MAP_HALF + 20, Math.min(MAP_HALF - 20, v.position.z + v.velocity.z * dt));
-    const zy = stepZenoCeiling(prevY, v.velocity.y, dt, AI_HELI_CEILING_START, AI_HELI_CEILING_LIMIT);
+    const zy = stepZenoCeilingToRef(prevY, v.velocity.y, dt, AI_HELI_CEILING_START, AI_HELI_CEILING_LIMIT, this.tmpZenoY);
     v.ceilingSlowFactor = zy.factor;
     let nextY = zy.next;
     const walkY = this.terrain.getWalkableY(nextX, nextY, nextZ);
@@ -4642,9 +4638,9 @@ export class VehicleSystem {
     const prevX = v.position.x;
     const prevY = v.position.y;
     const prevZ = v.position.z;
-    const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, jetStart, jetLimit);
-    const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, jetStart, jetLimit);
-    const zy = stepZenoCeiling(prevY, v.velocity.y, dt, JET_CEILING_START, JET_CEILING_LIMIT);
+    const zx = stepZenoBorderCoordToRef(prevX, v.velocity.x, dt, jetStart, jetLimit, this.tmpZenoX);
+    const zz = stepZenoBorderCoordToRef(prevZ, v.velocity.z, dt, jetStart, jetLimit, this.tmpZenoZ);
+    const zy = stepZenoCeilingToRef(prevY, v.velocity.y, dt, JET_CEILING_START, JET_CEILING_LIMIT, this.tmpZenoY);
     v.ceilingSlowFactor = zy.factor;
     v.borderSlowFactor = Math.min(zx.factor, zz.factor, zy.factor);
 
@@ -4880,135 +4876,160 @@ export class VehicleSystem {
       }
     }
 
-    // 1. 5-Second Base Pad Respawner with hard air/sea caps (max 3 planes, max 3 helis, max 6 naval hulls)
-    // so ground combat stays lively without ever creating an aircraft or boat swarm!
-    let totalAliveCount = 0;
-    let liveJetCount = 0;
-    let liveHeliCount = 0;
-    let liveNavalCount = 0;
-    for (let i = 0; i < this.vehicles.length; i++) {
-      const v = this.vehicles[i];
-      if (!v.alive) continue;
-      totalAliveCount++;
-      if (v.type === 'jet') liveJetCount++;
-      else if (v.type === 'helicopter') liveHeliCount++;
-      else if (isNavalVehicle(v.type)) liveNavalCount++;
-    }
-    const HIGH_WATER_VEHICLES = 44;
-    const MAX_LIVE_JETS = 3;
-    const MAX_LIVE_HELIS = 3;
-    const MAX_LIVE_NAVAL = 6;
+    this.padCheckAccum += dt;
+    if (this.padCheckAccum >= 0.2) {
+      const padDt = this.padCheckAccum;
+      this.padCheckAccum = 0;
 
-    for (let pi = 0; pi < this.spawnPads.length; pi++) {
-      const pad = this.spawnPads[pi];
-      let padOccupied = false;
-      let deadPoolVeh: VehicleInstance | null = null;
-      const clearRadSq = pad.clearRadius * pad.clearRadius;
+      const HIGH_WATER_VEHICLES = 44;
+      const MAX_LIVE_JETS = 3;
+      const MAX_LIVE_HELIS = 3;
+      const MAX_LIVE_NAVAL = 6;
 
-      for (let vi = 0; vi < this.vehicles.length; vi++) {
-        const veh = this.vehicles[vi];
-        if (veh.alive) {
-          const dx = veh.position.x - pad.spawnPos.x;
-          const dz = veh.position.z - pad.spawnPos.z;
-          const dy = Math.abs(veh.position.y - pad.spawnPos.y);
-          if (dx * dx + dz * dz < clearRadSq && dy < 12.0) {
-            padOccupied = true;
+      let totalAliveCount = 0;
+      let liveJetCount = 0;
+      let liveHeliCount = 0;
+      let liveNavalCount = 0;
+      for (let i = 0; i < this.vehicles.length; i++) {
+        const v = this.vehicles[i];
+        if (!v.alive) continue;
+        totalAliveCount++;
+        if (v.type === 'jet') liveJetCount++;
+        else if (v.type === 'helicopter') liveHeliCount++;
+        else if (isNavalVehicle(v.type)) liveNavalCount++;
+      }
+
+      // Reclaim expired dead extra clones so endless Conquest never leaks meshes or grows this.vehicles unboundedly
+      if (this.vehicles.length > HIGH_WATER_VEHICLES + 6) {
+        for (let i = this.vehicles.length - 1; i >= 0 && this.vehicles.length > HIGH_WATER_VEHICLES; i--) {
+          const cand = this.vehicles[i];
+          if (!cand.alive && cand.isExtraClone && cand.wreckTimer <= 0) {
+            this.disposeExtraClone(cand);
           }
-        } else if (veh.padId === pad.padId && !deadPoolVeh && veh.wreckTimer <= 0.25) {
-          deadPoolVeh = veh;
         }
       }
 
-      if (padOccupied) {
-        pad.respawnTimer = 0;
-        continue;
-      }
+      for (let pi = 0; pi < this.spawnPads.length; pi++) {
+        const pad = this.spawnPads[pi];
+        let padOccupied = false;
+        let deadPoolVeh: VehicleInstance | null = null;
+        const clearRadSq = pad.clearRadius * pad.clearRadius;
 
-      pad.respawnTimer += dt;
-      if (pad.respawnTimer >= 5.0) {
-        const padType = pad.template.type;
-        const isJetPad = padType === 'jet';
-        const isHeliPad = padType === 'helicopter';
-        const isNavalPad = isNavalVehicle(padType);
-        const atDomainCap =
-          (isJetPad && liveJetCount >= MAX_LIVE_JETS) ||
-          (isHeliPad && liveHeliCount >= MAX_LIVE_HELIS) ||
-          (isNavalPad && liveNavalCount >= MAX_LIVE_NAVAL);
-
-        if (atDomainCap) {
-          // Try recycling an oldest abandoned unmanned extra clone in the same domain; if none, hold at cap!
-          let domainRecycle: VehicleInstance | null = null;
-          let bestScore = -1;
-          for (let vi = 0; vi < this.vehicles.length; vi++) {
-            const cand = this.vehicles[vi];
-            if (!cand.alive || !cand.isExtraClone || cand.driverId) continue;
-            if (cand.lastPilotId === 'player' && cand.pilotLingerTimer > 0) continue;
-            const sameDomain = isJetPad
-              ? cand.type === 'jet'
-              : isHeliPad
-              ? cand.type === 'helicopter'
-              : isNavalPad
-              ? isNavalVehicle(cand.type)
-              : false;
-            if (!sameDomain) continue;
-            const dist = camPos ? Vector3.Distance(cand.position, camPos) : 0;
-            const score = cand.abandonedTimer * 6 + dist;
-            if (score > bestScore) {
-              bestScore = score;
-              domainRecycle = cand;
+        for (let vi = 0; vi < this.vehicles.length; vi++) {
+          const veh = this.vehicles[vi];
+          if (veh.alive) {
+            const dx = veh.position.x - pad.spawnPos.x;
+            const dz = veh.position.z - pad.spawnPos.z;
+            const dy = Math.abs(veh.position.y - pad.spawnPos.y);
+            if (dx * dx + dz * dz < clearRadSq && dy < 12.0) {
+              padOccupied = true;
             }
+          } else if (veh.padId === pad.padId && !deadPoolVeh && veh.wreckTimer <= 0.25) {
+            deadPoolVeh = veh;
           }
-          if (!domainRecycle) {
-            pad.respawnTimer = 5.0;
-            continue;
-          }
-          domainRecycle.alive = false;
-          domainRecycle.root.setEnabled(false);
-          totalAliveCount--;
-          if (isJetPad) liveJetCount--;
-          else if (isHeliPad) liveHeliCount--;
-          else if (isNavalPad) liveNavalCount--;
         }
 
-        if (deadPoolVeh) {
-          this.respawnVehicleNow(deadPoolVeh);
-          totalAliveCount++;
-          if (isJetPad) liveJetCount++;
-          else if (isHeliPad) liveHeliCount++;
-          else if (isNavalPad) liveNavalCount++;
+        if (padOccupied) {
           pad.respawnTimer = 0;
-        } else {
-          // If total live hulls reach high-water mark, recycle the oldest distant abandoned unmanned clone
-          // (never touches player vehicles, recent Rendezook bailouts, or actively AI-crewed hulls!)
-          if (totalAliveCount >= HIGH_WATER_VEHICLES) {
-            let recycleCandidate: VehicleInstance | null = null;
+          continue;
+        }
+
+        pad.respawnTimer += padDt;
+        if (pad.respawnTimer >= 5.0) {
+          const padType = pad.template.type;
+          const isJetPad = padType === 'jet';
+          const isHeliPad = padType === 'helicopter';
+          const isNavalPad = isNavalVehicle(padType);
+          const atDomainCap =
+            (isJetPad && liveJetCount >= MAX_LIVE_JETS) ||
+            (isHeliPad && liveHeliCount >= MAX_LIVE_HELIS) ||
+            (isNavalPad && liveNavalCount >= MAX_LIVE_NAVAL);
+
+          if (atDomainCap) {
+            let domainRecycle: VehicleInstance | null = null;
             let bestScore = -1;
             for (let vi = 0; vi < this.vehicles.length; vi++) {
               const cand = this.vehicles[vi];
               if (!cand.alive || !cand.isExtraClone || cand.driverId) continue;
               if (cand.lastPilotId === 'player' && cand.pilotLingerTimer > 0) continue;
+              const sameDomain = isJetPad
+                ? cand.type === 'jet'
+                : isHeliPad
+                ? cand.type === 'helicopter'
+                : isNavalPad
+                ? isNavalVehicle(cand.type)
+                : false;
+              if (!sameDomain) continue;
               const dist = camPos ? Vector3.Distance(cand.position, camPos) : 0;
               const score = cand.abandonedTimer * 6 + dist;
               if (score > bestScore) {
                 bestScore = score;
-                recycleCandidate = cand;
+                domainRecycle = cand;
               }
             }
-            if (recycleCandidate) {
-              recycleCandidate.alive = false;
-              recycleCandidate.root.setEnabled(false);
-              totalAliveCount--;
-              if (recycleCandidate.type === 'jet') liveJetCount--;
-              else if (recycleCandidate.type === 'helicopter') liveHeliCount--;
-              else if (isNavalVehicle(recycleCandidate.type)) liveNavalCount--;
+            if (!domainRecycle) {
+              pad.respawnTimer = 5.0;
+              continue;
+            }
+            totalAliveCount--;
+            if (isJetPad) liveJetCount--;
+            else if (isHeliPad) liveHeliCount--;
+            else if (isNavalPad) liveNavalCount--;
+            if (!deadPoolVeh && domainRecycle.padId === pad.padId) {
+              domainRecycle.alive = false;
+              deadPoolVeh = domainRecycle;
+            } else {
+              this.disposeExtraClone(domainRecycle);
             }
           }
-          this.cloneVehicleFromTemplate(pad);
-          totalAliveCount++;
-          if (isJetPad) liveJetCount++;
-          else if (isHeliPad) liveHeliCount++;
-          else if (isNavalPad) liveNavalCount++;
-          pad.respawnTimer = 0;
+
+          if (deadPoolVeh) {
+            this.respawnVehicleNow(deadPoolVeh);
+            totalAliveCount++;
+            if (isJetPad) liveJetCount++;
+            else if (isHeliPad) liveHeliCount++;
+            else if (isNavalPad) liveNavalCount++;
+            pad.respawnTimer = 0;
+          } else {
+            if (totalAliveCount >= HIGH_WATER_VEHICLES) {
+              let recycleCandidate: VehicleInstance | null = null;
+              let bestScore = -1;
+              for (let vi = 0; vi < this.vehicles.length; vi++) {
+                const cand = this.vehicles[vi];
+                if (!cand.alive || !cand.isExtraClone || cand.driverId) continue;
+                if (cand.lastPilotId === 'player' && cand.pilotLingerTimer > 0) continue;
+                const dist = camPos ? Vector3.Distance(cand.position, camPos) : 0;
+                const score = cand.abandonedTimer * 6 + dist;
+                if (score > bestScore) {
+                  bestScore = score;
+                  recycleCandidate = cand;
+                }
+              }
+              if (recycleCandidate) {
+                totalAliveCount--;
+                if (recycleCandidate.type === 'jet') liveJetCount--;
+                else if (recycleCandidate.type === 'helicopter') liveHeliCount--;
+                else if (isNavalVehicle(recycleCandidate.type)) liveNavalCount--;
+                if (recycleCandidate.padId === pad.padId) {
+                  recycleCandidate.alive = false;
+                  this.respawnVehicleNow(recycleCandidate);
+                  totalAliveCount++;
+                  if (isJetPad) liveJetCount++;
+                  else if (isHeliPad) liveHeliCount++;
+                  else if (isNavalPad) liveNavalCount++;
+                  pad.respawnTimer = 0;
+                  continue;
+                }
+                this.disposeExtraClone(recycleCandidate);
+              }
+            }
+            this.cloneVehicleFromTemplate(pad);
+            totalAliveCount++;
+            if (isJetPad) liveJetCount++;
+            else if (isHeliPad) liveHeliCount++;
+            else if (isNavalPad) liveNavalCount++;
+            pad.respawnTimer = 0;
+          }
         }
       }
     }
@@ -5150,32 +5171,34 @@ export class VehicleSystem {
 
         if (isNavalVehicle(v.type)) {
           v.flightThrottle = 0;
-          // Buoy unmanned naval hulls on ocean swells (submarines gently blow ballast back toward surface)
           v.targetSubDepth = Math.max(0, v.targetSubDepth - 1.5 * dt);
           v.subDepth += (v.targetSubDepth - v.subDepth) * Math.min(1, dt * 1.8);
           v.velocity.scaleInPlace(Math.pow(0.18, dt));
-          const surfFactor = v.type === 'submarine' ? Math.max(0, 1 - v.subDepth / 3.0) : 1.0;
-          const uHalfL = Math.max(3.5, v.halfLength * 0.85);
-          const uHalfW = Math.max(1.8, v.halfWidth * 0.85);
-          const uSin = Math.sin(v.yaw);
-          const uCos = Math.cos(v.yaw);
-          const wC = this.terrain.getOceanWaveHeightAt(v.position.x, v.position.z);
-          const wBow = this.terrain.getOceanWaveHeightAt(v.position.x + uSin * uHalfL, v.position.z + uCos * uHalfL);
-          const wStern = this.terrain.getOceanWaveHeightAt(v.position.x - uSin * uHalfL, v.position.z - uCos * uHalfL);
-          const wRight = this.terrain.getOceanWaveHeightAt(v.position.x + uCos * uHalfW, v.position.z - uSin * uHalfW);
-          const wLeft = this.terrain.getOceanWaveHeightAt(v.position.x - uCos * uHalfW, v.position.z + uSin * uHalfW);
-          const avgWaveDelta = (wC * 2 + wBow + wStern + wLeft + wRight) / 6 - this.terrain.waterLevel;
-          const waveHeave = avgWaveDelta * surfFactor * (v.type === 'patrol_boat' ? 1.15 : 0.65);
-          v.position.y = this.terrain.waterLevel - v.subDepth + waveHeave;
-          const targetPitch = -Math.atan2(wBow - wStern, uHalfL * 2) * surfFactor * (v.type === 'patrol_boat' ? 1.0 : 0.6);
-          const targetRoll = Math.atan2(wLeft - wRight, uHalfW * 2) * surfFactor * (v.type === 'patrol_boat' ? 1.0 : 0.6);
-          v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 4);
-          v.roll += (targetRoll - v.roll) * Math.min(1, dt * 4);
+          if (v.root.isEnabled()) {
+            const surfFactor = v.type === 'submarine' ? Math.max(0, 1 - v.subDepth / 3.0) : 1.0;
+            const uHalfL = Math.max(3.5, v.halfLength * 0.85);
+            const uHalfW = Math.max(1.8, v.halfWidth * 0.85);
+            const uSin = Math.sin(v.yaw);
+            const uCos = Math.cos(v.yaw);
+            const wC = this.terrain.getOceanWaveHeightAt(v.position.x, v.position.z);
+            const wBow = this.terrain.getOceanWaveHeightAt(v.position.x + uSin * uHalfL, v.position.z + uCos * uHalfL);
+            const wStern = this.terrain.getOceanWaveHeightAt(v.position.x - uSin * uHalfL, v.position.z - uCos * uHalfL);
+            const wRight = this.terrain.getOceanWaveHeightAt(v.position.x + uCos * uHalfW, v.position.z - uSin * uHalfW);
+            const wLeft = this.terrain.getOceanWaveHeightAt(v.position.x - uCos * uHalfW, v.position.z + uSin * uHalfW);
+            const avgWaveDelta = (wC * 2 + wBow + wStern + wLeft + wRight) / 6 - this.terrain.waterLevel;
+            const waveHeave = avgWaveDelta * surfFactor * (v.type === 'patrol_boat' ? 1.15 : 0.65);
+            v.position.y = this.terrain.waterLevel - v.subDepth + waveHeave;
+            const targetPitch = -Math.atan2(wBow - wStern, uHalfL * 2) * surfFactor * (v.type === 'patrol_boat' ? 1.0 : 0.6);
+            const targetRoll = Math.atan2(wLeft - wRight, uHalfW * 2) * surfFactor * (v.type === 'patrol_boat' ? 1.0 : 0.6);
+            v.pitch += (targetPitch - v.pitch) * Math.min(1, dt * 4);
+            v.roll += (targetRoll - v.roll) * Math.min(1, dt * 4);
+          } else {
+            v.position.y = this.terrain.waterLevel - v.subDepth;
+          }
           v.speedKmh = Math.hypot(v.velocity.x, v.velocity.z) * 3.6;
           v.verticalSpeed = v.velocity.y;
-        } else if (v.type === 'jet' || v.type === 'helicopter') {
+        } else if (isAirVehicle(v.type)) {
           const isJet = v.type === 'jet';
-          // Throttle LINGERS smoothly after pilot exits so jets & choppers keep flying onward!
           const spoolDecay = isJet ? 0.90 : 0.87;
           v.flightThrottle *= Math.pow(spoolDecay, dt);
           if (v.flightThrottle < 0.015) v.flightThrottle = 0;
@@ -5187,7 +5210,6 @@ export class VehicleSystem {
 
           if (activeGhostFlight) {
             if (isJet) {
-              // Unmanned Fighter Jet ghost-flight under lingering afterburner thrust & real aerodynamics!
               Quaternion.RotationYawPitchRollToRef(v.yaw, v.pitch, v.roll, this.tmpQuat);
               this.tmpFwd.set(0, 0, 1);
               this.tmpFwd.rotateByQuaternionToRef(this.tmpQuat, this.tmpFwd);
@@ -5222,10 +5244,8 @@ export class VehicleSystem {
                   v.velocity.z += (noseZ * nextSpd - v.velocity.z) * alignT;
                 }
               }
-              // Gentle natural aerodynamic trim without clamping inverted/steep pitch attitudes
               v.pitch = wrapAnglePi(v.pitch + 0.012 * Math.cos(v.pitch) * dt);
             } else {
-              // Unmanned Helicopter ghost-flight under lingering rotor collective!
               Quaternion.RotationYawPitchRollToRef(0, v.pitch, v.roll, this.tmpQuat);
               Vector3.UpReadOnly.rotateByQuaternionToRef(this.tmpQuat, this.tmpVecA);
               const rotorX = this.tmpVecA.x;
@@ -5241,7 +5261,6 @@ export class VehicleSystem {
               v.velocity.x += (accF * sinY + accS * cosY) * dt;
               v.velocity.z += (accF * cosY - accS * sinY) * dt;
               v.velocity.y += (rotorY * collective - 9.81 - v.velocity.y * 0.16) * dt;
-              // Preserve tilted flight attitude gradually as collective winds down
               const attDecay = Math.pow(0.90, dt);
               v.pitch *= attDecay;
               v.roll *= attDecay;
@@ -5249,14 +5268,15 @@ export class VehicleSystem {
 
             const aStart = MAP_HALF - (isJet ? 20 : 30);
             const aLimit = MAP_HALF + (isJet ? 85 : 55);
-            const zx = stepZenoBorderCoord(prevX, v.velocity.x, dt, aStart, aLimit);
-            const zz = stepZenoBorderCoord(prevZ, v.velocity.z, dt, aStart, aLimit);
-            const zy = stepZenoCeiling(
+            const zx = stepZenoBorderCoordToRef(prevX, v.velocity.x, dt, aStart, aLimit, this.tmpZenoX);
+            const zz = stepZenoBorderCoordToRef(prevZ, v.velocity.z, dt, aStart, aLimit, this.tmpZenoZ);
+            const zy = stepZenoCeilingToRef(
               prevY,
               v.velocity.y,
               dt,
               isJet ? JET_CEILING_START : HELI_CEILING_START,
-              isJet ? JET_CEILING_LIMIT : HELI_CEILING_LIMIT
+              isJet ? JET_CEILING_LIMIT : HELI_CEILING_LIMIT,
+              this.tmpZenoY
             );
             v.ceilingSlowFactor = zy.factor;
             v.borderSlowFactor = Math.min(zx.factor, zz.factor, zy.factor);
@@ -5385,37 +5405,10 @@ export class VehicleSystem {
         }
       }
 
-      // Hide player's own vehicle shell in 1P Optic/Cockpit + zoom/submerged-aware distance culling!
-      const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
-      const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
-      const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
       const submergedCam = Boolean(camPos && camPos.y < -3.5);
-      const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
-      const airCull = submergedCam ? 42 : v.hasLiftedOff ? 1350 : isZoomed ? 460 : isUnmannedClone ? 165 : 380;
-      const navalCull = submergedCam ? 165 : isUnmannedClone ? (isZoomed ? 220 : 145) : isZoomed ? 540 : 480;
-      const groundCull = submergedCam ? 42 : isUnmannedClone ? (isZoomed ? 190 : 135) : isZoomed ? 390 : 320;
-      const showRoot =
-        !hideFor1P &&
-        (v.driverId === 'player' ||
-          ((v.type === 'helicopter' || v.type === 'jet') && distSq < airCull * airCull) ||
-          (isNavalVehicle(v.type) && distSq < navalCull * navalCull) ||
-          distSq < groundCull * groundCull);
-      if (v.root.isEnabled() !== showRoot) {
-        v.root.setEnabled(showRoot);
-      }
-      const detailDist = v.type === 'warship' ? 165 : isNavalVehicle(v.type) ? 130 : 14;
-      const showDetails = showRoot && (isPlayer3P || distSq < detailDist * detailDist);
-      for (const dm of v.detailMeshes) {
-        if (dm.isEnabled() !== showDetails) dm.setEnabled(showDetails);
-      }
-      for (const m of v.meshes) {
-        if (m.alwaysSelectAsActiveMesh !== isPlayer3P) {
-          m.alwaysSelectAsActiveMesh = isPlayer3P;
-        }
-      }
+      const showRoot = this.syncVehicleVisibility(v, camPos, isZoomed, submergedCam);
 
-      // Sync Babylon transforms (quaternion for 360° aircraft -> zero gimbal lock; Euler + 4-corner suspension for ground/naval!)
-      if (v.type === 'helicopter' || v.type === 'jet') {
+      if (isAirVehicle(v.type)) {
         v.root.position.copyFrom(v.position);
         if (!v.root.rotationQuaternion) v.root.rotationQuaternion = new Quaternion();
         Quaternion.RotationYawPitchRollToRef(v.yaw, v.pitch, v.roll, v.root.rotationQuaternion);
@@ -5442,8 +5435,10 @@ export class VehicleSystem {
         v.barrelNode.rotation.x += (targetElev - v.barrelNode.rotation.x) * Math.min(1, dt * 12);
       }
       if (v.landingGearNode) {
-        const gndY = Math.max(this.terrain.waterLevel, this.terrain.getHeightAt(v.position.x, v.position.z));
-        const gearDown = !v.alive || !v.hasLiftedOff || v.position.y - gndY < 3.8;
+        const gearDown =
+          !v.alive || !v.hasLiftedOff
+            ? true
+            : v.position.y - Math.max(this.terrain.waterLevel, this.terrain.getHeightAt(v.position.x, v.position.z)) < 3.8;
         if (v.landingGearNode.isEnabled() !== gearDown) {
           v.landingGearNode.setEnabled(gearDown);
         }
@@ -5460,39 +5455,71 @@ export class VehicleSystem {
     }
   }
 
-  /** Synchronously refreshes zoom-aware vehicle visibility & transforms against the final frame camera position (zero 1-tick teleport pop!). */
+  private evalGroundWaterDepth(cx: number, cz: number, refY: number): number {
+    const w = this.terrain.getWalkableHeightToRef(cx, refY, cz, this.tmpWalkSurf);
+    if (w.onBridge) return 0;
+    return Math.max(0, this.terrain.waterLevel - w.y);
+  }
+
+  private disposeExtraClone(v: VehicleInstance): void {
+    if (!v.isExtraClone) return;
+    v.alive = false;
+    v.driverId = null;
+    if (v.wreckSmoke) {
+      v.wreckSmoke.dispose();
+      v.wreckSmoke = null;
+    }
+    const idx = this.vehicles.indexOf(v);
+    if (idx !== -1) {
+      this.vehicles.splice(idx, 1);
+    }
+    v.root.setEnabled(false);
+    v.root.dispose(false, false);
+  }
+
+  private syncVehicleVisibility(v: VehicleInstance, camPos: Vector3 | undefined, isZoomed: boolean, submergedCam: boolean): boolean {
+    const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
+    const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
+    const distSq = camPos ? Vector3.DistanceSquared(v.position, camPos) : 0;
+    const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
+    const airCull = submergedCam ? 42 : v.hasLiftedOff ? 1350 : isZoomed ? 460 : isUnmannedClone ? 165 : 380;
+    const navalCull = submergedCam ? 165 : isUnmannedClone ? (isZoomed ? 220 : 145) : isZoomed ? 540 : 480;
+    const groundCull = submergedCam ? 42 : isUnmannedClone ? (isZoomed ? 190 : 135) : isZoomed ? 390 : 320;
+    const showRoot =
+      !hideFor1P &&
+      (v.driverId === 'player' ||
+        (isAirVehicle(v.type) && distSq < airCull * airCull) ||
+        (isNavalVehicle(v.type) && distSq < navalCull * navalCull) ||
+        distSq < groundCull * groundCull);
+    if (v.root.isEnabled() !== showRoot) {
+      v.root.setEnabled(showRoot);
+    }
+    const detailDist = v.type === 'warship' ? 165 : isNavalVehicle(v.type) ? 130 : 14;
+    const showDetails = showRoot && (isPlayer3P || distSq < detailDist * detailDist);
+    if (v.lastShowDetails !== showDetails) {
+      v.lastShowDetails = showDetails;
+      for (let i = 0; i < v.detailMeshes.length; i++) {
+        const dm = v.detailMeshes[i];
+        if (dm.isEnabled() !== showDetails) dm.setEnabled(showDetails);
+      }
+    }
+    if (v.lastAlwaysActive !== isPlayer3P) {
+      v.lastAlwaysActive = isPlayer3P;
+      for (let i = 0; i < v.meshes.length; i++) {
+        v.meshes[i].alwaysSelectAsActiveMesh = isPlayer3P;
+      }
+    }
+    return showRoot;
+  }
+
   public refreshVisibility(camPos: Vector3, isZoomed = false): void {
     this.lastCamPos.copyFrom(camPos);
     const submergedCam = camPos.y < -3.5;
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (!v.alive) continue;
-      const isPlayer3P = v.driverId === 'player' && !v.isFirstPersonCam;
-      const hideFor1P = v.driverId === 'player' && v.isFirstPersonCam;
-      const distSq = Vector3.DistanceSquared(v.position, camPos);
-      const isUnmannedClone = v.isExtraClone && !v.driverId && !v.hasLiftedOff;
-      const airCull = submergedCam ? 42 : v.hasLiftedOff ? 1350 : isZoomed ? 460 : isUnmannedClone ? 220 : 380;
-      const navalCull = submergedCam ? 165 : isUnmannedClone ? (isZoomed ? 290 : 210) : isZoomed ? 540 : 480;
-      const groundCull = submergedCam ? 42 : isUnmannedClone ? (isZoomed ? 240 : 180) : isZoomed ? 390 : 320;
-      const showRoot =
-        !hideFor1P &&
-        (v.driverId === 'player' ||
-          ((v.type === 'helicopter' || v.type === 'jet') && distSq < airCull * airCull) ||
-          (isNavalVehicle(v.type) && distSq < navalCull * navalCull) ||
-          distSq < groundCull * groundCull);
       const wasEnabled = v.root.isEnabled();
-      if (wasEnabled !== showRoot) {
-        v.root.setEnabled(showRoot);
-      }
-      const showDetails = showRoot && (isPlayer3P || distSq < 14 * 14);
-      for (const dm of v.detailMeshes) {
-        if (dm.isEnabled() !== showDetails) dm.setEnabled(showDetails);
-      }
-      for (const m of v.meshes) {
-        if (m.alwaysSelectAsActiveMesh !== isPlayer3P) {
-          m.alwaysSelectAsActiveMesh = isPlayer3P;
-        }
-      }
+      const showRoot = this.syncVehicleVisibility(v, camPos, isZoomed, submergedCam);
       if (showRoot && !wasEnabled) {
         v.root.computeWorldMatrix(true);
         if (v.turretNode) v.turretNode.computeWorldMatrix(true);

@@ -1902,6 +1902,11 @@ export class BattlefieldGame {
   private readonly menuTarget = new Vector3(4, 8, -6);
   private readonly deployTarget = new Vector3(4, 4, 4);
 
+  private readonly cachedCombatTargetsResult: {
+    allSoldiers: HitTargetSoldier[];
+    vehTargets: HitTargetVehicle[];
+  } = { allSoldiers: [], vehTargets: [] };
+
   private buildCombatTargets() {
     this.cachedAllSoldiers.length = 0;
     if (this.player.alive) {
@@ -1919,13 +1924,16 @@ export class BattlefieldGame {
     }
     const baseVehTargets = this.vehicles.getHitTargets(this.onVehicleDamagedCb);
     const keiTargets = this.jupiterEgg ? this.jupiterEgg.getHitTargets() : [];
+    this.cachedCombatTargetsResult.allSoldiers = this.cachedAllSoldiers;
     if (keiTargets.length === 0) {
-      return { allSoldiers: this.cachedAllSoldiers, vehTargets: baseVehTargets };
+      this.cachedCombatTargetsResult.vehTargets = baseVehTargets;
+      return this.cachedCombatTargetsResult;
     }
     this.cachedAllVehTargets.length = 0;
     for (let i = 0; i < baseVehTargets.length; i++) this.cachedAllVehTargets.push(baseVehTargets[i]);
     for (let i = 0; i < keiTargets.length; i++) this.cachedAllVehTargets.push(keiTargets[i]);
-    return { allSoldiers: this.cachedAllSoldiers, vehTargets: this.cachedAllVehTargets };
+    this.cachedCombatTargetsResult.vehTargets = this.cachedAllVehTargets;
+    return this.cachedCombatTargetsResult;
   }
 
   private stepSimulation(dt: number): void {
@@ -2816,6 +2824,96 @@ export class BattlefieldGame {
         for (let i = 0; i < steps; i++) {
           this.stepSimulation(0.04);
         }
+      },
+      stepOnce: (dt = 0.016) => {
+        this.stepSimulation(dt);
+      },
+      profileSubsystems: (frames = 180, dt = 0.016) => {
+        const totals: Record<string, number> = {
+          terrain: 0,
+          world: 0,
+          destruction: 0,
+          vfx: 0,
+          buildTargets: 0,
+          ballistics: 0,
+          vehicles: 0,
+          ai: 0,
+          player: 0,
+          jupiter: 0,
+          conquest: 0,
+          hud: 0,
+        };
+        const maxes: Record<string, number> = { ...totals };
+        const add = (k: string, ms: number) => {
+          totals[k] += ms;
+          if (ms > maxes[k]) maxes[k] = ms;
+        };
+        const vehBefore = this.vehicles.vehicles.length;
+        for (let i = 0; i < frames; i++) {
+          this.elapsedSec += dt;
+          const baseFog = ACTIVE_MAP.atmosphere.fogDensity;
+          let t0 = performance.now();
+          this.terrain.update(this.elapsedSec, this.camera.position, baseFog);
+          add('terrain', performance.now() - t0);
+
+          t0 = performance.now();
+          this.world.update(dt, this.onJetFlybyCb, this.onAirstrikeBombsCb, this.camera.position);
+          add('world', performance.now() - t0);
+
+          t0 = performance.now();
+          this.destruction.update(dt, this.elapsedSec, this.camera.position);
+          add('destruction', performance.now() - t0);
+
+          t0 = performance.now();
+          this.vfx.update(dt, this.onTerrainHeightCb);
+          add('vfx', performance.now() - t0);
+
+          t0 = performance.now();
+          const { allSoldiers, vehTargets } = this.buildCombatTargets();
+          this.vehicles.syncCombatContext(allSoldiers, this.camera.position);
+          add('buildTargets', performance.now() - t0);
+
+          t0 = performance.now();
+          this.ballistics.update(dt, allSoldiers, vehTargets, this.player.position, this.onPlayerSuppressCb, this.onPlayerShakeCb);
+          add('ballistics', performance.now() - t0);
+
+          const isZoomed = this.camera.fov < 0.72;
+          t0 = performance.now();
+          this.vehicles.update(dt, allSoldiers, this.camera.position, isZoomed);
+          add('vehicles', performance.now() - t0);
+
+          t0 = performance.now();
+          this.ai.update(dt, this.elapsedSec, this.player.position, this.player.alive && this.phase === 'PLAYING', this.player.stats.team, isZoomed, this.camera.position, false);
+          add('ai', performance.now() - t0);
+
+          t0 = performance.now();
+          if (this.phase === 'PLAYING') this.player.update(dt, vehTargets);
+          add('player', performance.now() - t0);
+
+          t0 = performance.now();
+          const activeYaw = this.player.currentVehicle ? this.player.currentVehicle.yaw : this.player.yaw;
+          this.jupiterEgg?.update(dt, this.player.position, this.camera.position, activeYaw, this.player.alive && this.phase === 'PLAYING', this.player.stats.team);
+          add('jupiter', performance.now() - t0);
+
+          t0 = performance.now();
+          const playerObj = this.conquest.update(dt, this.elapsedSec, this.cachedCombatants, this.onObjectiveCapturedCb);
+          add('conquest', performance.now() - t0);
+
+          t0 = performance.now();
+          if (this.phase === 'PLAYING') {
+            const cv = this.player.currentVehicle;
+            const incDist = cv && this.player.alive ? this.ballistics.getIncomingMissileDistance(cv.id, cv.position) : -1;
+            this.hud.updateCombatHUD(dt, this.smoothedFps, this.conquest, playerObj, this.player, this.terrain, this.destruction, this.ai, this.vehicles, this.camera, incDist, this.audio, this.remotePlayer, this.gameMode, this.duelElapsedSec);
+            if (this.jupiterEgg) this.hud.updateJupiterAnomaly(this.jupiterEgg.getHudSnapshot());
+          }
+          add('hud', performance.now() - t0);
+        }
+        const meanMs: Record<string, number> = {};
+        for (const k of Object.keys(totals)) {
+          meanMs[k] = Number((totals[k] / frames).toFixed(4));
+          maxes[k] = Number(maxes[k].toFixed(3));
+        }
+        return { frames, dt, vehBefore, vehAfter: this.vehicles.vehicles.length, meanMs, maxMs: maxes };
       },
       stepRender: (frames = 1) => {
         for (let i = 0; i < frames; i++) {

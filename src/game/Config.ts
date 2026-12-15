@@ -238,16 +238,9 @@ export interface CombatantStats {
   alive: boolean;
 }
 
-export const MAP_SIZE = 1760; // 1760m x 1760m Expanded Combined-Arms Theatres (4x area vs 880m!)
+export const MAP_SIZE = 1760;
 export const MAP_HALF = MAP_SIZE / 2;
 export const STARTING_TICKETS = 450;
-export const MATCH_DURATION_SEC = 25 * 60;
-
-export const TEAM_COLORS = {
-  US: '#38bdf8',
-  RU: '#ff5a36',
-  NEUTRAL: '#94a3b8',
-};
 
 function islandEdgeRadius(isl: IslandDef, ux: number, uz: number): number {
   const c = Math.cos(isl.rot);
@@ -1174,54 +1167,62 @@ export const AI_HELI_CEILING_LIMIT = 420;
  * - Stratosphere (~2,200m): ~0.55g reduced gravity
  * - Near-space (~4,000m+): 0.14g low-gravity space float!
  */
-export function getAltitudeGravityScale(y: number): number {
-  const t = Math.max(0, Math.min(1, (y - 350) / (JET_CEILING_LIMIT - 350)));
-  const smooth = t * t * (3 - 2 * t);
-  return 1.0 - smooth * 0.86;
+export function clamp01(v: number): number {
+  return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
-/**
- * Smooth atmospheric-to-outer-space transition factor (0 = daylight sky, 1 = pitch-black starlit space).
- */
-export function getSpaceSkyFactor(y: number): number {
-  const t = Math.max(0, Math.min(1, (y - 380) / (JET_CEILING_START - 380)));
+export function smoothstep01(v: number): number {
+  const t = v <= 0 ? 0 : v >= 1 ? 1 : v;
   return t * t * (3 - 2 * t);
 }
 
-/** Wraps an angle in radians cleanly into [-PI, PI] for unclamped 360-degree aircraft & orbital cameras. */
+export function getAltitudeGravityScale(y: number): number {
+  const smooth = smoothstep01((y - 350) / (JET_CEILING_LIMIT - 350));
+  return 1.0 - smooth * 0.86;
+}
+
+export function getSpaceSkyFactor(y: number): number {
+  return smoothstep01((y - 380) / (JET_CEILING_START - 380));
+}
+
 export function wrapAnglePi(a: number): number {
   let r = (a + Math.PI) % (Math.PI * 2);
   if (r < 0) r += Math.PI * 2;
   return r - Math.PI;
 }
 
-/**
- * Zeno's Paradox Asymptotic Map Border:
- * - Inside `startDist` from map center: 100% full speed.
- * - Moving inward back toward the battlefield: 100% full speed.
- * - Moving outward beyond `startDist`: speed smoothly decays asymptotically as remaining distance -> 0
- *   (halving remaining distance continuously halves outward velocity instead of slamming into an invisible wall!).
- */
-export function stepZenoBorderCoord(
+export interface ZenoStepResult {
+  next: number;
+  vel: number;
+  factor: number;
+}
+
+export function stepZenoBorderCoordToRef(
   coord: number,
   vel: number,
   dt: number,
   startDist: number,
-  limitDist: number
-): { next: number; vel: number; factor: number } {
+  limitDist: number,
+  out: ZenoStepResult
+): ZenoStepResult {
   const absC = Math.abs(coord);
   const sign = coord >= 0 ? 1 : -1;
   if (absC <= startDist || vel * sign <= 0) {
     const raw = coord + vel * dt;
     if (Math.abs(raw) > startDist && raw * vel > 0) {
-      // Smoothly bend entry into the Zeno zone without a single-frame overshoot
       const s = raw >= 0 ? 1 : -1;
       const overshoot = Math.abs(raw) - startDist;
       const span = Math.max(1, limitDist - startDist);
       const dampedOvershoot = span * (1 - Math.exp(-overshoot / span));
-      return { next: s * (startDist + dampedOvershoot), vel, factor: 1 };
+      out.next = s * (startDist + dampedOvershoot);
+      out.vel = vel;
+      out.factor = 1;
+      return out;
     }
-    return { next: raw, vel, factor: 1 };
+    out.next = raw;
+    out.vel = vel;
+    out.factor = 1;
+    return out;
   }
 
   const span = Math.max(1, limitDist - startDist);
@@ -1230,35 +1231,48 @@ export function stepZenoBorderCoord(
   const factor = Math.pow(ratio, 1.35);
   const dampedVel = vel * factor;
   let next = coord + dampedVel * dt;
-  // True Zeno asymptote: even at supersonic speed, step fractionally toward limitDist without ever crossing or bouncing!
   if (Math.abs(next) >= limitDist - 0.01) {
     next = coord + (sign * (limitDist - 0.005) - coord) * Math.min(0.45, Math.abs(vel) * dt * 0.25);
   }
-  return { next, vel: dampedVel, factor };
+  out.next = next;
+  out.vel = dampedVel;
+  out.factor = factor;
+  return out;
 }
 
-/**
- * Zeno's Paradox Asymptotic Altitude Ceiling:
- * - Below `startAlt` OR descending (`vel <= 0`): 100% full speed!
- * - Climbing above `startAlt`: upward velocity progressively halves as remaining headroom -> 0,
- *   smoothly approaching `limitAlt` without ever slamming into an invisible sky wall or snapping!
- */
-export function stepZenoCeiling(
+export function stepZenoBorderCoord(
+  coord: number,
+  vel: number,
+  dt: number,
+  startDist: number,
+  limitDist: number
+): ZenoStepResult {
+  return stepZenoBorderCoordToRef(coord, vel, dt, startDist, limitDist, { next: 0, vel: 0, factor: 1 });
+}
+
+export function stepZenoCeilingToRef(
   y: number,
   vel: number,
   dt: number,
   startAlt: number,
-  limitAlt: number
-): { next: number; vel: number; factor: number } {
+  limitAlt: number,
+  out: ZenoStepResult
+): ZenoStepResult {
   if (y <= startAlt || vel <= 0) {
     const raw = y + vel * dt;
     if (raw > startAlt && vel > 0) {
       const overshoot = raw - startAlt;
       const span = Math.max(1, limitAlt - startAlt);
       const dampedOvershoot = span * (1 - Math.exp(-overshoot / span));
-      return { next: startAlt + dampedOvershoot, vel, factor: 1 };
+      out.next = startAlt + dampedOvershoot;
+      out.vel = vel;
+      out.factor = 1;
+      return out;
     }
-    return { next: raw, vel, factor: 1 };
+    out.next = raw;
+    out.vel = vel;
+    out.factor = 1;
+    return out;
   }
 
   const span = Math.max(1, limitAlt - startAlt);
@@ -1270,6 +1284,19 @@ export function stepZenoCeiling(
   if (next >= limitAlt - 0.01) {
     next = y + (limitAlt - 0.005 - y) * Math.min(0.45, Math.abs(vel) * dt * 0.25);
   }
-  return { next, vel: dampedVel, factor };
+  out.next = next;
+  out.vel = dampedVel;
+  out.factor = factor;
+  return out;
+}
+
+export function stepZenoCeiling(
+  y: number,
+  vel: number,
+  dt: number,
+  startAlt: number,
+  limitAlt: number
+): ZenoStepResult {
+  return stepZenoCeilingToRef(y, vel, dt, startAlt, limitAlt, { next: 0, vel: 0, factor: 1 });
 }
 

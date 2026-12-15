@@ -376,9 +376,11 @@ export class TerrainSystem {
   public waterMat!: ShaderMaterial;
   public sunDirection = new Vector3(0.56, 0.23, 0.79).normalize();
 
-  public readonly splatRes = 512;
   public oceanTime = 0;
   private readonly gridRes = 320;
+  private readonly islandGridRes = 128;
+  private nearestIslandGrid = new Uint8Array(128 * 128);
+  private ellipseIslandGrid = new Uint8Array(128 * 128);
   private heightGrid: Float32Array;
   private splatTex: Texture | null = null;
   private causticsTex: Texture | null = null;
@@ -467,11 +469,58 @@ export class TerrainSystem {
     }
 
     this.roadSegments = this.buildRoadSegments();
+    this.buildIslandLookupGrids();
     this.buildHeightGrid();
     this.syncSkyAtmosphere();
     this.createTerrainMesh();
     this.createHorizonSkirt();
     this.createOceanWater();
+  }
+
+  private buildIslandLookupGrids(): void {
+    const res = this.islandGridRes;
+    const count = ISLAND_DEFS.length;
+    const cosRot = new Float64Array(count);
+    const sinRot = new Float64Array(count);
+    const invRx = new Float64Array(count);
+    const invRz = new Float64Array(count);
+    for (let i = 0; i < count; i++) {
+      cosRot[i] = Math.cos(ISLAND_DEFS[i].rot);
+      sinRot[i] = Math.sin(ISLAND_DEFS[i].rot);
+      invRx[i] = 1 / ISLAND_DEFS[i].rx;
+      invRz[i] = 1 / ISLAND_DEFS[i].rz;
+    }
+    const step = MAP_SIZE / res;
+    for (let gz = 0; gz < res; gz++) {
+      const z = -MAP_HALF + (gz + 0.5) * step;
+      const row = gz * res;
+      for (let gx = 0; gx < res; gx++) {
+        const x = -MAP_HALF + (gx + 0.5) * step;
+        let bestNear = 0;
+        let bestNearSq = Infinity;
+        let bestEll = 0;
+        let bestEllSq = Infinity;
+        for (let i = 0; i < count; i++) {
+          const isl = ISLAND_DEFS[i];
+          const dx = x - isl.x;
+          const dz = z - isl.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestNearSq) {
+            bestNearSq = dSq;
+            bestNear = i;
+          }
+          const lx = (dx * cosRot[i] - dz * sinRot[i]) * invRx[i];
+          const lz = (dx * sinRot[i] + dz * cosRot[i]) * invRz[i];
+          const rSq = lx * lx + lz * lz;
+          if (rSq < bestEllSq) {
+            bestEllSq = rSq;
+            bestEll = i;
+          }
+        }
+        this.nearestIslandGrid[row + gx] = bestNear;
+        this.ellipseIslandGrid[row + gx] = bestEll;
+      }
+    }
   }
 
   private buildRoadSegments(): [number, number, number, number, number][] {
@@ -483,12 +532,10 @@ export class TerrainSystem {
       const a = byId[b.from];
       const c = byId[b.to];
       if (!a || !c) continue;
-      // Island core -> bridgehead 1 -> bridgehead 2 -> island core
       segs.push([a.x, a.z, b.x1, b.z1, 5.4]);
       segs.push([b.x1, b.z1, b.x2, b.z2, 5.8]);
       segs.push([b.x2, b.z2, c.x, c.z, 5.4]);
     }
-    // HQ pier access roads linking US & RU Naval Base staging yards directly to each map's harbor pier shore end!
     const usPier = NAVAL_BERTHS.US.pier;
     const ruPier = NAVAL_BERTHS.RU.pier;
     const usShoreX = usPier.x - Math.cos(usPier.rotY) * 16;
@@ -500,40 +547,18 @@ export class TerrainSystem {
     return segs;
   }
 
-  /** Returns the nearest archipelago island definition to world (x, z). */
   public getNearestIsland(x: number, z: number): IslandDef {
-    let best = ISLAND_DEFS[0];
-    let bestD = Infinity;
-    for (let i = 0; i < ISLAND_DEFS.length; i++) {
-      const isl = ISLAND_DEFS[i];
-      const d = Math.hypot(x - isl.x, z - isl.z);
-      if (d < bestD) {
-        bestD = d;
-        best = isl;
-      }
-    }
-    return best;
+    const res = this.islandGridRes;
+    const gx = Math.max(0, Math.min(res - 1, (((x + MAP_HALF) / MAP_SIZE) * res) | 0));
+    const gz = Math.max(0, Math.min(res - 1, (((z + MAP_HALF) / MAP_SIZE) * res) | 0));
+    return ISLAND_DEFS[this.nearestIslandGrid[gz * res + gx]] ?? ISLAND_DEFS[0];
   }
 
-  /** Returns the island ID if (x, z) is on dry land of an island, or the nearest island ID otherwise. */
   public getIslandIdAt(x: number, z: number): IslandId {
-    let bestId: IslandId = ISLAND_DEFS[0].id;
-    let bestR = Infinity;
-    for (let i = 0; i < ISLAND_DEFS.length; i++) {
-      const isl = ISLAND_DEFS[i];
-      const dx = x - isl.x;
-      const dz = z - isl.z;
-      const c = Math.cos(isl.rot);
-      const s = Math.sin(isl.rot);
-      const lx = dx * c - dz * s;
-      const lz = dx * s + dz * c;
-      const r = Math.hypot(lx / isl.rx, lz / isl.rz);
-      if (r < bestR) {
-        bestR = r;
-        bestId = isl.id;
-      }
-    }
-    return bestId;
+    const res = this.islandGridRes;
+    const gx = Math.max(0, Math.min(res - 1, (((x + MAP_HALF) / MAP_SIZE) * res) | 0));
+    const gz = Math.max(0, Math.min(res - 1, (((z + MAP_HALF) / MAP_SIZE) * res) | 0));
+    return (ISLAND_DEFS[this.ellipseIslandGrid[gz * res + gx]] ?? ISLAND_DEFS[0]).id;
   }
 
   /** Returns true if open water at (x, z) is at least `minDepth` meters deep (clear of islands & shoals). */

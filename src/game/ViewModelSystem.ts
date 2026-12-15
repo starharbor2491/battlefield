@@ -247,29 +247,18 @@ export class ViewModelSystem {
     return mat;
   }
 
-  private precompileMeshesList: AbstractMesh[] = [];
-
-  /** Returns all first-person weapon rigs, optics & arm meshes for priority shader warm-up (ZERO Frame-1 invisibility!). */
-  public getPrecompileMeshes(): AbstractMesh[] {
-    return this.precompileMeshesList;
-  }
-
-  /** Preload ALL weapon rigs + combat knife + optics incrementally with event-loop yields (0 menu hitch!). */
   public async preloadAll(): Promise<void> {
-    const allMeshes: AbstractMesh[] = [...this.armMeshes, this.muzzleFlashMesh];
     let firstRig: LoadedWeaponRig | null = null;
     for (const def of Object.values(WEAPONS)) {
       const rig = this.ensureWeaponLoaded(def);
-      if (rig) {
-        if (!firstRig) firstRig = rig;
-        for (const m of rig.meshes) allMeshes.push(m);
+      if (rig && !firstRig) {
+        firstRig = rig;
       }
       await new Promise<void>((r) => setTimeout(r, 0));
     }
     if (firstRig) {
       this.positionArmsForWeapon(firstRig);
     }
-    this.precompileMeshesList = allMeshes;
   }
 
   private createMulticamTexture(): DynamicTexture {

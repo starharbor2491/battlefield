@@ -30,7 +30,9 @@ import {
   Team,
   US_CALLSIGNS,
   WEAPONS,
+  isAirVehicle,
   isNavalVehicle,
+  wrapAnglePi,
 } from './Config';
 import { ConquestMode } from './ConquestMode';
 import { DestructionSystem } from './DestructionSystem';
@@ -85,24 +87,21 @@ export interface BotAgent {
   lastProgressPos: Vector3;
   smoothDirX: number;
   smoothDirZ: number;
+  cachedSteerX: number;
+  cachedSteerZ: number;
+  hasCachedSteer: boolean;
   wallHitFrames: number;
   stridePhase: number;
 }
 
-/**
- * 47-Bot Combined-Arms Tactical Battlefield AI (16 US + 32 RU = 48 Total Combatants!):
- * - Every bot uses our real rigged, animated Mixamo Soldier.glb (`Idle`, `Walk`, `Run`)
- * - Hardware-instanced merged 3D GLB class weapons (4 draw calls total across all 47 bots!)
- * - Distinct US Multicam/Cyan-Visor vs RU Spetsnaz-Dark/Crimson-Visor military uniforms
- * - Natural squad clumping & archipelago BFS bridge routing across 7 flags A–G
- * - AI Tank Commanders, Jeep Gunners, CAS Attack Helicopter Pilots, Jet Aces & Naval Captains
- * - Staggered 4.5 Hz LOS scanning, zero-GC hot loop & far-distance skeleton throttling!
- */
 export class AISystem {
   public bots: BotAgent[] = [];
   private usSquadObj = [0, 1, 2, 3];
   private ruSquadObj = [6, 5, 4, 2, 1, 0];
   private squadReassignTimer = 0;
+  private aiFrameCounter = 0;
+  private sepCellHeads = new Int16Array(64 * 64);
+  private sepBotNext = new Int16Array(128);
   private nextBridgeTable = new Map<string, BridgeDef>();
   private muzzleMat: StandardMaterial;
   private muzzleMaster: Mesh;
@@ -749,6 +748,9 @@ export class AISystem {
       lastProgressPos: spawn.clone(),
       smoothDirX: 0,
       smoothDirZ: 1,
+      cachedSteerX: 0,
+      cachedSteerZ: 1,
+      hasCachedSteer: false,
       wallHitFrames: 0,
       stridePhase: (idx * 0.9) % (Math.PI * 2),
     };
@@ -1161,7 +1163,7 @@ export class AISystem {
       }
     }
 
-    // Precompute zero-GC per-squad infantry centroids once per tick for natural fireteam clumping
+    this.aiFrameCounter++;
     const usCentX = this.usCentX;
     const usCentZ = this.usCentZ;
     const usCentCnt = this.usCentCnt;
@@ -1174,19 +1176,55 @@ export class AISystem {
     ruCentX.fill(0);
     ruCentZ.fill(0);
     ruCentCnt.fill(0);
+    this.sepCellHeads.fill(-1);
+    if (this.sepBotNext.length < this.bots.length) {
+      this.sepBotNext = new Int16Array(Math.max(128, this.bots.length));
+    }
+
+    let enemyAliveCount = 0;
+    let friendlyAliveCount = 0;
+    let enemyAirCrewed = 0;
+    let enemySeaCrewed = 0;
+    let enemyGroundVehCrewed = 0;
+    let friendlyAirCrewed = 0;
+    let friendlySeaCrewed = 0;
+    let friendlyGroundVehCrewed = 0;
+
     for (let bi = 0; bi < this.bots.length; bi++) {
       const b = this.bots[bi];
-      if (!b.alive || b.vehicle) continue;
-      if (b.stats.team === 'US') {
-        const s = b.squadId % 4;
-        usCentX[s] += b.position.x;
-        usCentZ[s] += b.position.z;
-        usCentCnt[s]++;
-      } else {
-        const s = b.squadId % 6;
-        ruCentX[s] += b.position.x;
-        ruCentZ[s] += b.position.z;
-        ruCentCnt[s]++;
+      if (!b.alive) continue;
+      const isEn = b.stats.team === enemyTeam;
+      if (isEn) enemyAliveCount++;
+      else friendlyAliveCount++;
+      if (b.vehicle && b.vehicle.alive) {
+        const isAir = isAirVehicle(b.vehicle.type);
+        const isSea = isNavalVehicle(b.vehicle.type);
+        if (isEn) {
+          if (isAir) enemyAirCrewed++;
+          else if (isSea) enemySeaCrewed++;
+          else enemyGroundVehCrewed++;
+        } else {
+          if (isAir) friendlyAirCrewed++;
+          else if (isSea) friendlySeaCrewed++;
+          else friendlyGroundVehCrewed++;
+        }
+      } else if (!b.vehicle) {
+        if (b.stats.team === 'US') {
+          const s = b.squadId % 4;
+          usCentX[s] += b.position.x;
+          usCentZ[s] += b.position.z;
+          usCentCnt[s]++;
+        } else {
+          const s = b.squadId % 6;
+          ruCentX[s] += b.position.x;
+          ruCentZ[s] += b.position.z;
+          ruCentCnt[s]++;
+        }
+        const cx = Math.max(0, Math.min(63, ((b.position.x + 1024) * 0.03125) | 0));
+        const cz = Math.max(0, Math.min(63, ((b.position.z + 1024) * 0.03125) | 0));
+        const cell = (cz << 6) | cx;
+        this.sepBotNext[bi] = this.sepCellHeads[cell];
+        this.sepCellHeads[cell] = bi;
       }
     }
     for (let s = 0; s < 4; s++) {
@@ -1205,44 +1243,13 @@ export class AISystem {
     const cullOrigin = camPos ?? playerPos;
     const submergedCam = cullOrigin.y < -3.5;
     const botCullDist = submergedCam ? 36 : isOverview ? 75 : isZoomed ? 205 : 108;
-
-    // Count live AI vehicle crews per team once per tick so BOTH teams stay ground-focused
-    // and never swarm aircraft or boats (at most 1 AI aircraft & 1 AI naval vessel per team!).
-    let enemyAliveCount = 0;
-    let friendlyAliveCount = 0;
-    let enemyAirCrewed = 0;
-    let enemySeaCrewed = 0;
-    let enemyGroundVehCrewed = 0;
-    let friendlyAirCrewed = 0;
-    let friendlySeaCrewed = 0;
-    let friendlyGroundVehCrewed = 0;
-    for (let bi = 0; bi < this.bots.length; bi++) {
-      const b = this.bots[bi];
-      if (!b.alive) continue;
-      const isEn = b.stats.team === enemyTeam;
-      if (isEn) enemyAliveCount++;
-      else friendlyAliveCount++;
-      if (b.vehicle && b.vehicle.alive) {
-        const isAir = b.vehicle.type === 'jet' || b.vehicle.type === 'helicopter';
-        const isSea = isNavalVehicle(b.vehicle.type);
-        if (isEn) {
-          if (isAir) enemyAirCrewed++;
-          else if (isSea) enemySeaCrewed++;
-          else enemyGroundVehCrewed++;
-        } else {
-          if (isAir) friendlyAirCrewed++;
-          else if (isSea) friendlySeaCrewed++;
-          else friendlyGroundVehCrewed++;
-        }
-      }
-    }
+    const botCullDistSq = botCullDist * botCullDist;
     const maxEnemyGroundVehs = Math.max(4, Math.floor(enemyAliveCount * 0.28));
     const maxFriendlyGroundVehs = Math.max(3, Math.floor(friendlyAliveCount * 0.25));
 
     for (let bi = 0; bi < this.bots.length; bi++) {
       const bot = this.bots[bi];
       if (!bot.alive) {
-        // Only ENEMY bots respawn infinitely; dead friendly AI bots remain fallen for the match!
         if (bot.stats.team === playerTeam || !Number.isFinite(bot.respawnTimer)) {
           continue;
         }
@@ -1253,6 +1260,7 @@ export class AISystem {
           bot.hp = bot.maxHp;
           bot.isCrouching = false;
           bot.hasCachedEnemy = false;
+          bot.hasCachedSteer = false;
           bot.scanTimer = (bi % 7) * 0.03;
           bot.position.copyFrom(this.pickSpawnPos(bot.stats.team));
           bot.lastProgressPos.copyFrom(bot.position);
@@ -1269,17 +1277,23 @@ export class AISystem {
         continue;
       }
 
-      // Dynamic camera-relative zoom-aware culling: keeps drawCalls & activeMeshes well below 180 everywhere!
-      const distToPlayer = Vector3.Distance(bot.position, playerPos);
-      const distToCam = Vector3.Distance(bot.position, cullOrigin);
-      const showBot = !bot.vehicle && distToCam < botCullDist;
+      const pdx = bot.position.x - playerPos.x;
+      const pdy = bot.position.y - playerPos.y;
+      const pdz = bot.position.z - playerPos.z;
+      const distToPlayerSq = pdx * pdx + pdy * pdy + pdz * pdz;
+      const distToPlayer = Math.sqrt(distToPlayerSq);
+      const cdx = bot.position.x - cullOrigin.x;
+      const cdy = bot.position.y - cullOrigin.y;
+      const cdz = bot.position.z - cullOrigin.z;
+      const distToCamSq = cdx * cdx + cdy * cdy + cdz * cdz;
+      const showBot = !bot.vehicle && distToCamSq < botCullDistSq;
       if (bot.root.isEnabled() !== showBot) bot.root.setEnabled(showBot);
-      const showVisor = showBot && distToCam < 16;
+      const showVisor = showBot && distToCamSq < 256;
       if (bot.visorMesh && bot.visorMesh.isEnabled() !== showVisor) bot.visorMesh.setEnabled(showVisor);
-      const showGun = showBot && distToCam < 19;
+      const showGun = showBot && distToCamSq < 361;
       if (bot.gunMesh && bot.gunMesh.isEnabled() !== showGun) bot.gunMesh.setEnabled(showGun);
 
-      const shouldPauseAnim = isOverview || distToCam > 75 || !showBot;
+      const shouldPauseAnim = isOverview || distToCamSq > 5625 || !showBot;
       if (shouldPauseAnim !== bot.animPaused) {
         bot.animPaused = shouldPauseAnim;
         if (shouldPauseAnim) {
@@ -1301,8 +1315,6 @@ export class AISystem {
       if (bot.fireCooldown > 0) bot.fireCooldown -= dt;
       if (bot.rpgCooldown > 0) bot.rpgCooldown -= dt;
 
-      // Continuous AI vehicle boarding loop: bots board unmanned ground vehicles and drive off pads,
-      // while strictly capping air (<=1/team) and naval (<=1/team) crews on BOTH teams so no swarms ever form!
       const isEnemyBot = bot.stats.team === enemyTeam;
       const boardChance = isEnemyBot ? dt * 0.85 : dt * 0.55;
       if (!bot.vehicle && Math.random() < boardChance) {
@@ -1318,18 +1330,14 @@ export class AISystem {
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
           if (!v.alive || v.homeTeam !== bot.stats.team || v.driverId) continue;
-          // Never hijack an unmanned vehicle the player just bailed out of (preserves Rendezooks!)
           if (v.lastPilotId === 'player' && v.pilotLingerTimer > 0) continue;
-          // Brief 18s opening window on US HQ so player gets first pick at match start; RU deploys immediately!
           if (v.homeTeam === 'US' && elapsedSec < 18) continue;
 
-          const isAir = v.type === 'jet' || v.type === 'helicopter';
+          const isAir = isAirVehicle(v.type);
           const isSea = isNavalVehicle(v.type);
           if (isAir) {
-            // Hard cap: max 1 AI aircraft per team, rare boarding
             if (teamAirCrewed >= 1 || teamAlive < 8 || Math.random() > 0.10) continue;
           } else if (isSea) {
-            // Hard cap: max 1 AI naval vessel per team, rare boarding
             if (teamSeaCrewed >= 1 || teamAlive < 8 || Math.random() > 0.10) continue;
           } else {
             if (teamGroundCrewed >= teamMaxGround) continue;
@@ -1337,7 +1345,6 @@ export class AISystem {
 
           const dist = Vector3.Distance(bot.position, v.position);
           const maxBoardRange = isAir || isSea ? 105 : 88;
-          // Strongly prefer ground armor/jeeps over air/sea on both teams
           const score = isAir || isSea ? dist + 140 : dist;
           if (dist < maxBoardRange && score < bestScore) {
             bestScore = score;
@@ -1349,7 +1356,7 @@ export class AISystem {
           bestVeh.team = bot.stats.team;
           bot.vehicle = bestVeh;
           bot.root.setEnabled(false);
-          const isAir = bestVeh.type === 'jet' || bestVeh.type === 'helicopter';
+          const isAir = isAirVehicle(bestVeh.type);
           const isSea = isNavalVehicle(bestVeh.type);
           if (isEnemyBot) {
             if (isAir) enemyAirCrewed++;
@@ -1366,11 +1373,10 @@ export class AISystem {
         }
       }
 
-      // Staggered ~4.5 Hz enemy visibility & terrain/AABB LOS scan
       this.tmpEye.set(bot.position.x, bot.position.y + (bot.vehicle ? 2.6 : 1.5), bot.position.z);
       bot.scanTimer -= dt;
       if (bot.scanTimer <= 0) {
-        bot.scanTimer = 0.20 + (bi % 5) * 0.015;
+        bot.scanTimer = 0.22 + (bi % 5) * 0.018;
         let found = false;
         let bestDist = bot.vehicle
           ? bot.vehicle.type === 'jet'
@@ -1381,27 +1387,36 @@ export class AISystem {
             ? 180
             : 145
           : 100;
+        let bestDistSq = bestDist * bestDist;
 
         if (playerAlive && bot.stats.team !== playerTeam) {
-          if (distToPlayer < bestDist) {
+          if (distToPlayerSq < bestDistSq) {
             this.tmpTargetEye.set(playerPos.x, playerPos.y + 1.05, playerPos.z);
             if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
               bestDist = distToPlayer;
+              bestDistSq = distToPlayerSq;
               bot.cachedEnemyPos.copyFrom(this.tmpTargetEye);
               found = true;
             }
           }
         }
 
+        const bx = bot.position.x;
+        const by = bot.position.y;
+        const bz = bot.position.z;
         for (let oi = 0; oi < this.bots.length; oi++) {
           const other = this.bots[oi];
           if (!other.alive || other.stats.team === bot.stats.team) continue;
-          const d = Vector3.Distance(bot.position, other.position);
-          if (d < bestDist) {
+          const odx = other.position.x - bx;
+          const ody = other.position.y - by;
+          const odz = other.position.z - bz;
+          const dSq = odx * odx + ody * ody + odz * odz;
+          if (dSq < bestDistSq) {
             const aimY = other.vehicle ? 2.2 : other.isCrouching ? 0.78 : 1.05;
             this.tmpTargetEye.set(other.position.x, other.position.y + aimY, other.position.z);
             if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
-              bestDist = d;
+              bestDistSq = dSq;
+              bestDist = Math.sqrt(dSq);
               bot.cachedEnemyPos.copyFrom(this.tmpTargetEye);
               found = true;
             }
@@ -1537,7 +1552,7 @@ export class AISystem {
           if (v.hasLiftedOff && jetTargetPos) {
             const realDist = Vector3.Distance(v.position, jetTargetPos);
             const toTgtYaw = Math.atan2(jetTargetPos.x - v.position.x, jetTargetPos.z - v.position.z);
-            const angleToTgt = Math.abs(Math.atan2(Math.sin(toTgtYaw - v.yaw), Math.cos(toTgtYaw - v.yaw)));
+            const angleToTgt = Math.abs(wrapAnglePi(toTgtYaw - v.yaw));
             if (realDist > 92) {
               desiredYaw = toTgtYaw;
               desiredAlt = isAirTarget
@@ -1592,7 +1607,6 @@ export class AISystem {
         }
 
         if (v.type === 'helicopter') {
-          // Sweeping CAS Attack Helicopter patrol orbit across the 1760m theater!
           if (v.cmCooldown <= 0) {
             const incD = this.ballistics.getIncomingMissileDistance(v.id, v.position);
             if (incD > 0 && incD < 95) {
@@ -1630,7 +1644,7 @@ export class AISystem {
               : heliTargetVehPos
               ? Math.atan2(heliTargetVehPos.x - v.position.x, heliTargetVehPos.z - v.position.z)
               : Math.atan2(dxH, dzH);
-          const diffH = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
+          const diffH = wrapAnglePi(desiredYaw - v.yaw);
           const yawIn = Math.max(-1, Math.min(1, diffH * 1.4));
           this.vehicles.flyHelicopter(v, dt, 0.72, yawIn, climb, 0.12);
           if (heliTargetVehPos && heliTargetVehId && v.secondaryCooldown <= 0 && v.rocketsAmmo > 0 && Math.abs(diffH) < 0.48 && Math.random() < 0.45) {
@@ -1667,7 +1681,6 @@ export class AISystem {
         }
 
         if (isNavalVehicle(v.type)) {
-          // AI Naval Captain: navigates deep shipping channels around islands & under bridges on the active map!
           const mapWps = ACTIVE_MAP.navalWaypoints;
           const wp = mapWps[bot.navalWaypointIdx % mapWps.length];
           const dxW = wp[0] - v.position.x;
@@ -1676,34 +1689,21 @@ export class AISystem {
             bot.navalWaypointIdx = (bot.navalWaypointIdx + 1) % mapWps.length;
           }
           const desiredYaw = Math.atan2(dxW, dzW);
-          const diffW = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
+          const diffW = wrapAnglePi(desiredYaw - v.yaw);
           let steer = Math.max(-1, Math.min(1, diffW * 1.45));
           let throttle = Math.abs(diffW) > 1.25 ? 0.35 : 0.78;
 
-          // Deep-water + bridge/harbor-pier OBB feeler probes so AI vessels steer cleanly through central bridge channels!
           const probeLen = v.type === 'warship' ? 36 : v.type === 'submarine' ? 32 : 22;
           const minDraft = v.type === 'patrol_boat' ? 2.0 : 4.2;
           const waterlineY = this.terrain.waterLevel - v.subDepth;
-          const isWaterPathClear = (yawProbe: number): boolean => {
-            const px = v.position.x + Math.sin(yawProbe) * probeLen;
-            const pz = v.position.z + Math.cos(yawProbe) * probeLen;
-            if (!this.terrain.isNavigableWater(px, pz, minDraft)) return false;
-            const midX = v.position.x + Math.sin(yawProbe) * (probeLen * 0.55);
-            const midZ = v.position.z + Math.cos(yawProbe) * (probeLen * 0.55);
-            if (!this.destruction.isOBBClear(midX, waterlineY, midZ, v.height, v.halfWidth + 2.4, v.halfLength * 0.68, yawProbe, true)) {
-              return false;
-            }
-            return this.destruction.isOBBClear(px, waterlineY, pz, v.height, v.halfWidth + 2.4, v.halfLength * 0.68, yawProbe, true);
-          };
-          const frontClear = isWaterPathClear(v.yaw);
+          const frontClear = this.isNavalPathClear(v, v.yaw, probeLen, minDraft, waterlineY);
           if (!frontClear) {
-            const leftClear = isWaterPathClear(v.yaw - 0.68);
-            const rightClear = isWaterPathClear(v.yaw + 0.68);
+            const leftClear = this.isNavalPathClear(v, v.yaw - 0.68, probeLen, minDraft, waterlineY);
+            const rightClear = this.isNavalPathClear(v, v.yaw + 0.68, probeLen, minDraft, waterlineY);
             steer = rightClear && !leftClear ? 1.0 : leftClear && !rightClear ? -1.0 : bot.vehRecoverSteer;
             throttle = !leftClear && !rightClear ? -0.55 : 0.35;
           }
 
-          // Smooth ship-to-ship collision avoidance so friendly/enemy AI Warships, Patrol Boats & Submarines never overlap!
           const allVehsNav = this.vehicles.vehicles;
           const sinH = Math.sin(v.yaw);
           const cosH = Math.cos(v.yaw);
@@ -1732,7 +1732,6 @@ export class AISystem {
           let ascendSub = false;
           let diveSub = false;
           if (v.type === 'submarine') {
-            // Cycle smoothly between periscope patrol (-3.6m) and stealth deep cruise (-9.5m)
             const desiredSubDepth = Math.sin(elapsedSec * 0.14 + bi) > 0.1 ? 3.6 : 9.5;
             if (v.subDepth < desiredSubDepth - 0.5) diveSub = true;
             else if (v.subDepth > desiredSubDepth + 0.5) ascendSub = true;
@@ -1740,7 +1739,6 @@ export class AISystem {
 
           this.vehicles.driveNavalVessel(v, dt, throttle, steer, ascendSub, diveSub);
 
-          // Target nearest enemy naval craft or visible shore enemy
           let hasShipTarget = false;
           let targetDist = v.type === 'warship' ? 210 : 175;
           const vehs = this.vehicles.vehicles;
@@ -1805,7 +1803,6 @@ export class AISystem {
         if (distObj < 20) this.pickNextObjective(bot);
 
         this.getArchipelagoRouteTarget(v.position, this.tmpObjDest, this.tmpNav, true);
-        // Coastal shoreline guardrail: if NOT on a bridge deck and 9.5m ahead drops into ocean, pull back toward island center!
         const walkNow = this.terrain.getWalkableHeightToRef(v.position.x, v.position.y, v.position.z, this.tmpWalkSurfA);
         if (!walkNow.onBridge) {
           const lookX = v.position.x + Math.sin(v.yaw) * 9.5;
@@ -1819,7 +1816,7 @@ export class AISystem {
         const navDx = this.tmpNav.x - v.position.x;
         const navDz = this.tmpNav.z - v.position.z;
         const desiredYaw = Math.atan2(navDx, navDz);
-        const diff = Math.atan2(Math.sin(desiredYaw - v.yaw), Math.cos(desiredYaw - v.yaw));
+        const diff = wrapAnglePi(desiredYaw - v.yaw);
         let steer = Math.max(-1, Math.min(1, diff * 1.8));
         let throttle = distObj > 16 ? (Math.abs(diff) > 1.1 ? 0.25 : 0.85) : 0;
 
@@ -2066,9 +2063,22 @@ export class AISystem {
           }
         }
         const walkSurfNow = this.terrain.getWalkableHeightToRef(bot.position.x, bot.position.y, bot.position.z, this.tmpWalkSurfA);
-        this.computeInfantryAvoidanceSteer(bot, this.tmpNav, walkSurfNow.onBridge, this.tmpMove);
+        const needFreshSteer =
+          !bot.hasCachedSteer ||
+          distToCamSq <= 8100 ||
+          bot.avoidTimer > 0 ||
+          bot.wallHitFrames > 0 ||
+          walkSurfNow.onBridge ||
+          ((this.aiFrameCounter + bi) % 3 === 0);
+        if (needFreshSteer) {
+          this.computeInfantryAvoidanceSteer(bot, this.tmpNav, walkSurfNow.onBridge, this.tmpMove);
+          bot.cachedSteerX = this.tmpMove.x;
+          bot.cachedSteerZ = this.tmpMove.z;
+          bot.hasCachedSteer = true;
+        } else {
+          this.tmpMove.set(bot.cachedSteerX, 0, bot.cachedSteerZ);
+        }
 
-        // Smooth heading blend so bots glide gracefully around corners instead of snapping!
         const blend = Math.min(1, dt * 10.5);
         bot.smoothDirX += (this.tmpMove.x - bot.smoothDirX) * blend;
         bot.smoothDirZ += (this.tmpMove.z - bot.smoothDirZ) * blend;
@@ -2082,28 +2092,42 @@ export class AISystem {
         this.switchAnim(bot, 'run');
       }
 
-      // Apply squad separation repulsion BEFORE wall resolution so squadmates can NEVER push each other into walls!
+      // O(1) spatial-cell squad separation repulsion (checks only 3x3 neighboring 32m cells instead of all bots!)
       let sepX = 0;
       let sepZ = 0;
       const minSep = 1.25;
       const minSepSq = minSep * minSep;
-      for (let oi = 0; oi < this.bots.length; oi++) {
-        if (oi === bi) continue;
-        const ob = this.bots[oi];
-        if (!ob.alive || ob.vehicle) continue;
-        const sdx = bot.position.x - ob.position.x;
-        const sdz = bot.position.z - ob.position.z;
-        const dSq = sdx * sdx + sdz * sdz;
-        if (dSq < minSepSq) {
-          const d = Math.sqrt(dSq);
-          const push = (minSep - d) * Math.min(0.65, dt * 6.0);
-          if (d > 0.001) {
-            sepX += (sdx / d) * push;
-            sepZ += (sdz / d) * push;
-          } else {
-            const ang = (bi * 2.39996) % (Math.PI * 2);
-            sepX += Math.cos(ang) * push;
-            sepZ += Math.sin(ang) * push;
+      const pushScale = Math.min(0.65, dt * 6.0);
+      const bCellX = Math.max(0, Math.min(63, ((bot.position.x + 1024) * 0.03125) | 0));
+      const bCellZ = Math.max(0, Math.min(63, ((bot.position.z + 1024) * 0.03125) | 0));
+      const zMin = bCellZ > 0 ? bCellZ - 1 : 0;
+      const zMax = bCellZ < 63 ? bCellZ + 1 : 63;
+      const xMin = bCellX > 0 ? bCellX - 1 : 0;
+      const xMax = bCellX < 63 ? bCellX + 1 : 63;
+      for (let cz = zMin; cz <= zMax; cz++) {
+        const rowOff = cz << 6;
+        for (let cx = xMin; cx <= xMax; cx++) {
+          let oi = this.sepCellHeads[rowOff | cx];
+          while (oi !== -1) {
+            if (oi !== bi) {
+              const ob = this.bots[oi];
+              const sdx = bot.position.x - ob.position.x;
+              const sdz = bot.position.z - ob.position.z;
+              const dSq = sdx * sdx + sdz * sdz;
+              if (dSq < minSepSq) {
+                const d = Math.sqrt(dSq);
+                const push = (minSep - d) * pushScale;
+                if (d > 0.001) {
+                  sepX += (sdx / d) * push;
+                  sepZ += (sdz / d) * push;
+                } else {
+                  const ang = (bi * 2.39996) % (Math.PI * 2);
+                  sepX += Math.cos(ang) * push;
+                  sepZ += Math.sin(ang) * push;
+                }
+              }
+            }
+            oi = this.sepBotNext[oi];
           }
         }
       }
@@ -2136,6 +2160,7 @@ export class AISystem {
 
       if (res.hit && wantsMove) {
         bot.wallHitFrames++;
+        bot.hasCachedSteer = false;
         if (inCombat) {
           // Bounce strafe away from wall immediately
           bot.strafeDir *= -1;
@@ -2408,5 +2433,25 @@ export class AISystem {
 
     // 2. Exact OBB raycast against all active building/wall/parapet/barrier colliders
     return this.destruction.raycastColliders(from, to) < 0;
+  }
+
+  private isNavalPathClear(
+    v: VehicleInstance,
+    yawProbe: number,
+    probeLen: number,
+    minDraft: number,
+    waterlineY: number
+  ): boolean {
+    const sinP = Math.sin(yawProbe);
+    const cosP = Math.cos(yawProbe);
+    const px = v.position.x + sinP * probeLen;
+    const pz = v.position.z + cosP * probeLen;
+    if (!this.terrain.isNavigableWater(px, pz, minDraft)) return false;
+    const midX = v.position.x + sinP * (probeLen * 0.55);
+    const midZ = v.position.z + cosP * (probeLen * 0.55);
+    if (!this.destruction.isOBBClear(midX, waterlineY, midZ, v.height, v.halfWidth + 2.4, v.halfLength * 0.68, yawProbe, true)) {
+      return false;
+    }
+    return this.destruction.isOBBClear(px, waterlineY, pz, v.height, v.halfWidth + 2.4, v.halfLength * 0.68, yawProbe, true);
   }
 }

@@ -2,7 +2,6 @@ import {
   Color3,
   Color4,
   DynamicTexture,
-  FresnelParameters,
   Matrix,
   Mesh,
   MeshBuilder,
@@ -47,8 +46,6 @@ interface PooledDebris {
 }
 
 interface PooledShockwave {
-  dome: Mesh;
-  domeMat: StandardMaterial;
   ring: Mesh;
   ringMat: StandardMaterial;
   age: number;
@@ -217,6 +214,7 @@ export class VFXSystem {
     this.debrisMaster.material = this.debrisMat;
     this.debrisMaster.isPickable = false;
     this.debrisMaster.alwaysSelectAsActiveMesh = true;
+    this.debrisMaster.doNotSyncBoundingInfo = true;
     this.debrisMaster.thinInstanceSetBuffer('matrix', this.debrisMatrices, 16, false);
     this.debrisMaster.thinInstanceSetBuffer('color', this.debrisColors, 4, false);
     this.debrisMaster.thinInstanceCount = 0;
@@ -261,6 +259,7 @@ export class VFXSystem {
     this.rubbleMaster.isPickable = false;
     this.rubbleMaster.receiveShadows = true;
     this.rubbleMaster.alwaysSelectAsActiveMesh = true;
+    this.rubbleMaster.doNotSyncBoundingInfo = true;
     this.rubbleMaster.thinInstanceSetBuffer('matrix', this.rubbleMatrices, 16, false);
     this.rubbleMaster.thinInstanceSetBuffer('color', this.rubbleColors, 4, false);
     this.rubbleMaster.thinInstanceCount = 0;
@@ -292,30 +291,7 @@ export class VFXSystem {
       this.lightPool.push({ light, age: 0, maxAge: 0.34, initialIntensity: 0, active: false });
     }
 
-    // Pre-allocate 4 pooled supersonic blast shockwave domes (rim-only Fresnel Mach halo!) + ground Mach-stem rings (0 draw calls when idle!)
     for (let i = 0; i < 4; i++) {
-      const domeMat = new StandardMaterial(`vfx_shock_dome_mat_${i}`, this.scene);
-      domeMat.disableLighting = true;
-      domeMat.emissiveColor = new Color3(1.0, 0.88, 0.72);
-      domeMat.diffuseColor = Color3.Black();
-      domeMat.alpha = 0;
-      domeMat.alphaMode = 1; // Additive Mach condensation rim (black center = 100% transparent!)
-      domeMat.backFaceCulling = true;
-      domeMat.disableDepthWrite = true;
-      const fres = new FresnelParameters();
-      fres.isEnabled = true;
-      fres.bias = 0.0;
-      fres.power = 0.28;
-      fres.leftColor = Color3.White(); // Glancing shockwave rim
-      fres.rightColor = Color3.Black(); // Crystal-clear interior facing camera
-      domeMat.emissiveFresnelParameters = fres;
-
-      const dome = MeshBuilder.CreateSphere(`vfx_shock_dome_${i}`, { diameter: 2.0, segments: 16 }, this.scene);
-      dome.material = domeMat;
-      dome.isPickable = false;
-      dome.renderingGroupId = 1;
-      dome.setEnabled(false);
-
       const ringMat = new StandardMaterial(`vfx_shock_ring_mat_${i}`, this.scene);
       ringMat.disableLighting = true;
       ringMat.emissiveTexture = this.shockRingTex;
@@ -332,8 +308,6 @@ export class VFXSystem {
       ring.setEnabled(false);
 
       this.shockPool.push({
-        dome,
-        domeMat,
         ring,
         ringMat,
         age: 0,
@@ -389,6 +363,7 @@ export class VFXSystem {
     this.skidMaster.material = this.skidMat;
     this.skidMaster.isPickable = false;
     this.skidMaster.alwaysSelectAsActiveMesh = true;
+    this.skidMaster.doNotSyncBoundingInfo = true;
     this.skidMaster.thinInstanceSetBuffer('matrix', this.skidMatrices, 16, false);
     this.skidMaster.thinInstanceSetBuffer('color', this.skidColors, 4, false);
     this.skidMaster.thinInstanceCount = 0;
@@ -1075,9 +1050,7 @@ export class VFXSystem {
       const s = this.shockPool[i];
       s.active = false;
       s.age = 0;
-      s.domeMat.alpha = 0;
       s.ringMat.alpha = 0;
-      s.dome.setEnabled(false);
       s.ring.setEnabled(false);
     }
     this.shockCursor = 0;
@@ -1164,7 +1137,6 @@ export class VFXSystem {
       sw.maxAge = isDeath ? 0.45 : 0.22;
       sw.maxRadius = Math.min(78, (isDeath ? 15.5 : 6.2) * s);
       sw.isWater = true;
-      sw.dome.setEnabled(false);
       sw.ring.position.set(pos.x, pos.y + 0.18, pos.z);
       sw.ring.rotation.y = Math.random() * Math.PI * 2;
       sw.ring.scaling.set(0.8, 1.0, 0.8);
@@ -1774,7 +1746,6 @@ export class VFXSystem {
       sw.age += dt;
       if (sw.age >= sw.maxAge) {
         sw.active = false;
-        sw.dome.setEnabled(false);
         sw.ring.setEnabled(false);
         continue;
       }
