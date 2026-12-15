@@ -78,8 +78,9 @@ def main() -> None:
     url = args.url
     if not url:
         port = find_free_port()
+        vite_bin = str(ROOT / "node_modules" / ".bin" / "vite")
         srv = subprocess.Popen(
-            ["npx", "vite", "preview", "--port", str(port), "--host", "127.0.0.1", "--strictPort"],
+            [vite_bin, "preview", "--port", str(port), "--host", "127.0.0.1", "--strictPort"],
             cwd=str(ROOT),
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,

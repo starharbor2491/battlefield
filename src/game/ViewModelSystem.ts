@@ -29,6 +29,7 @@ interface LoadedWeaponRig {
   rightGrip: Vector3;
   meshes: AbstractMesh[];
   adsOnlyShroud?: AbstractMesh | null;
+  shadersReady?: boolean;
 }
 
 /**
@@ -64,9 +65,11 @@ export class ViewModelSystem {
   private knifeSwingHeavy = false;
   private knifeSwingCombo = 0;
   private quickKnifeActive = false;
+  private hitstopTimer = 0;
 
   private armsRoot: TransformNode;
   private armMeshes: AbstractMesh[] = [];
+  private armsShadersReady = false;
   private lHandNode!: TransformNode;
   private lWristMesh!: Mesh;
   private lForearmMesh!: Mesh;
@@ -96,15 +99,29 @@ export class ViewModelSystem {
     this.muzzleFlashMesh.parent = this.weaponPivot;
     this.muzzleFlashMesh.setEnabled(false);
 
-    // Pre-build the procedural M9 Bayonet combat knife (<1ms, zero GLB wait) & warm its PBR materials asynchronously
+    // Pre-build the procedural M9 Bayonet combat knife (<1ms, zero GLB wait) & warm arm + knife PBR shaders during MENU
     const knifeRig = this.buildCombatKnifeRig(WEAPONS.knife);
     const warmedMats = new Set<Material>();
+    const armWarmups: Promise<void>[] = [];
+    for (const m of this.armMeshes) {
+      if (m instanceof Mesh && m.material && !warmedMats.has(m.material)) {
+        warmedMats.add(m.material);
+        armWarmups.push(m.material.forceCompilationAsync(m).catch(() => {}));
+      }
+    }
+    void Promise.all(armWarmups).then(() => {
+      this.armsShadersReady = true;
+    });
+    const knifeWarmups: Promise<void>[] = [];
     for (const m of knifeRig.meshes) {
       if (m instanceof Mesh && m.material && !warmedMats.has(m.material)) {
         warmedMats.add(m.material);
-        void m.material.forceCompilationAsync(m).catch(() => {});
+        knifeWarmups.push(m.material.forceCompilationAsync(m).catch(() => {}));
       }
     }
+    void Promise.all(knifeWarmups).then(() => {
+      knifeRig.shadersReady = true;
+    });
   }
 
   /** Creates a crisp illuminated 3D mil-dot crosshair reticle for the hollowed M98B 3D sniper scope tube */
@@ -1747,9 +1764,45 @@ export class ViewModelSystem {
       rightGrip,
       meshes: collectedMeshes,
       adsOnlyShroud,
+      shadersReady: false,
     };
+    const warmedMats = new Set<Material>();
+    const warmups: Promise<void>[] = [];
+    for (const m of collectedMeshes) {
+      if (m instanceof Mesh && m.material && !warmedMats.has(m.material)) {
+        warmedMats.add(m.material);
+        warmups.push(m.material.forceCompilationAsync(m).catch(() => {}));
+      }
+    }
+    if (warmups.length === 0) {
+      rig.shadersReady = true;
+    } else {
+      void Promise.all(warmups).then(() => {
+        rig.shadersReady = true;
+      });
+    }
     this.weapons.set(def.id, rig);
     return rig;
+  }
+
+  private isRigDisplayReady(rig: LoadedWeaponRig | undefined): boolean {
+    if (!rig) return false;
+    if (rig.shadersReady && this.armsShadersReady) return true;
+    for (let i = 0; i < rig.meshes.length; i++) {
+      const m = rig.meshes[i];
+      if (m.material && m.subMeshes && m.subMeshes.length > 0 && !m.material.isReadyForSubMesh(m, m.subMeshes[0], false)) {
+        return false;
+      }
+    }
+    rig.shadersReady = true;
+    for (let i = 0; i < this.armMeshes.length; i++) {
+      const m = this.armMeshes[i];
+      if (m.material && m.subMeshes && m.subMeshes.length > 0 && !m.material.isReadyForSubMesh(m, m.subMeshes[0], false)) {
+        return false;
+      }
+    }
+    this.armsShadersReady = true;
+    return true;
   }
 
   public equip(def: WeaponDef): void {
@@ -1766,13 +1819,17 @@ export class ViewModelSystem {
       this.positionArmsForWeapon(rig);
       this.muzzleFlashMesh.position.copyFrom(rig.muzzleOffset);
       this.weaponPivot.position.copyFrom(rig.hipPos);
+      this.armsRoot.setEnabled(this.visible && this.isRigDisplayReady(rig));
+    } else {
+      this.armsRoot.setEnabled(false);
     }
     this.recoilPitch = -0.12;
   }
 
   public setVisible(v: boolean): void {
     this.visible = v;
-    this.armsRoot.setEnabled(v);
+    const activeRig = this.currentWeaponId ? this.weapons.get(this.currentWeaponId) : undefined;
+    this.armsRoot.setEnabled(v && this.isRigDisplayReady(activeRig));
     for (const [id, w] of this.weapons) {
       w.root.setEnabled(v && id === this.currentWeaponId);
       if (!v && w.adsOnlyShroud) w.adsOnlyShroud.setEnabled(false);
@@ -1813,6 +1870,7 @@ export class ViewModelSystem {
         if (w.adsOnlyShroud) w.adsOnlyShroud.setEnabled(false);
       }
       this.positionArmsForWeapon(knifeRig);
+      this.armsRoot.setEnabled(this.visible && this.isRigDisplayReady(knifeRig));
       this.muzzleFlashMesh.setEnabled(false);
     }
 
@@ -1829,6 +1887,12 @@ export class ViewModelSystem {
 
   private tmpBasePos = new Vector3();
 
+  public triggerHitstop(durationSec: number): void {
+    if (durationSec > 0) {
+      this.hitstopTimer = Math.max(this.hitstopTimer, Math.min(0.12, durationSec));
+    }
+  }
+
   public update(
     dt: number,
     moveSpeed: number,
@@ -1840,7 +1904,6 @@ export class ViewModelSystem {
     if (!this.visible || !this.currentWeaponId) return;
     let rig = this.weapons.get(this.currentWeaponId);
     if (!rig) {
-      // Lazily hydrate weapon rig the moment its background GLB stream completes!
       const def = WEAPONS[this.currentWeaponId];
       if (def) {
         rig = this.ensureWeaponLoaded(def) ?? undefined;
@@ -1848,9 +1911,22 @@ export class ViewModelSystem {
           rig.root.setEnabled(this.visible);
           this.positionArmsForWeapon(rig);
           this.muzzleFlashMesh.position.copyFrom(rig.muzzleOffset);
+          this.weaponPivot.position.copyFrom(rig.hipPos);
         }
       }
-      if (!rig) return;
+      if (!rig) {
+        if (this.armsRoot.isEnabled()) this.armsRoot.setEnabled(false);
+        return;
+      }
+    }
+    const wantArms = this.visible && this.isRigDisplayReady(rig);
+    if (this.armsRoot.isEnabled() !== wantArms) {
+      this.armsRoot.setEnabled(wantArms);
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
     }
 
     const isKnife = this.currentWeaponId === 'knife';

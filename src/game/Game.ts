@@ -18,6 +18,7 @@ import {
 import { AISystem, BotAgent } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
+import { IMPACT_FEEDBACK_PROFILES, ImpactFeedbackTier } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
@@ -438,6 +439,7 @@ export class BattlefieldGame {
           this.player.addScore(scoreBonus);
           this.hud.showHitmarker(isBoss, true);
           this.audio.playHitmarker(isBoss, true);
+          this.triggerImpactFeedback(isBoss ? 'boss' : 'vehicle');
           const enemyTeam: Team = this.player.stats.team === 'US' ? 'RU' : 'US';
           this.hud.pushKillFeed(this.player.stats.name, this.player.stats.team, keiName, enemyTeam, weaponName, isBoss);
           this.hud.pushScoreEvent(
@@ -509,6 +511,7 @@ export class BattlefieldGame {
       if (killed) {
         this.player.addScore(25);
         this.hud.pushScoreEvent('ROADKILL BONUS', 25, true);
+        this.triggerImpactFeedback('roadkill');
       }
     };
     this.vfx.onBlastFlash = (pos, scale) => {
@@ -1791,8 +1794,19 @@ export class BattlefieldGame {
       this.player.stats.kills++;
       this.player.addScore(headshot ? 125 : 100);
       this.hud.pushScoreEvent(headshot ? 'HEADSHOT ELIMINATION' : 'ENEMY KILLED', headshot ? 125 : 100, true);
+      const upperWpn = weaponName.toUpperCase();
+      if (upperWpn.includes('KNIFE') || upperWpn.includes('BAYONET')) {
+        this.triggerImpactFeedback('knife');
+      } else if (headshot) {
+        this.triggerImpactFeedback('headshot');
+      }
     }
   };
+  private triggerImpactFeedback(tier: ImpactFeedbackTier): void {
+    const profile = IMPACT_FEEDBACK_PROFILES[tier];
+    this.player.triggerImpactPunch(profile.hitstopSec, profile.fovPunchDeg, profile.shake);
+    this.hud.triggerImpactFrame(tier);
+  }
   private readonly onPlayerHitBotCb = (_bot: BotAgent, _dmg: number, headshot: boolean, killed: boolean) => {
     this.hud.showHitmarker(headshot, killed);
     this.audio.playHitmarker(headshot, killed);
@@ -1838,6 +1852,9 @@ export class BattlefieldGame {
       const killed = veh.hp <= 0;
       this.hud.showHitmarker(isCrit, killed);
       this.audio.playHitmarker(isCrit, killed);
+      if (killed) {
+        this.triggerImpactFeedback('vehicle');
+      }
       if (isRivalVeh && this.p2p.isConnected()) {
         const dist = Math.round(Vector3.Distance(this.player.position, veh.position));
         this.p2p.send(
@@ -2300,6 +2317,12 @@ export class BattlefieldGame {
           pitch: Number(this.player.pitch.toFixed(4)),
           hp: Math.round(this.player.hp),
           grounded: this.player.grounded,
+          coyoteTimer: Number(this.player.coyoteTimer.toFixed(4)),
+          jumpBufferTimer: Number(this.player.jumpBufferTimer.toFixed(4)),
+          coyoteJumpCount: this.player.coyoteJumpCount,
+          bufferedJumpCount: this.player.bufferedJumpCount,
+          hitstopCount: this.player.hitstopCount,
+          impactFrameCount: this.hud.impactFrameCount,
           isAds: this.player.isAds,
           isAdsToggled: this.player.isAdsToggled,
           isCrouching: this.player.isCrouching,
@@ -2477,6 +2500,10 @@ export class BattlefieldGame {
         this.player.pitch = pitch;
         this.vehicles.refreshVisibility(this.player.position, this.camera.fov < 0.72);
         this.world.updateDistanceCulling(this.player.position);
+      },
+      liftPlayerForTest: (dy: number) => {
+        this.player.position.y += dy;
+        this.player.velocity.y = 0;
       },
       healPlayer: () => {
         this.deathRecapTimer = 0;
@@ -2708,6 +2735,8 @@ export class BattlefieldGame {
       },
       resetMatch: () => this.resetMatch(),
       switchMap: (mapId: MapId) => this.switchMap(mapId),
+      pressJump: () => this.player.queueJumpPress(),
+      triggerImpactFeedback: (tier: ImpactFeedbackTier) => this.triggerImpactFeedback(tier),
       getActiveMapId: () => this.activeMapId,
       getEnemyAccuracyAudit: () => ({
         enemyShotsTotal: this.ai.enemyShotsTotal,

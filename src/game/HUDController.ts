@@ -1,6 +1,7 @@
 import { Camera, Matrix, Ray, Scene, Vector3, Viewport } from './babylon';
 import { AISystem } from './AISystem';
 import { AudioManager } from './AudioManager';
+import { IMPACT_FEEDBACK_PROFILES, ImpactFeedbackTier } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
@@ -99,6 +100,7 @@ export class HUDController {
   private damageVig = document.getElementById('damage-vignette')!;
   private suppressVig = document.getElementById('suppression-vignette')!;
   private flashOverlay = document.getElementById('flash-overlay')!;
+  private impactFrameOverlay = document.getElementById('impact-frame-overlay')!;
 
   private minimapCanvas = document.getElementById('minimap-canvas') as HTMLCanvasElement;
   private minimapCtx = this.minimapCanvas.getContext('2d')!;
@@ -110,6 +112,10 @@ export class HUDController {
   private bannerTimer = 0;
   private bannerPriorityActive = false;
   private concussionFlash = 0;
+  private impactFrameTimer = 0;
+  private impactFrameDur = 0.06;
+  private lastImpactOp = '0';
+  public impactFrameCount = 0;
   private rwrAudioTimer = 0;
   private deathRecapActive = false;
   private compassTapeEl = document.getElementById('compass-tape')!;
@@ -1122,6 +1128,23 @@ export class HUDController {
     this.concussionFlash = Math.max(this.concussionFlash, Math.min(0.72, strength * 0.65));
   }
 
+  public triggerImpactFrame(tier: ImpactFeedbackTier): void {
+    const tierClasses: Record<ImpactFeedbackTier, string> = {
+      headshot: 'impact-headshot',
+      knife: 'impact-knife',
+      roadkill: 'impact-roadkill',
+      vehicle: 'impact-vehicle',
+      boss: 'impact-boss',
+    };
+    const profile = IMPACT_FEEDBACK_PROFILES[tier];
+    this.impactFrameOverlay.className = tierClasses[tier];
+    this.impactFrameDur = profile.impactFrameSec;
+    this.impactFrameTimer = profile.impactFrameSec;
+    this.lastImpactOp = '1';
+    this.impactFrameOverlay.style.opacity = '1';
+    this.impactFrameCount++;
+  }
+
   public showDeathRecap(recap: DeathRecapInfo, durationSec = 2.6): void {
     this.deathRecapActive = true;
     const e = this.el;
@@ -1259,6 +1282,11 @@ export class HUDController {
       if (this.lastFlashOp !== '0') {
         this.lastFlashOp = '0';
         this.flashOverlay.style.opacity = '0';
+      }
+      this.impactFrameTimer = 0;
+      if (this.lastImpactOp !== '0') {
+        this.lastImpactOp = '0';
+        this.impactFrameOverlay.style.opacity = '0';
       }
     }
     if (phase === 'DEPLOY' && !preserveVehSelection && this.selectedSpawnId.startsWith('VEH_')) {
@@ -1500,6 +1528,11 @@ export class HUDController {
     if (this.lastFlashOp !== '0') {
       this.lastFlashOp = '0';
       this.flashOverlay.style.opacity = '0';
+    }
+    this.impactFrameTimer = 0;
+    if (this.lastImpactOp !== '0') {
+      this.lastImpactOp = '0';
+      this.impactFrameOverlay.style.opacity = '0';
     }
     this.lastDmgVigOp = '0';
     this.damageVig.style.opacity = '0';
@@ -2146,6 +2179,16 @@ export class HUDController {
     if (flOp !== this.lastFlashOp) {
       this.lastFlashOp = flOp;
       this.flashOverlay.style.opacity = flOp;
+    }
+
+    if (this.impactFrameTimer > 0) {
+      this.impactFrameTimer = Math.max(0, this.impactFrameTimer - dt);
+    }
+    const impOp =
+      this.impactFrameTimer > 0.002 ? Math.min(1, this.impactFrameTimer / Math.max(0.02, this.impactFrameDur)).toFixed(3) : '0';
+    if (impOp !== this.lastImpactOp) {
+      this.lastImpactOp = impOp;
+      this.impactFrameOverlay.style.opacity = impOp;
     }
 
     // Screen Damage & Suppression Vignettes (dirty-checked for zero redundant CSSOM mutations at 240 FPS!)

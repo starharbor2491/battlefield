@@ -17,6 +17,7 @@ import { AudioManager } from './AudioManager';
 import {
   computePlayerIncomingDamage,
   computeVehicleEntryHp,
+  stepCoyoteJump,
   VEHICLE_EXIT_INVULN_SEC,
   VEHICLE_TOGGLE_COOLDOWN_SEC,
 } from './CombatInvariants';
@@ -163,8 +164,13 @@ export class PlayerController {
   private mouseRightQueued = false;
   private semiAutoLock = false;
   public grounded = true;
-  private coyoteTimer = 0;
-  private jumpBufferTimer = 0;
+  public coyoteTimer = 0;
+  public jumpBufferTimer = 0;
+  private jumpPressedEdge = false;
+  public coyoteJumpCount = 0;
+  public bufferedJumpCount = 0;
+  private fovPunchDeg = 0;
+  public hitstopCount = 0;
   private exitGraceVehicleId: string | null = null;
   private exitVehicleGraceTimer = 0;
   private vehicleExitInvulnTimer = 0;
@@ -473,6 +479,50 @@ export class PlayerController {
     this.hasLastMouse = false;
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
+    this.jumpPressedEdge = false;
+    this.fovPunchDeg = 0;
+  }
+
+  public triggerImpactPunch(hitstopSec: number, fovPunchDeg: number, shake: number): void {
+    if (!this.alive) return;
+    this.viewModel.triggerHitstop(hitstopSec);
+    this.fovPunchDeg = Math.max(this.fovPunchDeg, Math.min(4.0, fovPunchDeg));
+    this.addScreenShake(shake);
+    this.hitstopCount++;
+  }
+
+  public queueJumpPress(): void {
+    if (!this.alive || this.currentVehicle) return;
+    if (this.isSwimming) {
+      const pierClimb = this.terrain.getNearPierClimbPoint(this.position.x, this.position.z);
+      if (pierClimb) {
+        this.position.set(pierClimb.x, pierClimb.y, pierClimb.z);
+        this.velocity.set(0, 0, 0);
+        this.isSwimming = false;
+        this.grounded = true;
+        this.isCrouching = false;
+        this.audio.playWaterSplash(0);
+      } else {
+        this.velocity.y = 4.8;
+      }
+      return;
+    }
+    if (!this.grounded && this.coyoteTimer <= 0) {
+      const groundBelow = this.terrain.getWalkableY(this.position.x, this.position.y, this.position.z);
+      const altAbove = this.position.y - Math.max(this.terrain.waterLevel, groundBelow);
+      if (altAbove > 3.2 || this.velocity.y < -6.5) {
+        this.isParachuting = !this.isParachuting;
+        this.jumpBufferTimer = 0;
+        this.jumpPressedEdge = false;
+        if (this.isParachuting) {
+          this.velocity.y = Math.max(this.velocity.y, -5.5);
+          this.addScreenShake(0.18);
+          this.audio.playParachuteDeploy();
+        }
+        return;
+      }
+    }
+    this.jumpPressedEdge = true;
   }
 
   /** Adjusts continuous optical zoom inside scopes/vehicle 1P sights, OR 3P chase camera distance! */
@@ -620,41 +670,7 @@ export class PlayerController {
         else this.equipKnife();
       } else if (e.code === 'Space') {
         if (!this.currentVehicle) {
-          if (this.isSwimming) {
-            const pierClimb = this.terrain.getNearPierClimbPoint(this.position.x, this.position.z);
-            if (pierClimb) {
-              // Smooth tactical water-to-pier mantle vault onto the +1.45m concrete pier deck!
-              this.position.set(pierClimb.x, pierClimb.y, pierClimb.z);
-              this.velocity.set(0, 0, 0);
-              this.isSwimming = false;
-              this.grounded = true;
-              this.isCrouching = false;
-              this.audio.playWaterSplash(0);
-            } else {
-              // Swim boost upward onto low riverbanks & beaches
-              this.velocity.y = 4.8;
-            }
-          } else if (this.grounded || this.coyoteTimer > 0) {
-            this.velocity.y = 7.4;
-            this.grounded = false;
-            this.coyoteTimer = 0;
-            this.jumpBufferTimer = 0;
-            this.isCrouching = false;
-          } else {
-            this.jumpBufferTimer = 0.12;
-            const groundBelow = this.terrain.getWalkableY(this.position.x, this.position.y, this.position.z);
-            const altAbove = this.position.y - Math.max(this.terrain.waterLevel, groundBelow);
-            if (altAbove > 3.2 || this.velocity.y < -6.5) {
-              this.isParachuting = !this.isParachuting;
-              this.jumpBufferTimer = 0;
-              if (this.isParachuting) {
-                // Authentic ram-air parachute canopy brake & pop!
-                this.velocity.y = Math.max(this.velocity.y, -5.5);
-                this.addScreenShake(0.18);
-                this.audio.playParachuteDeploy();
-              }
-            }
-          }
+          this.queueJumpPress();
         }
       }
     }, { signal });
@@ -2351,8 +2367,10 @@ export class PlayerController {
     }
     if (this.suppression > 0) this.suppression = Math.max(0, this.suppression - dt * 0.45);
     if (this.screenShake > 0) this.screenShake = Math.max(0, this.screenShake - dt * 2.6);
-    if (this.coyoteTimer > 0) this.coyoteTimer = Math.max(0, this.coyoteTimer - dt);
-    if (this.jumpBufferTimer > 0) this.jumpBufferTimer = Math.max(0, this.jumpBufferTimer - dt);
+    if (this.fovPunchDeg > 0.01) {
+      this.fovPunchDeg *= Math.exp(-16 * dt);
+      if (this.fovPunchDeg < 0.01) this.fovPunchDeg = 0;
+    }
 
     // Smooth recoil recovery
     if (this.recoilPitchAccum > 0.001 && !this.mouseLeft) {
@@ -2915,28 +2933,40 @@ export class PlayerController {
         this.position.y = floorY;
         this.velocity.y = 0;
         this.grounded = true;
-        this.coyoteTimer = 0.1;
         this.isParachuting = false;
         this.freefallRoll = 0;
 
-        // Realistic fall damage on hard unchuted dry-land impact (encourages [SPACE] parachute before touchdown!)
         if (!wasGrounded && !wasParachuting && preImpactVy < -15.5) {
           const excess = Math.abs(preImpactVy) - 15.5;
           const fallDmg = Math.min(115, 10 + excess * 7.5);
           this.cachedHitTarget.onHit(fallDmg, false, 'player', 'FALL IMPACT', Vector3.Down());
           if (!this.alive) return;
         }
-
-        if (this.jumpBufferTimer > 0) {
-          this.velocity.y = 7.4;
-          this.grounded = false;
-          this.coyoteTimer = 0;
-          this.jumpBufferTimer = 0;
-          this.isCrouching = false;
-        }
       } else {
         this.grounded = false;
       }
+    }
+
+    const wasGroundedBeforeJump = this.grounded;
+    const hadBufferedBeforeJump = !this.jumpPressedEdge && this.jumpBufferTimer > 0;
+    const jumpStep = stepCoyoteJump(
+      this.grounded,
+      this.isSwimming,
+      this.isParachuting,
+      this.jumpPressedEdge,
+      this.coyoteTimer,
+      this.jumpBufferTimer,
+      dt
+    );
+    this.jumpPressedEdge = false;
+    this.coyoteTimer = jumpStep.coyoteTimer;
+    this.jumpBufferTimer = jumpStep.jumpBufferTimer;
+    if (jumpStep.triggered) {
+      this.velocity.y = 7.4;
+      this.grounded = false;
+      this.isCrouching = false;
+      if (!wasGroundedBeforeJump) this.coyoteJumpCount++;
+      if (hadBufferedBeforeJump) this.bufferedJumpCount++;
     }
 
     const refFloor = Math.max(this.terrain.waterLevel, floorY);
@@ -3309,13 +3339,13 @@ export class PlayerController {
           this.camera.setTarget(this.tmpCamTarget);
         }
         const boostFov = v.isBoosting ? 6.5 : 0;
+        const vehTargetFov = Math.max(40, this.settings.fov + 4 + boostFov - this.fovPunchDeg);
         this.camera.fov +=
-          (((this.settings.fov + 4 + boostFov) * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 8);
+          ((vehTargetFov * Math.PI) / 180 - this.camera.fov) * Math.min(1, dt * 8);
       }
       return;
     }
 
-    // First-person Infantry camera (preserve jet bailout roll briefly in freefall; tighten near clip for M98B 3D scope!)
     (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
     this.camera.upVector.set(0, 1, 0);
     const targetEye = this.isCrouching ? 1.12 : 1.68;
@@ -3327,13 +3357,14 @@ export class PlayerController {
 
     const activeWep = this.getActiveWeapon();
     this.camera.minZ = this.isAds && activeWep.id === 'm98b' ? 0.018 : 0.15;
-    const targetFovDeg = this.isAds
+    const baseTargetFovDeg = this.isAds
       ? activeWep.isScoped
         ? Math.max(4.5, Math.min(58, this.settings.fov / this.scopeZoom))
         : activeWep.adsFov
       : this.isSprinting
       ? this.settings.fov + 6
       : this.settings.fov;
+    const targetFovDeg = Math.max(4.5, baseTargetFovDeg - this.fovPunchDeg);
     const targetFovRad = (targetFovDeg * Math.PI) / 180;
     this.camera.fov += (targetFovRad - this.camera.fov) * Math.min(1, dt * 14);
   }

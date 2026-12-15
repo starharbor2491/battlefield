@@ -370,3 +370,21 @@ export function stepCoyoteJump(
   }
   return { coyoteTimer, jumpBufferTimer, triggered: false };
 }
+
+export type ImpactFeedbackTier = 'headshot' | 'knife' | 'roadkill' | 'vehicle' | 'boss';
+
+export interface ImpactFeedbackProfile {
+  readonly hitstopSec: number;
+  readonly impactFrameSec: number;
+  readonly fovPunchDeg: number;
+  readonly shake: number;
+}
+
+export const IMPACT_FEEDBACK_PROFILES: Readonly<Record<ImpactFeedbackTier, ImpactFeedbackProfile>> = Object.freeze({
+  headshot: Object.freeze({ hitstopSec: 0.038, impactFrameSec: 0.055, fovPunchDeg: 1.5, shake: 0.14 }),
+  knife: Object.freeze({ hitstopSec: 0.055, impactFrameSec: 0.068, fovPunchDeg: 2.2, shake: 0.24 }),
+  roadkill: Object.freeze({ hitstopSec: 0.048, impactFrameSec: 0.062, fovPunchDeg: 1.8, shake: 0.22 }),
+  vehicle: Object.freeze({ hitstopSec: 0.062, impactFrameSec: 0.075, fovPunchDeg: 2.4, shake: 0.30 }),
+  boss: Object.freeze({ hitstopSec: 0.075, impactFrameSec: 0.095, fovPunchDeg: 3.0, shake: 0.42 }),
+});
+
