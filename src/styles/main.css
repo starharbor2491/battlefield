@@ -5245,6 +5245,165 @@ input[type="range"]:focus-visible,
   }
 }
 
+/* ==================== DIRECT-STEERED FPV DRONE GOGGLES OSD (UTG STYLE) ==================== */
+#fpv-drone-hud {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 16;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(4, 10, 16, 0.56) 100%);
+}
+
+#fpv-drone-hud.signal-lost {
+  background: radial-gradient(ellipse at center, rgba(251, 146, 60, 0.08) 38%, rgba(16, 6, 4, 0.72) 100%);
+}
+
+.fpv-scanlines {
+  position: absolute;
+  inset: 0;
+  opacity: 0.22;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.05) 0px,
+    rgba(255, 255, 255, 0.05) 1px,
+    transparent 1px,
+    transparent 4px
+  );
+}
+
+#fpv-link-tag {
+  position: absolute;
+  top: 108px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 14px;
+  background: rgba(6, 14, 22, 0.82);
+  border: 1px solid rgba(56, 189, 248, 0.55);
+  color: #7dd3fc;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  white-space: nowrap;
+}
+
+#fpv-drone-hud.signal-lost #fpv-link-tag {
+  border-color: rgba(251, 146, 60, 0.88);
+  color: #fdba74;
+  background: rgba(34, 12, 6, 0.88);
+}
+
+.fpv-reticle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 190px;
+  height: 120px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+#fpv-horizon-line {
+  position: absolute;
+  width: 146px;
+  height: 2px;
+  background: linear-gradient(
+    to right,
+    rgba(74, 222, 128, 0.78) 0%,
+    rgba(74, 222, 128, 0.78) 32%,
+    transparent 32%,
+    transparent 68%,
+    rgba(74, 222, 128, 0.78) 68%,
+    rgba(74, 222, 128, 0.78) 100%
+  );
+  will-change: transform;
+}
+
+.fpv-cross {
+  width: 24px;
+  height: 24px;
+  position: relative;
+}
+
+.fpv-cross::before,
+.fpv-cross::after {
+  content: '';
+  position: absolute;
+  background: #4ade80;
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.65);
+}
+
+.fpv-cross::before {
+  left: 0;
+  right: 0;
+  top: 11px;
+  height: 2px;
+}
+
+.fpv-cross::after {
+  top: 0;
+  bottom: 0;
+  left: 11px;
+  width: 2px;
+}
+
+#fpv-mode-pill {
+  margin-top: 38px;
+  padding: 2px 9px;
+  background: rgba(6, 14, 22, 0.78);
+  border: 1px solid rgba(74, 222, 128, 0.45);
+  color: #86efac;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+}
+
+#fpv-drone-hud.signal-lost #fpv-mode-pill {
+  border-color: rgba(251, 146, 60, 0.85);
+  color: #fed7aa;
+}
+
+.fpv-osd-stats {
+  position: absolute;
+  right: 26px;
+  bottom: 132px;
+  min-width: 168px;
+  padding: 10px 14px;
+  background: rgba(6, 14, 22, 0.80);
+  border: 1px solid rgba(74, 222, 128, 0.42);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--font-mono);
+}
+
+.fpv-stat-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+
+.fpv-stat-row span {
+  color: #94a3b8;
+}
+
+.fpv-stat-row b {
+  color: #86efac;
+  font-weight: 700;
+}
+
+.veh-ctrl-bar.fpv-bar {
+  border-color: rgba(74, 222, 128, 0.48);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

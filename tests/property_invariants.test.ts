@@ -6,6 +6,7 @@ import {
   computeVehicleEntryHp,
   COYOTE_TIME_SEC,
   evaluateGroundRoadkill,
+  FPV_DRONE_LIMITS,
   JUMP_BUFFER_SEC,
   PLAYER_INCOMING_DAMAGE_SCALE,
   PLAYER_MISSILE_SPEED_MPS,
@@ -13,6 +14,7 @@ import {
   shouldEnemyOrdnanceMiss,
   shouldPlayerMissileSnapHit,
   stepCoyoteJump,
+  stepPlayerFpvKinematics,
   VEHICLE_EXIT_INVULN_SEC,
   VEHICLE_TOGGLE_COOLDOWN_SEC,
 } from '../src/game/CombatInvariants.ts';
@@ -433,3 +435,65 @@ test('Property: Realistic scope discipline — no fake sniper/overlay scopes on 
     assert.ok(w.reloadTime <= 2.4, `${w.id}: reload speed must remain halved (<= 2.4s), got ${w.reloadTime}`);
   }
 });
+
+test('Property: UTG-style direct FPV drone kinematics preserve pitch/bank/speed invariants under random steering', () => {
+  const rng = mulberry32(0xf00df00d);
+  const st = {
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    aimYaw: 0,
+    aimPitch: 0,
+    speed: FPV_DRONE_LIMITS.DEFAULT_SPEED,
+  };
+
+  // Fuzz 600 steps across varied frame rates, mouse deltas, A/D yaw, and W/S throttle
+  for (let i = 0; i < 600; i++) {
+    const dt = 0.008 + rng() * 0.04;
+    const dmx = (rng() - 0.5) * 280;
+    const dmy = (rng() - 0.5) * 240;
+    const keyTurn = rng() < 0.33 ? -1 : rng() < 0.66 ? 1 : 0;
+    const up = rng() < 0.35;
+    const down = !up && rng() < 0.35;
+    stepPlayerFpvKinematics(st, { dmx, dmy, keyTurn, up, down, invY: 1 }, dt);
+
+    assert.ok(Number.isFinite(st.yaw) && Number.isFinite(st.pitch) && Number.isFinite(st.roll));
+    assert.ok(
+      Math.abs(st.aimPitch) <= FPV_DRONE_LIMITS.MAX_PITCH_RAD + 1e-9,
+      `aimPitch out of bounds: ${st.aimPitch}`
+    );
+    assert.ok(
+      Math.abs(st.pitch) <= FPV_DRONE_LIMITS.MAX_PITCH_RAD + 1e-6,
+      `pitch out of bounds: ${st.pitch}`
+    );
+    assert.ok(
+      Math.abs(st.roll) <= FPV_DRONE_LIMITS.MAX_BANK_RAD + 1e-6,
+      `bank roll out of bounds: ${st.roll}`
+    );
+    assert.ok(
+      st.speed >= FPV_DRONE_LIMITS.MIN_SPEED - 1e-9 && st.speed <= FPV_DRONE_LIMITS.MAX_SPEED + 1e-9,
+      `speed out of bounds: ${st.speed}`
+    );
+  }
+
+  // Deterministic directional checks: right turn banks negative roll, W boosts to MAX_SPEED, S brakes to MIN_SPEED, neutral relaxes toward DEFAULT_SPEED
+  const turnSt = { yaw: 0, pitch: 0, roll: 0, aimYaw: 0, aimPitch: 0, speed: FPV_DRONE_LIMITS.DEFAULT_SPEED };
+  for (let i = 0; i < 40; i++) {
+    stepPlayerFpvKinematics(turnSt, { dmx: 30, dmy: -20, keyTurn: 1, up: true, down: false, invY: 1 }, 0.025);
+  }
+  assert.ok(turnSt.yaw > 1.5, `Expected positive yaw on right turn, got ${turnSt.yaw}`);
+  assert.ok(turnSt.pitch > 0.4, `Expected climb pitch on negative mouse dmy, got ${turnSt.pitch}`);
+  assert.ok(turnSt.roll < -0.1, `Expected negative right-bank roll, got ${turnSt.roll}`);
+  assert.ok(turnSt.speed > 44, `Expected W throttle to approach MAX_SPEED, got ${turnSt.speed}`);
+
+  // Neutral throttle relaxation back toward DEFAULT_SPEED (32 m/s)
+  for (let i = 0; i < 120; i++) {
+    stepPlayerFpvKinematics(turnSt, { dmx: 0, dmy: 0, keyTurn: 0, up: false, down: false, invY: 1 }, 0.025);
+  }
+  assert.ok(
+    Math.abs(turnSt.speed - FPV_DRONE_LIMITS.DEFAULT_SPEED) < 0.6,
+    `Expected neutral speed to relax to ${FPV_DRONE_LIMITS.DEFAULT_SPEED}, got ${turnSt.speed}`
+  );
+  assert.ok(Math.abs(turnSt.roll) < 0.02, `Expected wings to level after stopping turn, got ${turnSt.roll}`);
+});
+

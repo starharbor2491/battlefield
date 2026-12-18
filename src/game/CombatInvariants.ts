@@ -399,3 +399,86 @@ export const IMPACT_FEEDBACK_PROFILES: Readonly<Record<ImpactFeedbackTier, Impac
   boss: Object.freeze({ hitstopSec: 0.075, impactFrameSec: 0.095, fovPunchDeg: 3.0, shake: 0.42 }),
 });
 
+export const FPV_DRONE_LIMITS = Object.freeze({
+  MIN_SPEED: 0,
+  DEFAULT_SPEED: 32,
+  MAX_SPEED: 48,
+  ACCEL_MPS2: 26,
+  SPEED_RELAX_RATE: 1.5,
+  MAX_PITCH_RAD: 1.15,
+  YAW_SENS: 0.0028,
+  PITCH_SENS: 0.0024,
+  KEY_TURN_RAD_S: 1.8,
+  ATTITUDE_DAMP: 14,
+  BANK_GAIN: 0.35,
+  MAX_BANK_RAD: 0.5,
+  BANK_DAMP: 6,
+  LAUNCH_PHASE_SEC: 0.55,
+  LAUNCH_CLIMB_MPS: 4.6,
+  MAX_FLIGHT_SEC: 65,
+  POST_DETONATION_HOLD_SEC: 1.75,
+});
+
+export interface PlayerFpvKinematics {
+  yaw: number;
+  pitch: number;
+  roll: number;
+  aimYaw: number;
+  aimPitch: number;
+  speed: number;
+}
+
+export interface PlayerFpvSteerInput {
+  dmx: number;
+  dmy: number;
+  keyTurn: number; // -1 (A/Left) .. +1 (D/Right)
+  up: boolean; // W/Up
+  down: boolean; // S/Down
+  invY: number; // 1 normal, -1 inverted
+}
+
+/**
+ * Pure UTG-style direct player FPV quadcopter flight kinematics:
+ * - Mouse steers aimYaw & aimPitch (±1.15 rad) with A/D direct yaw turn assist
+ * - Attitude smoothly tracks aim via exponential damping (k=14) and banks into turns (±0.5 rad)
+ * - W/S throttle linearly between 0 m/s (hover) and 48 m/s (173 km/h), relaxing to 32 m/s cruise when released
+ */
+export function stepPlayerFpvKinematics(
+  state: PlayerFpvKinematics,
+  input: PlayerFpvSteerInput,
+  dt: number
+): void {
+  const safeDt = Math.max(1e-4, Math.min(0.1, Number.isFinite(dt) ? dt : 0.016));
+  const dmx = Number.isFinite(input.dmx) ? input.dmx : 0;
+  const dmy = Number.isFinite(input.dmy) ? input.dmy : 0;
+  const keyTurn = Math.max(-1, Math.min(1, Number.isFinite(input.keyTurn) ? input.keyTurn : 0));
+  const invY = input.invY < 0 ? -1 : 1;
+
+  state.aimYaw += dmx * FPV_DRONE_LIMITS.YAW_SENS + keyTurn * FPV_DRONE_LIMITS.KEY_TURN_RAD_S * safeDt;
+  state.aimPitch = Math.max(
+    -FPV_DRONE_LIMITS.MAX_PITCH_RAD,
+    Math.min(FPV_DRONE_LIMITS.MAX_PITCH_RAD, state.aimPitch - dmy * FPV_DRONE_LIMITS.PITCH_SENS * invY)
+  );
+
+  const attAlpha = 1 - Math.exp(-FPV_DRONE_LIMITS.ATTITUDE_DAMP * safeDt);
+  const turn = (state.aimYaw - state.yaw) * attAlpha;
+  state.yaw += turn;
+  state.pitch += (state.aimPitch - state.pitch) * attAlpha;
+
+  if (input.up) {
+    state.speed = Math.min(FPV_DRONE_LIMITS.MAX_SPEED, state.speed + FPV_DRONE_LIMITS.ACCEL_MPS2 * safeDt);
+  } else if (input.down) {
+    state.speed = Math.max(FPV_DRONE_LIMITS.MIN_SPEED, state.speed - FPV_DRONE_LIMITS.ACCEL_MPS2 * safeDt);
+  } else {
+    state.speed +=
+      (FPV_DRONE_LIMITS.DEFAULT_SPEED - state.speed) * (1 - Math.exp(-FPV_DRONE_LIMITS.SPEED_RELAX_RATE * safeDt));
+  }
+
+  const bankTarget = Math.max(
+    -FPV_DRONE_LIMITS.MAX_BANK_RAD,
+    Math.min(FPV_DRONE_LIMITS.MAX_BANK_RAD, (-turn / safeDt) * FPV_DRONE_LIMITS.BANK_GAIN)
+  );
+  state.roll += (bankTarget - state.roll) * (1 - Math.exp(-FPV_DRONE_LIMITS.BANK_DAMP * safeDt));
+}
+
+

@@ -840,7 +840,7 @@ export class AudioManager {
   }
 
   public updateVehicleEngine(
-    mode: 'none' | VehicleType,
+    mode: 'none' | 'fpv_drone' | VehicleType,
     speedNorm: number
   ): void {
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
@@ -865,6 +865,14 @@ export class AudioManager {
       lp.connect(this.vehicleGain);
       this.vehicleGain.connect(this.masterGain);
       this.vehicleOsc.start();
+    }
+
+    if (mode === 'fpv_drone') {
+      if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.08);
+      const clampedSpd = Math.max(0, Math.min(1, speedNorm));
+      this.vehicleOsc.frequency.setTargetAtTime(220 + clampedSpd * 340, now, 0.05);
+      this.vehicleGain.gain.setTargetAtTime(0.045 + clampedSpd * 0.065, now, 0.06);
+      return;
     }
 
     if (isAirVehicle(mode)) {

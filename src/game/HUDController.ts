@@ -97,6 +97,7 @@ export class HUDController {
   private jeepHudEl = document.getElementById('jeep-hud')!;
   private heliHudEl = document.getElementById('heli-hud')!;
   private navalHudEl = document.getElementById('naval-hud')!;
+  private fpvDroneHudEl = document.getElementById('fpv-drone-hud')!;
 
   private damageVig = document.getElementById('damage-vignette')!;
   private suppressVig = document.getElementById('suppression-vignette')!;
@@ -244,6 +245,15 @@ export class HUDController {
     navalSecLbl: document.getElementById('naval-sec-lbl')!,
     navalSecStatus: document.getElementById('naval-sec-status')!,
     navalSecFill: document.getElementById('naval-sec-fill') as HTMLElement,
+    // Direct-Steered FPV Drone Goggles OSD (UTG Style)
+    fpvLinkTag: document.getElementById('fpv-link-tag')!,
+    fpvHorizonLine: document.getElementById('fpv-horizon-line') as HTMLElement,
+    fpvModePill: document.getElementById('fpv-mode-pill')!,
+    fpvSpd: document.getElementById('fpv-spd')!,
+    fpvAlt: document.getElementById('fpv-alt')!,
+    fpvRng: document.getElementById('fpv-rng')!,
+    fpvExtraLbl: document.getElementById('fpv-extra-lbl')!,
+    fpvExtraVal: document.getElementById('fpv-extra-val')!,
     // Attack Helicopter & Fighter Jet Avionics HUD
     heliAirframeTag: document.getElementById('heli-airframe-tag')!,
     heliLowAltWarn: document.getElementById('heli-low-alt-warn')!,
@@ -457,6 +467,7 @@ export class HUDController {
   private lastNavalTurretTf = '';
   private lastNavalPriW = '';
   private lastNavalSecW = '';
+  private lastFpvHorizonTf = '';
   private lastHeliHorizonTf = '';
   private lastHeliCollH = '';
   private lastHeliCollB = '';
@@ -1354,6 +1365,8 @@ export class HUDController {
       this.el.jeep1pBadge.classList.add('hidden');
       this.navalHudEl.classList.add('hidden');
       this.navalHudEl.classList.remove('naval-1p', 'naval-sub-periscope', 'naval-sub-sonar', 'flir-active');
+      this.fpvDroneHudEl.classList.add('hidden');
+      this.fpvDroneHudEl.classList.remove('signal-lost');
       this.el.navalDash.classList.add('hidden');
       this.el.navalVesselTag.classList.add('hidden');
       this.el.subDepthLadder.classList.add('hidden');
@@ -2354,6 +2367,7 @@ export class HUDController {
       this.setToggle(e.jeepDash, 'hidden', true);
       this.setToggle(e.jeep1pBadge, 'hidden', true);
       this.setToggle(this.navalHudEl, 'hidden', true);
+      this.setToggle(this.fpvDroneHudEl, 'hidden', true);
       this.setToggle(e.navalDash, 'hidden', true);
       this.setToggle(e.navalVesselTag, 'hidden', true);
       this.setToggle(e.subDepthLadder, 'hidden', true);
@@ -2386,14 +2400,15 @@ export class HUDController {
     const v = player.currentVehicle;
     const activeWep = player.getActiveWeapon();
     const sniper3dScoped = Boolean(!v && player.isAds && !player.isReloading && (activeWep.scopeType === 'sniper' || activeWep.isScoped));
-    const isHeavyGround = Boolean(v && (v.type === 'tank' || v.type === 'drone_carrier'));
+    const fpvDroneOn = Boolean(v && (player.isFpvDroneActive || player.fpvHoldCamTimer > 0));
+    const isHeavyGround = Boolean(v && !fpvDroneOn && (v.type === 'tank' || v.type === 'drone_carrier'));
     const tankOpticOn = Boolean(isHeavyGround && v?.isFirstPersonCam);
     const tank3pOn = Boolean(isHeavyGround && !v?.isFirstPersonCam);
-    const jeepHudOn = Boolean(v && v.type === 'jeep');
+    const jeepHudOn = Boolean(v && !fpvDroneOn && v.type === 'jeep');
     const jeep1pOn = Boolean(jeepHudOn && v?.isFirstPersonCam);
-    const navalHudOn = Boolean(v && isNavalVehicle(v.type));
+    const navalHudOn = Boolean(v && !fpvDroneOn && isNavalVehicle(v.type));
     const naval1pOn = Boolean(navalHudOn && v?.isFirstPersonCam);
-    const heliHudOn = Boolean(v && isAirVehicle(v.type));
+    const heliHudOn = Boolean(v && !fpvDroneOn && isAirVehicle(v.type));
 
     // Vehicle Radar Warning Receiver (RWR) Alert when a guided missile is homing on player's vehicle!
     if (v && incomingMissileDist >= 0) {
@@ -2413,36 +2428,37 @@ export class HUDController {
       this.rwrAudioTimer = 0;
     }
 
-    // Pointer-Lock Tactical Pill (context-aware for infantry, ground, air & naval!)
+    // Pointer-Lock Tactical Pill (context-aware for infantry, ground, air, naval & direct FPV goggles!)
     const showAimLock = !player.pointerLocked && this.bannerTimer <= 0;
     this.setToggle(e.aimLockBanner, 'hidden', !showAimLock);
     this.setToggle(e.aimLockBanner, 'in-optic', tankOpticOn);
     if (showAimLock) {
-      const aimHint =
-        v?.type === 'drone_carrier'
-          ? 'CLICK TO LOCK AIM  •  [LMB] FPV DRONE  •  [RMB] 3X FPV SALVO  •  [C] 1P/3P  •  [T] FLIR'
-          : v?.type === 'tank'
-          ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [T] FLIR  •  [ALT] 360°  •  [SCROLL] ZOOM'
-          : v?.type === 'jet'
-          ? 'CLICK TO LOCK AIM  •  [W/S] THR  •  [SHIFT] HIGH-ALPHA  •  [ALT] 360°  •  [C] CAM'
-          : v?.type === 'helicopter'
-          ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] COLL  •  [W/S/A/D] CYCLIC  •  [H] HOVER  •  [ALT] 360°'
-          : v?.type === 'submarine'
-          ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] ASCEND/DIVE  •  [C] PERISCOPE  •  [LMB] TORP  •  [RMB] VLS'
-          : v?.type === 'drone_mothership'
-          ? 'CLICK TO LOCK AIM  •  [LMB] 6X FPV CLUSTER SWARM  •  [RMB] 10X MEGA SWARM  •  [C] 1P FCS  •  [T] FLIR'
-          : v?.type === 'warship'
-          ? `CLICK TO LOCK AIM  •  [LMB] ${v.homeTeam === 'RU' ? '100MM' : '127MM'}  •  [RMB] CIWS  •  [C] 1P FCS  •  [T] FLIR  •  [ALT] 360°`
-          : v?.type === 'patrol_boat'
-          ? 'CLICK TO LOCK AIM  •  [SHIFT] WATERJET  •  [LMB] 25MM  •  [RMB] TWIN .50  •  [C] 1P'
-          : v
-          ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [ALT] 360°  •  [SCROLL] ZOOM'
-          : 'CLICK SCREEN TO LOCK MOUSE AIM  •  [V] TOGGLE ADS  •  [SCROLL] SCOPE ZOOM  •  [P] PAUSE';
+      const aimHint = fpvDroneOn
+        ? 'CLICK TO LOCK AIM  •  [MOUSE] STEER  •  [W/S] SPEED  •  [A/D] YAW  •  [LMB/SPACE] DETONATE  •  [RMB/E] ABORT'
+        : v?.type === 'drone_carrier'
+        ? 'CLICK TO LOCK AIM  •  [LMB] PILOT FPV  •  [RMB] 3X FPV SALVO  •  [C] 1P/3P  •  [T] FLIR'
+        : v?.type === 'tank'
+        ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [T] FLIR  •  [ALT] 360°  •  [SCROLL] ZOOM'
+        : v?.type === 'jet'
+        ? 'CLICK TO LOCK AIM  •  [W/S] THR  •  [SHIFT] HIGH-ALPHA  •  [ALT] 360°  •  [C] CAM'
+        : v?.type === 'helicopter'
+        ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] COLL  •  [W/S/A/D] CYCLIC  •  [H] HOVER  •  [ALT] 360°'
+        : v?.type === 'submarine'
+        ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] ASCEND/DIVE  •  [C] PERISCOPE  •  [LMB] TORP  •  [RMB] VLS'
+        : v?.type === 'drone_mothership'
+        ? 'CLICK TO LOCK AIM  •  [LMB] PILOT CLUSTER SWARM  •  [RMB] 10X MEGA SWARM  •  [C] 1P FCS  •  [T] FLIR'
+        : v?.type === 'warship'
+        ? `CLICK TO LOCK AIM  •  [LMB] ${v.homeTeam === 'RU' ? '100MM' : '127MM'}  •  [RMB] CIWS  •  [C] 1P FCS  •  [T] FLIR  •  [ALT] 360°`
+        : v?.type === 'patrol_boat'
+        ? 'CLICK TO LOCK AIM  •  [SHIFT] WATERJET  •  [LMB] 25MM  •  [RMB] TWIN .50  •  [C] 1P'
+        : v
+        ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [ALT] 360°  •  [SCROLL] ZOOM'
+        : 'CLICK SCREEN TO LOCK MOUSE AIM  •  [V] TOGGLE ADS  •  [SCROLL] SCOPE ZOOM  •  [P] PAUSE';
       this.setText(e.aimLockText, aimHint);
     }
 
     // Objective Capture Banner when standing inside a flag zone
-    const capBannerVisible = Boolean(playerObj && this.bannerTimer <= 0);
+    const capBannerVisible = Boolean(playerObj && this.bannerTimer <= 0 && !fpvDroneOn);
     if (capBannerVisible && playerObj) {
       const hasVehTopTag = tankOpticOn || jeep1pOn || heliHudOn || navalHudOn;
       this.setToggle(e.capBanner, 'hidden', false);
@@ -2475,7 +2491,16 @@ export class HUDController {
     }
 
     // Minimap Sector Label
-    if (player.ceilingSlowFactor < 0.92 && player.ceilingSlowFactor <= player.borderSlowFactor + 0.01) {
+    if (fpvDroneOn) {
+      this.setText(
+        e.hudSector,
+        player.fpvHoldCamTimer > 0
+          ? 'FPV IMPACT CAM'
+          : player.fpvDroneTelemetry?.isClusterSwarm
+          ? 'FPV CLUSTER SWARM'
+          : 'FPV LIVE LINK'
+      );
+    } else if (player.ceilingSlowFactor < 0.92 && player.ceilingSlowFactor <= player.borderSlowFactor + 0.01) {
       this.setText(e.hudSector, `CEILING DAMPING ${Math.round(player.ceilingSlowFactor * 100)}%`);
     } else if (player.borderSlowFactor < 0.92) {
       this.setText(e.hudSector, `BORDER DAMPING ${Math.round(player.borderSlowFactor * 100)}%`);
@@ -2514,8 +2539,8 @@ export class HUDController {
     this.setText(e.hudClass, CLASSES[player.stats.classId].name);
 
     // Vehicle & Optic Telemetry Visibility Toggles (100% dirty-checked!)
-    const subPeriscope1p = Boolean(v && v.type === 'submarine' && v.isFirstPersonCam && v.subDepth <= 6.2);
-    const subSonar1p = Boolean(v && v.type === 'submarine' && v.isFirstPersonCam && v.subDepth > 6.2);
+    const subPeriscope1p = Boolean(navalHudOn && v && v.type === 'submarine' && v.isFirstPersonCam && v.subDepth <= 6.2);
+    const subSonar1p = Boolean(navalHudOn && v && v.type === 'submarine' && v.isFirstPersonCam && v.subDepth > 6.2);
     this.setToggle(this.sniperOpticReadoutEl, 'hidden', !sniper3dScoped);
     this.setToggle(this.tankOpticEl, 'hidden', !tankOpticOn);
     this.setToggle(this.tankOpticEl, 'flir-active', Boolean(tankOpticOn && v?.isThermalOptic));
@@ -2530,11 +2555,13 @@ export class HUDController {
     this.setToggle(this.navalHudEl, 'naval-sub-sonar', subSonar1p);
     this.setToggle(this.navalHudEl, 'flir-active', Boolean(naval1pOn && v?.isThermalOptic && !subSonar1p));
     this.setToggle(e.navalDash, 'hidden', !navalHudOn);
+    this.setToggle(this.fpvDroneHudEl, 'hidden', !fpvDroneOn);
+    this.setToggle(this.fpvDroneHudEl, 'signal-lost', Boolean(fpvDroneOn && player.fpvHoldCamTimer > 0));
     this.setToggle(this.heliHudEl, 'hidden', !heliHudOn);
     this.setToggle(this.heliHudEl, 'heli-1p', Boolean(heliHudOn && v?.isFirstPersonCam));
 
-    // Never allow center alert banner to obstruct M98B Scope, 1P Optics, or Air Avionics!
-    const suppressCenterBanner = sniper3dScoped || tankOpticOn || heliHudOn || jeep1pOn || naval1pOn;
+    // Never allow center alert banner to obstruct M98B Scope, 1P Optics, Air Avionics, or FPV Goggles!
+    const suppressCenterBanner = sniper3dScoped || tankOpticOn || heliHudOn || jeep1pOn || naval1pOn || fpvDroneOn;
     if (suppressCenterBanner) {
       this.setToggle(e.centerBanner, 'hidden', true);
     }
@@ -2692,7 +2719,7 @@ export class HUDController {
         this.setText(e.tankOpticTitle, isRuVeh ? 'TYPHOON FPV // DRONE FCS' : 'M-SHORAD FPV // DRONE FCS');
         this.setText(e.tankOpticShellLbl, 'FPV KAMIKAZE DRONE');
         this.setText(e.tankOpticCoaxLbl, '3X FPV SALVO');
-        this.setText(e.tankOpticCtrlHint, '[LMB] FPV DRONE • [RMB] 3X SALVO');
+        this.setText(e.tankOpticCtrlHint, '[LMB] PILOT FPV • [RMB] 3X SALVO');
       } else {
         this.setText(e.tankOpticTitle, isRuVeh ? 'T-90AM // FCS' : 'M1A2 ABRAMS // FCS');
         this.setText(e.tankOpticShellLbl, `${shellCal} APFSDS-T`);
@@ -2769,7 +2796,7 @@ export class HUDController {
     if (tank3pOn && v) {
       const isDroneCarrier = v.type === 'drone_carrier';
       const isRuTank = v.homeTeam === 'RU' || v.name.includes('T-90');
-      const shellCal = isDroneCarrier ? 'FPV DRONE' : isRuTank ? '125MM' : '120MM';
+      const shellCal = isDroneCarrier ? 'PILOT FPV' : isRuTank ? '125MM' : '120MM';
       const reloadFrac = Math.max(0, Math.min(1, 1 - v.primaryCooldown / v.primaryReloadTime));
       const isReloading = v.primaryCooldown > 0;
 
@@ -2944,7 +2971,7 @@ export class HUDController {
             '<span><b>WASD</b> HELM</span><span><b>SHIFT/CTRL</b> DIVE</span><span><b>LMB</b> TORP</span><span><b>RMB</b> VLS</span><span><b>C</b> SCOPE</span><span><b>T</b> FLIR</span><span><b>X</b> DECOY</span><span><b>E</b> EXIT</span>';
         } else if (isMothership) {
           e.navalCtrlBar.innerHTML =
-            '<span><b>WASD</b> HELM</span><span><b>LMB</b> 6X CLUSTER SWARM</span><span><b>RMB</b> 10X MEGA SWARM</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>';
+            '<span><b>WASD</b> HELM</span><span><b>LMB</b> PILOT SWARM</span><span><b>RMB</b> 10X MEGA SWARM</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>';
         } else {
           e.navalCtrlBar.innerHTML = `<span><b>WASD</b> HELM</span><span><b>LMB</b> ${isRu ? '100MM' : '127MM'}</span><span><b>RMB</b> CIWS</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>SCROLL</b> ZOOM</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>`;
         }
@@ -3162,6 +3189,63 @@ export class HUDController {
       this.setToggle(e.navalRangePill, 'hidden', true);
     }
 
+    // ==================== DIRECT-STEERED FPV DRONE GOGGLES OSD (UTG STYLE) ====================
+    if (fpvDroneOn && v) {
+      const t = player.fpvDroneTelemetry;
+      if (player.fpvHoldCamTimer > 0) {
+        this.setText(
+          e.fpvLinkTag,
+          player.fpvHoldCamIsCluster
+            ? 'SIGNAL LOST // CLUSTER SWARM IMPACT'
+            : 'SIGNAL LOST // IMPACT CONFIRMED'
+        );
+        this.setText(e.fpvModePill, `DETONATED — [RMB] RETURN (${player.fpvHoldCamTimer.toFixed(1)}S)`);
+        this.setText(e.fpvSpd, '0 KM/H');
+        this.setText(e.fpvAlt, 'IMPACT');
+        this.setText(e.fpvExtraLbl, 'LINK');
+        this.setText(e.fpvExtraVal, 'LOST');
+        if (this.lastFpvHorizonTf !== 'rotate(0deg)') {
+          this.lastFpvHorizonTf = 'rotate(0deg)';
+          e.fpvHorizonLine.style.transform = 'rotate(0deg)';
+        }
+      } else if (t) {
+        const totalDrones = t.wingmenAlive + 1;
+        this.setText(
+          e.fpvLinkTag,
+          t.isClusterSwarm
+            ? `FPV CLUSTER SWARM (${totalDrones}X) // LIVE LINK`
+            : 'FPV KAMIKAZE // LIVE LINK'
+        );
+        this.setText(
+          e.fpvModePill,
+          player.isFreeLooking
+            ? '360° FREE-LOOK [ALT]'
+            : t.phase === 'launch'
+            ? 'LAUNCHING // CLIMB'
+            : t.isClusterSwarm
+            ? `SWARM LEAD (${totalDrones}X) — [LMB] DETONATE`
+            : 'LIVE FPV — [LMB] DETONATE'
+        );
+        this.setText(e.fpvSpd, `${Math.round(t.speedKmh)} KM/H`);
+        this.setText(e.fpvAlt, `${Math.max(0, Math.round(t.altM))} M`);
+        const rngM = Math.round(Vector3.Distance(v.position, t.pos));
+        this.setText(e.fpvRng, `${rngM} M`);
+        if (t.isClusterSwarm) {
+          this.setText(e.fpvExtraLbl, 'SWARM');
+          this.setText(e.fpvExtraVal, `${totalDrones} ACTIVE`);
+        } else {
+          this.setText(e.fpvExtraLbl, 'BATT');
+          this.setText(e.fpvExtraVal, `${Math.max(0, Math.ceil(t.batterySec))}S`);
+        }
+        const pitchPx = Math.max(-10, Math.min(10, t.pitch * 12));
+        const fpvHorizonTf = `rotate(${((t.roll * 180) / Math.PI).toFixed(1)}deg) translateY(${pitchPx.toFixed(1)}px)`;
+        if (fpvHorizonTf !== this.lastFpvHorizonTf) {
+          this.lastFpvHorizonTf = fpvHorizonTf;
+          e.fpvHorizonLine.style.transform = fpvHorizonTf;
+        }
+      }
+    }
+
     // ==================== ATTACK HELICOPTER & FIGHTER JET AVIONICS HUD ====================
     if (heliHudOn && v) {
       const isJet = v.type === 'jet';
@@ -3295,7 +3379,9 @@ export class HUDController {
               : '1P BOW SONAR'
             : 'SUB COMMANDER'
           : v.type === 'drone_mothership'
-          ? v.isFirstPersonCam
+          ? fpvDroneOn
+            ? 'FPV SWARM LEAD'
+            : v.isFirstPersonCam
             ? v.isThermalOptic
               ? '1P FLIR SWARM FCS'
               : '1P SWARM FCS'
@@ -3319,7 +3405,9 @@ export class HUDController {
             ? '1P .50 CAL GUNNER'
             : '3P SCOUT CREW'
           : v.type === 'drone_carrier'
-          ? v.isFirstPersonCam
+          ? fpvDroneOn
+            ? 'FPV DRONE PILOT'
+            : v.isFirstPersonCam
             ? v.isThermalOptic
               ? '1P FLIR DRONE FCS'
               : '1P DRONE FCS'
@@ -3350,7 +3438,7 @@ export class HUDController {
       this.setToggle(e.vehArmorFill, 'critical', pct < 25);
       this.setText(e.vehArmorVal, vehArmorW);
 
-      const hasDedicatedVehHud = tankOpticOn || tank3pOn || jeepHudOn || navalHudOn || heliHudOn;
+      const hasDedicatedVehHud = tankOpticOn || tank3pOn || jeepHudOn || navalHudOn || heliHudOn || fpvDroneOn;
       this.setToggle(e.vehExtraRow, 'hidden', hasDedicatedVehHud);
       if (!hasDedicatedVehHud) {
         this.setText(
@@ -3691,15 +3779,18 @@ export class HUDController {
     const S = this.minimapCanvas.width;
     const half = S * 0.5;
     const curV = player.currentVehicle;
+    const fpvActive = Boolean(player.isFpvDroneActive && player.fpvDroneTelemetry);
+    const refPos = fpvActive ? player.fpvDroneTelemetry!.pos : player.position;
     const myTeam = player.stats.team;
     const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
     const isDuel = gameMode === 'duel_1v1';
-    const rangeMeters =
-      curV && isAirVehicle(curV.type)
-        ? 460
-        : curV && isNavalVehicle(curV.type)
-        ? 340
-        : 220;
+    const rangeMeters = fpvActive
+      ? 320
+      : curV && isAirVehicle(curV.type)
+      ? 460
+      : curV && isNavalVehicle(curV.type)
+      ? 340
+      : 220;
     const scale = half / rangeMeters;
 
     ctx.clearRect(0, 0, S, S);
@@ -3713,8 +3804,8 @@ export class HUDController {
     // Draw real rotated 1760m bathymetric terrain, islands, shoals & bridges!
     const topo = this.ensureTopoCanvas(terrain);
     const mapPxSize = MAP_SIZE * scale;
-    const oxMap = (-MAP_HALF - player.position.x) * scale;
-    const oyMap = -(MAP_HALF - player.position.z) * scale;
+    const oxMap = (-MAP_HALF - refPos.x) * scale;
+    const oyMap = -(MAP_HALF - refPos.z) * scale;
     ctx.globalAlpha = 0.88;
     ctx.drawImage(topo, oxMap, oyMap, mapPxSize, mapPxSize);
     ctx.globalAlpha = 1.0;
@@ -3732,8 +3823,8 @@ export class HUDController {
     const glyphs = this.ensureMinimapGlyphs();
     if (!isDuel) {
       for (const obj of conquest.objectives) {
-        const ox = (obj.def.x - player.position.x) * scale;
-        const oy = -(obj.def.z - player.position.z) * scale;
+        const ox = (obj.def.x - refPos.x) * scale;
+        const oy = -(obj.def.z - refPos.z) * scale;
         ctx.strokeStyle = obj.owner === 'US' ? '#38bdf8' : obj.owner === 'RU' ? '#ff5a36' : '#cbd5e1';
         ctx.lineWidth = 1.8;
         ctx.beginPath();
@@ -3753,8 +3844,8 @@ export class HUDController {
         if (!bot.alive || bot.vehicle) continue;
         const isSpotted = bot.spottedUntil > now || bot.muzzleTimer > 0;
         if (bot.stats.team === enemyTeam && !isSpotted) continue;
-        const bx = (bot.position.x - player.position.x) * scale;
-        const by = -(bot.position.z - player.position.z) * scale;
+        const bx = (bot.position.x - refPos.x) * scale;
+        const by = -(bot.position.z - refPos.z) * scale;
         if (Math.hypot(bx, by) > half * 1.35) continue;
 
         ctx.fillStyle = bot.stats.team === myTeam ? '#38bdf8' : '#ff5a36';
@@ -3773,8 +3864,8 @@ export class HUDController {
 
     // Live 1v1 P2P Rival radar contact (clamped to radar edge if farther away so 1v1 duels across 1760m always have bearing)
     if (isDuel && remotePlayer && remotePlayer.active && remotePlayer.alive && !remotePlayer.vehicle) {
-      let rx = (remotePlayer.position.x - player.position.x) * scale;
-      let ry = -(remotePlayer.position.z - player.position.z) * scale;
+      let rx = (remotePlayer.position.x - refPos.x) * scale;
+      let ry = -(remotePlayer.position.z - refPos.z) * scale;
       const rLen = Math.hypot(rx, ry);
       const maxR = half - 8;
       if (rLen > maxR && rLen > 0.01) {
@@ -3798,9 +3889,9 @@ export class HUDController {
       if (!veh.alive) continue;
       const isRivalVeh = isDuel && veh.driverId === 'remote_peer';
       const detectR = isRivalVeh ? 9999 : isNavalVehicle(veh.type) ? 185 : 125;
-      if (!isRivalVeh && veh.team === enemyTeam && veh.spottedUntil < now && Vector3.Distance(veh.position, player.position) > detectR) continue;
-      let vx = (veh.position.x - player.position.x) * scale;
-      let vy = -(veh.position.z - player.position.z) * scale;
+      if (!isRivalVeh && veh.team === enemyTeam && veh.spottedUntil < now && Vector3.Distance(veh.position, refPos) > detectR) continue;
+      let vx = (veh.position.x - refPos.x) * scale;
+      let vy = -(veh.position.z - refPos.z) * scale;
       if (isRivalVeh) {
         const vLen = Math.hypot(vx, vy);
         const maxR = half - 8;
@@ -3830,15 +3921,15 @@ export class HUDController {
     const ny = half + Math.sin(northAngle) * (half - 11);
     ctx.drawImage(glyphs, 7 * 20, 0, 20, 20, nx - 10, ny - 10, 20, 20);
 
-    // Player center FOV cone + chevron
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.16)';
+    // Player / Live FPV Drone center FOV cone + chevron
+    ctx.fillStyle = fpvActive ? 'rgba(74, 222, 128, 0.20)' : 'rgba(56, 189, 248, 0.16)';
     ctx.beginPath();
     ctx.moveTo(half, half);
     ctx.arc(half, half, 52, -Math.PI * 0.72, -Math.PI * 0.28);
     ctx.closePath();
     ctx.fill();
 
-    ctx.fillStyle = '#ffffff';
+    ctx.fillStyle = fpvActive ? '#4ade80' : '#ffffff';
     ctx.beginPath();
     ctx.moveTo(half, half - 6);
     ctx.lineTo(half + 5, half + 5);
@@ -3895,22 +3986,23 @@ export class HUDController {
     const enemyTeam: Team = myTeam === 'US' ? 'RU' : 'US';
     const isDuel = gameMode === 'duel_1v1';
     const v = player.currentVehicle;
-    const heliHudOn = Boolean(v && isAirVehicle(v.type));
-    const isHeavyGround = Boolean(v && (v.type === 'tank' || v.type === 'drone_carrier'));
+    const fpvDroneOn = Boolean(v && (player.isFpvDroneActive || player.fpvHoldCamTimer > 0));
+    const heliHudOn = Boolean(v && !fpvDroneOn && isAirVehicle(v.type));
+    const isHeavyGround = Boolean(v && !fpvDroneOn && (v.type === 'tank' || v.type === 'drone_carrier'));
     const tankOpticOn = Boolean(isHeavyGround && v?.isFirstPersonCam);
     const tank3pOn = Boolean(isHeavyGround && !v?.isFirstPersonCam);
-    const jeepHudOn = Boolean(v && v.type === 'jeep');
+    const jeepHudOn = Boolean(v && !fpvDroneOn && v.type === 'jeep');
     const jeep1pOn = Boolean(jeepHudOn && v?.isFirstPersonCam);
-    const navalHudOn = Boolean(v && isNavalVehicle(v.type));
+    const navalHudOn = Boolean(v && !fpvDroneOn && isNavalVehicle(v.type));
     const naval1pOn = Boolean(navalHudOn && v?.isFirstPersonCam);
     const isSniper3dScoped = !v && player.isAds && Boolean(player.getActiveWeapon().isScoped);
     const aimBannerVisible = !player.pointerLocked && this.bannerTimer <= 0;
-    const centerBannerActive = this.bannerTimer > 0 && !tankOpticOn && !heliHudOn && !jeep1pOn && !naval1pOn;
+    const centerBannerActive = this.bannerTimer > 0 && !tankOpticOn && !heliHudOn && !jeep1pOn && !naval1pOn && !fpvDroneOn;
 
     const isInsideSafeViewport = (px: number, py: number, padX = 28): boolean => {
       if (isSniper3dScoped && Math.hypot(px - cx, py - cy) > cssH * 0.28) return false;
       if (px < padX || px > cssW - padX) return false;
-      const bottomPad = heliHudOn ? 108 : tankOpticOn ? 124 : tank3pOn || jeepHudOn || navalHudOn ? 70 : 46;
+      const bottomPad = heliHudOn ? 108 : tankOpticOn ? 124 : tank3pOn || jeepHudOn || navalHudOn || fpvDroneOn ? 70 : 46;
       if (py > cssH - bottomPad) return false;
 
       if (heliHudOn) {
@@ -3926,7 +4018,7 @@ export class HUDController {
           minY = capBannerVisible ? 228 : 198;
         } else if (centerBannerActive || capBannerVisible) {
           minY = aimBannerVisible ? 216 : 194;
-        } else if (heliHudOn || jeep1pOn || navalHudOn) {
+        } else if (heliHudOn || jeep1pOn || navalHudOn || fpvDroneOn) {
           minY = 176;
         } else if (aimBannerVisible) {
           minY = 148;

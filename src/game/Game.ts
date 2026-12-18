@@ -3402,9 +3402,47 @@ export class BattlefieldGame {
                 v.position.z + Math.cos(v.turretYaw) * 90
               );
         const dir = target.subtract(new Vector3(v.position.x, v.position.y + 3.0, v.position.z)).normalize();
-        return secondary
+        const fired = secondary
           ? this.vehicles.fireVehicleSecondary(v, 'player', this.player.stats.team, true, dir, target)
           : this.vehicles.fireVehiclePrimary(v, 'player', this.player.stats.team, true, dir, target);
+        if (
+          fired &&
+          !secondary &&
+          (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
+          this.ballistics.hasActivePlayerFpvDrone()
+        ) {
+          this.player.activatePlayerFpvLink();
+        }
+        return fired;
+      },
+      getActiveFpvDrone: () => {
+        const t = this.ballistics.getPlayerFpvTelemetry();
+        return {
+          active: this.player.isFpvDroneActive,
+          holdCamTimer: Number(this.player.fpvHoldCamTimer.toFixed(3)),
+          holdCamIsCluster: this.player.fpvHoldCamIsCluster,
+          telemetry: t
+            ? {
+                x: Number(t.pos.x.toFixed(2)),
+                y: Number(t.pos.y.toFixed(2)),
+                z: Number(t.pos.z.toFixed(2)),
+                yaw: Number(t.yaw.toFixed(4)),
+                pitch: Number(t.pitch.toFixed(4)),
+                roll: Number(t.roll.toFixed(4)),
+                speedMps: Number(t.speedMps.toFixed(2)),
+                speedKmh: Math.round(t.speedKmh),
+                altM: Number(t.altM.toFixed(2)),
+                phase: t.phase,
+                isClusterSwarm: t.isClusterSwarm,
+                wingmenAlive: t.wingmenAlive,
+                batterySec: Number(t.batterySec.toFixed(2)),
+                weaponName: t.weaponName,
+              }
+            : null,
+        };
+      },
+      steerFpvDrone: (dmx: number, dmy: number, detonate = false, abort = false) => {
+        this.player.injectFpvSteerInput(dmx, dmy, detonate, abort);
       },
       hitCurrentVehicleViaHitTarget: (dmg: number) => {
         const cv = this.player.currentVehicle;

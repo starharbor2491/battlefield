@@ -19,6 +19,7 @@ import {
   computePlayerIncomingDamage,
   computePvpIncomingDamage,
   computeVehicleEntryHp,
+  FPV_DRONE_LIMITS,
   stepCoyoteJump,
   VEHICLE_EXIT_INVULN_SEC,
   VEHICLE_TOGGLE_COOLDOWN_SEC,
@@ -52,7 +53,13 @@ import { TerrainSystem } from './TerrainSystem';
 import { VehicleInstance, VehicleSystem } from './VehicleSystem';
 import { VFXSystem } from './VFXSystem';
 import { ViewModelSystem } from './ViewModelSystem';
-import { HitTargetSoldier, HitTargetVehicle, WeaponBallistics } from './WeaponBallistics';
+import {
+  HitTargetSoldier,
+  HitTargetVehicle,
+  PlayerFpvControlInput,
+  PlayerFpvTelemetry,
+  WeaponBallistics,
+} from './WeaponBallistics';
 
 export interface DeployedFieldGadget {
   id: string;
@@ -202,6 +209,34 @@ export class PlayerController {
   public freefallRoll = 0;
   public airLockHeld = false;
   private prevMouseRightInAir = false;
+
+  // UTG-style direct player FPV drone steering & post-detonation hold-cam state
+  public isFpvDroneActive = false;
+  public fpvHoldCamTimer = 0;
+  public fpvHoldCamIsCluster = false;
+  public fpvDroneTelemetry: PlayerFpvTelemetry | null = null;
+  private fpvMouseDx = 0;
+  private fpvMouseDy = 0;
+  private fpvFreeLookYaw = 0;
+  private fpvFreeLookPitch = 0;
+  private fpvLaunchGraceTimer = 0;
+  private fpvDetonateQueued = false;
+  private fpvAbortQueued = false;
+  private fpvLastDetonationSeq = 0;
+  private readonly fpvHoldPos = new Vector3();
+  private readonly fpvHoldLookAt = new Vector3();
+  private readonly tmpFpvQuat = new Quaternion();
+  private readonly tmpFpvFreeQuat = new Quaternion();
+  private readonly tmpFpvInput: PlayerFpvControlInput = {
+    dmx: 0,
+    dmy: 0,
+    keyTurn: 0,
+    up: false,
+    down: false,
+    detonate: false,
+    abort: false,
+    invY: 1,
+  };
 
   // Zero-GC cached hit target, ray, collision & scratch vectors for 60–240 FPS hot loops
   private cachedHitTarget!: HitTargetSoldier;
@@ -433,8 +468,46 @@ export class PlayerController {
     this.bindInputs();
   }
 
+  /** Aborts any active player-steered FPV drone or post-impact hold-cam and restores normal vehicle camera. */
+  public abortFpvLink(): void {
+    this.ballistics.abortPlayerFpvDrone();
+    this.isFpvDroneActive = false;
+    this.fpvHoldCamTimer = 0;
+    this.fpvDroneTelemetry = null;
+    this.fpvMouseDx = 0;
+    this.fpvMouseDy = 0;
+    this.fpvFreeLookYaw = 0;
+    this.fpvFreeLookPitch = 0;
+    this.fpvLaunchGraceTimer = 0;
+    this.fpvDetonateQueued = false;
+    this.fpvAbortQueued = false;
+  }
+
+  /** Enters direct UTG-style FPV drone piloting immediately after launching a player-controlled drone. */
+  public activatePlayerFpvLink(): void {
+    const t = this.ballistics.getPlayerFpvTelemetry();
+    if (!t) return;
+    this.isFpvDroneActive = true;
+    this.fpvDroneTelemetry = t;
+    this.fpvLaunchGraceTimer = 0.55;
+    this.fpvMouseDx = 0;
+    this.fpvMouseDy = 0;
+    this.fpvFreeLookYaw = 0;
+    this.fpvFreeLookPitch = 0;
+    this.syncCameraTransformImmediate();
+  }
+
+  /** Injects synthetic mouse/throttle/detonate/abort input into active player FPV drone for deterministic testing. */
+  public injectFpvSteerInput(dmx: number, dmy: number, detonate = false, abort = false): void {
+    this.fpvMouseDx += dmx;
+    this.fpvMouseDy += dmy;
+    if (detonate) this.fpvDetonateQueued = true;
+    if (abort) this.fpvAbortQueued = true;
+  }
+
   /** Cleanly vacates any occupied vehicle so driverId, 1P/FLIR flags, quaternion camera, and engine audio never leak on death/redeploy/menu! */
   public forceLeaveVehicle(): void {
+    this.abortFpvLink();
     if (!this.currentVehicle) return;
     const v = this.currentVehicle;
     if (v.driverId === 'player') {
@@ -474,6 +547,10 @@ export class PlayerController {
     this.isFreeLooking = false;
     this.flightPitchDelta = 0;
     this.flightRollDelta = 0;
+    this.fpvMouseDx = 0;
+    this.fpvMouseDy = 0;
+    this.fpvDetonateQueued = false;
+    this.fpvAbortQueued = false;
     this.hasLastMouse = false;
     this.coyoteTimer = 0;
     this.jumpBufferTimer = 0;
@@ -585,12 +662,19 @@ export class PlayerController {
         e.preventDefault();
       }
 
-      // Engage UTG-style 360° Alt Free-Look Orbit around any vehicle without disturbing turret or aircraft attitude!
+      // Engage UTG-style 360° Alt Free-Look Orbit around any vehicle (or inside FPV drone goggles!) without disturbing attitude!
       if ((e.code === 'AltLeft' || e.code === 'AltRight') && this.currentVehicle && !this.isFreeLooking) {
-        this.orbitYaw = this.vehCamYaw;
-        this.orbitPitch = this.vehCamPitch;
-        this.flightPitchDelta = 0;
-        this.flightRollDelta = 0;
+        if (this.isFpvDroneActive) {
+          this.fpvFreeLookYaw = 0;
+          this.fpvFreeLookPitch = 0;
+          this.fpvMouseDx = 0;
+          this.fpvMouseDy = 0;
+        } else {
+          this.orbitYaw = this.vehCamYaw;
+          this.orbitPitch = this.vehCamPitch;
+          this.flightPitchDelta = 0;
+          this.flightRollDelta = 0;
+        }
         this.isFreeLooking = true;
       }
 
@@ -598,15 +682,24 @@ export class PlayerController {
 
       // Keyboard zoom fallback (= / ] zoom in, - / [ zoom out) for players without a scroll wheel
       if (e.code === 'Equal' || e.code === 'BracketRight') {
-        this.adjustScrollZoom(-110);
+        if (!this.isFpvDroneActive && this.fpvHoldCamTimer <= 0) this.adjustScrollZoom(-110);
         return;
       } else if (e.code === 'Minus' || e.code === 'BracketLeft') {
-        this.adjustScrollZoom(110);
+        if (!this.isFpvDroneActive && this.fpvHoldCamTimer <= 0) this.adjustScrollZoom(110);
         return;
       }
 
       // Guard ALL one-shot toggle/action keys against OS key auto-repeat!
       if (e.repeat) return;
+
+      if (this.isFpvDroneActive || this.fpvHoldCamTimer > 0) {
+        if (e.code === 'KeyE') {
+          this.fpvAbortQueued = true;
+        } else if (e.code === 'Space') {
+          this.fpvDetonateQueued = true;
+        }
+        return;
+      }
 
       if (e.code === 'Digit1') this.switchSlot(0);
       else if (e.code === 'Digit2') this.switchSlot(1);
@@ -860,6 +953,19 @@ export class PlayerController {
       const flightInvY = this.settings.invertFlightY ? -1 : 1;
 
       if (this.currentVehicle) {
+        if (this.fpvHoldCamTimer > 0) return;
+        if (this.isFpvDroneActive) {
+          if (this.isFreeLooking) {
+            const orbitSens = 0.0062 * this.settings.sensitivity;
+            this.fpvFreeLookYaw = wrapAnglePi(this.fpvFreeLookYaw + rawDx * orbitSens);
+            this.fpvFreeLookPitch = Math.max(-1.45, Math.min(1.45, this.fpvFreeLookPitch + rawDy * orbitSens * invY));
+          } else {
+            const fpvSens = this.settings.sensitivity * 1.05;
+            this.fpvMouseDx += rawDx * fpvSens;
+            this.fpvMouseDy += rawDy * fpvSens;
+          }
+          return;
+        }
         const isAircraft = isAirVehicle(this.currentVehicle.type);
         if (this.isFreeLooking) {
           // 360° Free-Look Orbit around vehicle without disturbing turret or aircraft attitude!
@@ -2472,6 +2578,106 @@ export class PlayerController {
       this.flightPitchDelta = 0;
       this.flightRollDelta = 0;
 
+      // UTG-Style Direct Player FPV Drone Piloting & Post-Impact Blast Hold-Cam!
+      const liveFpv = this.ballistics.getPlayerFpvTelemetry();
+      this.fpvDroneTelemetry = liveFpv;
+      const lastDet = this.ballistics.getLastPlayerFpvDetonation();
+      if (lastDet && lastDet.seq !== this.fpvLastDetonationSeq) {
+        this.fpvLastDetonationSeq = lastDet.seq;
+        if (this.isFpvDroneActive) {
+          this.isFpvDroneActive = false;
+          this.fpvHoldCamTimer = FPV_DRONE_LIMITS.POST_DETONATION_HOLD_SEC;
+          this.fpvHoldCamIsCluster = lastDet.isCluster;
+          const bx = lastDet.pos.x - lastDet.dir.x * 9.5;
+          const bz = lastDet.pos.z - lastDet.dir.z * 9.5;
+          const floorY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(bx, bz)) + 2.2;
+          const by = Math.max(floorY, lastDet.pos.y + 3.6 - lastDet.dir.y * 5.0);
+          this.fpvHoldPos.set(bx, by, bz);
+          this.fpvHoldLookAt.copyFrom(lastDet.pos);
+          this.addScreenShake(0.45);
+          this.audio.updateVehicleEngine('none', 0);
+        }
+      }
+
+      if (this.fpvHoldCamTimer > 0) {
+        this.fpvHoldCamTimer = Math.max(0, this.fpvHoldCamTimer - dt);
+        if (this.mouseRightQueued || this.fpvAbortQueued || this.fpvDetonateQueued) {
+          this.fpvHoldCamTimer = 0;
+        }
+        this.mouseLeftQueued = false;
+        this.mouseRightQueued = false;
+        this.fpvDetonateQueued = false;
+        this.fpvAbortQueued = false;
+        this.fpvMouseDx = 0;
+        this.fpvMouseDy = 0;
+        this.ballistics.setPlayerFpvInput(null);
+        // Carrier brakes smoothly while viewing the blast!
+        if (isNavalVehicle(v.type)) this.vehicles.driveNavalVessel(v, dt, 0, 0, false, false);
+        else if (!isAirVehicle(v.type)) this.vehicles.driveGroundVehicle(v, dt, 0, 0, false, true);
+        this.audio.updateDriftAudio(0, 'road');
+        this.position.copyFrom(v.position);
+        this.updateCameraTransform(dt);
+        if (this.fpvHoldCamTimer <= 0) {
+          (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+          this.camera.upVector.set(0, 1, 0);
+        }
+        return;
+      }
+
+      if (liveFpv) {
+        this.isFpvDroneActive = true;
+        this.fpvLaunchGraceTimer = Math.max(0, this.fpvLaunchGraceTimer - dt);
+        const keyTurn =
+          (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
+          (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
+        const upIn = this.keys.has('KeyW') || this.keys.has('ArrowUp');
+        const downIn = this.keys.has('KeyS') || this.keys.has('ArrowDown');
+        const wantDet =
+          !this.isFreeLooking &&
+          this.fpvLaunchGraceTimer <= 0 &&
+          (this.mouseLeftQueued || this.fpvDetonateQueued);
+        const wantAbort = this.mouseRightQueued || this.fpvAbortQueued;
+
+        this.tmpFpvInput.dmx = this.isFreeLooking ? 0 : this.fpvMouseDx;
+        this.tmpFpvInput.dmy = this.isFreeLooking ? 0 : this.fpvMouseDy;
+        this.tmpFpvInput.keyTurn = keyTurn;
+        this.tmpFpvInput.up = upIn;
+        this.tmpFpvInput.down = downIn;
+        this.tmpFpvInput.detonate = wantDet;
+        this.tmpFpvInput.abort = wantAbort;
+        this.tmpFpvInput.invY = this.settings.invertFlightY ? -1 : 1;
+        this.ballistics.setPlayerFpvInput(this.tmpFpvInput);
+
+        this.fpvMouseDx = 0;
+        this.fpvMouseDy = 0;
+        this.mouseLeftQueued = false;
+        this.mouseRightQueued = false;
+        this.fpvDetonateQueued = false;
+        this.fpvAbortQueued = false;
+
+        if (wantAbort) {
+          this.abortFpvLink();
+          (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+          this.camera.upVector.set(0, 1, 0);
+        } else {
+          // Carrier brakes to a stop and holds its turret while the player steers the FPV drone!
+          if (isNavalVehicle(v.type)) this.vehicles.driveNavalVessel(v, dt, 0, 0, false, false);
+          else if (!isAirVehicle(v.type)) this.vehicles.driveGroundVehicle(v, dt, 0, 0, false, true);
+          this.audio.updateDriftAudio(0, 'road');
+          this.audio.updateVehicleEngine('fpv_drone', Math.min(1, liveFpv.speedMps / FPV_DRONE_LIMITS.MAX_SPEED));
+          this.position.copyFrom(v.position);
+          this.updateCameraTransform(dt);
+          return;
+        }
+      } else {
+        if (this.isFpvDroneActive) {
+          this.isFpvDroneActive = false;
+          (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+          this.camera.upVector.set(0, 1, 0);
+        }
+        this.ballistics.setPlayerFpvInput(null);
+      }
+
       if (v.type === 'helicopter') {
         const cyclicPitch = (this.keys.has('KeyW') ? 1 : 0) - (this.keys.has('KeyS') ? 1 : 0);
         const cyclicRoll = (this.keys.has('KeyD') ? 1 : 0) - (this.keys.has('KeyA') ? 1 : 0);
@@ -2653,6 +2859,12 @@ export class PlayerController {
             this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, false);
             if (v.type === 'tank' || v.type === 'warship') this.addScreenShake(0.52);
             else if (v.type === 'submarine') this.addScreenShake(0.28);
+            else if (
+              (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
+              this.ballistics.hasActivePlayerFpvDrone()
+            ) {
+              this.activatePlayerFpvLink();
+            }
           }
         }
         if (wantSecondary) {
@@ -3114,6 +3326,48 @@ export class PlayerController {
     if (this.currentVehicle) {
       const v = this.currentVehicle;
       this.camera.minZ = 0.15;
+
+      // 1) UTG Post-Detonation Impact Hold-Cam: watches the FPV fireball & cascading cluster bomblets before returning to carrier!
+      if (this.fpvHoldCamTimer > 0) {
+        (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+        this.camera.upVector.set(0, 1, 0);
+        this.camera.position.set(
+          this.fpvHoldPos.x + shakeX * 0.65,
+          this.fpvHoldPos.y + shakeY * 0.65,
+          this.fpvHoldPos.z
+        );
+        this.camera.setTarget(this.fpvHoldLookAt);
+        const holdFov = (80 * Math.PI) / 180;
+        this.camera.fov += (holdFov - this.camera.fov) * Math.min(1, dt * 12);
+        return;
+      }
+
+      // 2) UTG Live Direct-Steered FPV Drone Nose Camera (95° wide goggle lens + responsive bank roll + Alt 360° free-look!)
+      if (this.isFpvDroneActive && this.fpvDroneTelemetry) {
+        const t = this.fpvDroneTelemetry;
+        const cp = Math.cos(t.pitch);
+        const fx = Math.sin(t.yaw) * cp;
+        const fy = Math.sin(t.pitch);
+        const fz = Math.cos(t.yaw) * cp;
+        this.camera.position.set(
+          t.pos.x + fx * 0.45 + shakeX * 0.14,
+          t.pos.y + fy * 0.45 + 0.08 + shakeY * 0.14,
+          t.pos.z + fz * 0.45
+        );
+        Quaternion.RotationYawPitchRollToRef(t.yaw, -t.pitch, t.roll, this.tmpFpvQuat);
+        if (this.isFreeLooking) {
+          Quaternion.RotationYawPitchRollToRef(this.fpvFreeLookYaw, this.fpvFreeLookPitch, 0, this.tmpFpvFreeQuat);
+          this.tmpFpvQuat.multiplyInPlace(this.tmpFpvFreeQuat);
+        }
+        if (!this.camera.rotationQuaternion) {
+          this.camera.rotationQuaternion = this.tmpFpvQuat.clone();
+        } else {
+          this.camera.rotationQuaternion.copyFrom(this.tmpFpvQuat);
+        }
+        const fpvFovRad = (95 * Math.PI) / 180;
+        this.camera.fov += (fpvFovRad - this.camera.fov) * Math.min(1, dt * 16);
+        return;
+      }
 
       // Smooth UTG-style spring-damped follow pivot (snaps cleanly on spawn/teleport > 25m)
       if (!this.vehCamInit || Vector3.DistanceSquared(this.vehFollowPivot, v.position) > 625) {

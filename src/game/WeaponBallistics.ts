@@ -13,11 +13,14 @@ import {
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  FPV_DRONE_LIMITS,
   PLAYER_MISSILE_SPEED_MPS,
+  PlayerFpvKinematics,
   segmentIntersectsAABBSlab,
   shouldPlayerMissileSnapHit,
+  stepPlayerFpvKinematics,
 } from './CombatInvariants';
-import { getAltitudeGravityScale, Team, VehicleType } from './Config';
+import { HELI_CEILING_LIMIT, getAltitudeGravityScale, MAP_HALF, Team, VehicleType } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
@@ -125,6 +128,49 @@ export interface ProjectileSpawn {
   swarmPhase?: number;
   /** Optional world aim target point for FPV swarm terminal dive */
   aimPoint?: Vector3;
+  /** True when this FPV drone is directly steered by the player (UTG-style FPV goggles!) */
+  playerControlled?: boolean;
+  /** True for Drone Mothership wingman FPV drones flying in formation alongside the player-steered lead drone */
+  followPlayerDrone?: boolean;
+  formationOffsetX?: number;
+  formationOffsetY?: number;
+  formationOffsetZ?: number;
+  initialYaw?: number;
+  initialPitch?: number;
+}
+
+export interface PlayerFpvControlInput {
+  dmx: number;
+  dmy: number;
+  keyTurn: number;
+  up: boolean;
+  down: boolean;
+  detonate: boolean;
+  abort: boolean;
+  invY: number;
+}
+
+export interface PlayerFpvTelemetry {
+  pos: Vector3;
+  yaw: number;
+  pitch: number;
+  roll: number;
+  speedMps: number;
+  speedKmh: number;
+  altM: number;
+  phase: 'launch' | 'fly' | 'fall';
+  isClusterSwarm: boolean;
+  wingmenAlive: number;
+  batterySec: number;
+  maxBatterySec: number;
+  weaponName: string;
+}
+
+export interface PlayerFpvDetonationInfo {
+  seq: number;
+  pos: Vector3;
+  dir: Vector3;
+  isCluster: boolean;
 }
 
 export interface HitTargetSoldier {
@@ -216,6 +262,19 @@ interface ActiveProjectile {
   swarmPhase: number;
   hasAimPoint: boolean;
   aimPoint: Vector3;
+  playerControlled: boolean;
+  followPlayerDrone: boolean;
+  formationOffsetX: number;
+  formationOffsetY: number;
+  formationOffsetZ: number;
+  fpvPhase: 'launch' | 'fly' | 'fall';
+  fpvYaw: number;
+  fpvPitch: number;
+  fpvRoll: number;
+  fpvAimYaw: number;
+  fpvAimPitch: number;
+  fpvSpeed: number;
+  manualDetonate: boolean;
 }
 
 export interface ActiveC4Pack {
@@ -314,6 +373,31 @@ export class WeaponBallistics {
   private clusterGlowMat: StandardMaterial;
   private projSeq = 0;
 
+  // Player-steered FPV drone state (UTG direct piloting + post-detonation hold-cam event)
+  private fpvInput: PlayerFpvControlInput | null = null;
+  private fpvDetonationSeq = 0;
+  private lastFpvDetonation: PlayerFpvDetonationInfo | null = null;
+  private readonly tmpFpvKin: PlayerFpvKinematics = { yaw: 0, pitch: 0, roll: 0, aimYaw: 0, aimPitch: 0, speed: 0 };
+  private readonly tmpFpvLeadPos = new Vector3();
+  private readonly tmpFpvTelemetryPos = new Vector3();
+  private readonly tmpFpvDetPos = new Vector3();
+  private readonly tmpFpvDetDir = new Vector3();
+  private readonly fpvTelemetryObj: PlayerFpvTelemetry = {
+    pos: new Vector3(),
+    yaw: 0,
+    pitch: 0,
+    roll: 0,
+    speedMps: 0,
+    speedKmh: 0,
+    altM: 0,
+    phase: 'launch',
+    isClusterSwarm: false,
+    wingmenAlive: 0,
+    batterySec: FPV_DRONE_LIMITS.MAX_FLIGHT_SEC,
+    maxBatterySec: FPV_DRONE_LIMITS.MAX_FLIGHT_SEC,
+    weaponName: '',
+  };
+
   // Zero-GC pre-allocated ordnance mesh pools (eliminates runtime instantiate/dispose churn!)
   private ordnancePools: Record<Exclude<ProjectileKind, 'bullet'>, TransformNode[]> = {
     rocket: [],
@@ -373,6 +457,19 @@ export class WeaponBallistics {
         swarmPhase: 0,
         hasAimPoint: false,
         aimPoint: new Vector3(),
+        playerControlled: false,
+        followPlayerDrone: false,
+        formationOffsetX: 0,
+        formationOffsetY: 0,
+        formationOffsetZ: 0,
+        fpvPhase: 'launch',
+        fpvYaw: 0,
+        fpvPitch: 0,
+        fpvRoll: 0,
+        fpvAimYaw: 0,
+        fpvAimPitch: 0,
+        fpvSpeed: 0,
+        manualDetonate: false,
       });
     }
 
@@ -922,7 +1019,14 @@ export class WeaponBallistics {
   public spawn(spec: ProjectileSpawn): void {
     let slot: ActiveProjectile;
     if (this.activeCount >= MAX_TRACER_INSTANCES) {
-      slot = this.pool[0];
+      let evictIdx = 0;
+      for (let i = 0; i < this.activeCount; i++) {
+        if (!this.pool[i].playerControlled && !this.pool[i].followPlayerDrone) {
+          evictIdx = i;
+          break;
+        }
+      }
+      slot = this.pool[evictIdx];
       this.releaseOrdnanceMesh(slot.kind, slot.mesh);
       slot.mesh = null;
     } else {
@@ -931,10 +1035,14 @@ export class WeaponBallistics {
 
     const node: TransformNode | null = spec.kind === 'bullet' ? null : this.acquireOrdnanceMesh(spec.kind);
     this.tmpDir.copyFrom(spec.direction).normalize();
+    const isPlayerFpv = Boolean(spec.playerControlled && spec.kind === 'fpv_drone');
+    const isWingmanFpv = Boolean(spec.followPlayerDrone && spec.kind === 'fpv_drone');
     if (node) {
       node.position.copyFrom(spec.origin);
       if (!node.rotationQuaternion) node.rotationQuaternion = Quaternion.Identity();
       this.orientQuatAlongDir(this.tmpDir.x, this.tmpDir.y, this.tmpDir.z, 0, node.rotationQuaternion);
+      // Hide the player's own FPV chassis while looking from its nose camera so rotors never clip the lens!
+      node.setEnabled(!isPlayerFpv);
     }
 
     slot.mesh = node;
@@ -943,10 +1051,12 @@ export class WeaponBallistics {
     const isGuaranteedPlayerMissile = spec.isPlayerOwned && spec.kind === 'missile' && !spec.alwaysMiss;
     const launchSpeed = isGuaranteedPlayerMissile ? PLAYER_MISSILE_SPEED_MPS : spec.speed;
     slot.vel.set(this.tmpDir.x * launchSpeed, this.tmpDir.y * launchSpeed, this.tmpDir.z * launchSpeed);
-    slot.gravity = isGuaranteedPlayerMissile ? 0 : 9.81 * spec.gravityScale;
+    slot.gravity = isGuaranteedPlayerMissile || isPlayerFpv ? 0 : 9.81 * spec.gravityScale;
     slot.age = 0;
     slot.maxAge = isGuaranteedPlayerMissile
       ? Math.max(spec.maxAgeOverride ?? 0, 60.0)
+      : isPlayerFpv || isWingmanFpv
+      ? FPV_DRONE_LIMITS.MAX_FLIGHT_SEC
       : spec.maxAgeOverride ??
         (spec.kind === 'grenade'
           ? 2.4
@@ -995,6 +1105,120 @@ export class WeaponBallistics {
       slot.aimPoint.copyFrom(spec.aimPoint);
     } else {
       slot.aimPoint.set(0, 0, 0);
+    }
+    slot.playerControlled = isPlayerFpv;
+    slot.followPlayerDrone = isWingmanFpv;
+    slot.formationOffsetX = spec.formationOffsetX ?? 0;
+    slot.formationOffsetY = spec.formationOffsetY ?? 0;
+    slot.formationOffsetZ = spec.formationOffsetZ ?? 0;
+    const initYaw = spec.initialYaw ?? Math.atan2(this.tmpDir.x, this.tmpDir.z);
+    const initPitch = Math.max(
+      -FPV_DRONE_LIMITS.MAX_PITCH_RAD,
+      Math.min(FPV_DRONE_LIMITS.MAX_PITCH_RAD, spec.initialPitch ?? Math.asin(Math.max(-0.98, Math.min(0.98, this.tmpDir.y))))
+    );
+    slot.fpvPhase = isPlayerFpv ? 'launch' : 'fly';
+    slot.fpvYaw = initYaw;
+    slot.fpvPitch = initPitch;
+    slot.fpvRoll = 0;
+    slot.fpvAimYaw = initYaw;
+    slot.fpvAimPitch = initPitch;
+    slot.fpvSpeed = isPlayerFpv ? 0 : launchSpeed;
+    slot.manualDetonate = false;
+  }
+
+  /** Supplies the latest frame's direct player FPV steering input (UTG-style). */
+  public setPlayerFpvInput(input: PlayerFpvControlInput | null): void {
+    this.fpvInput = input;
+  }
+
+  /** Returns true while a player-steered FPV drone is currently airborne and linked. */
+  public hasActivePlayerFpvDrone(): boolean {
+    for (let i = 0; i < this.activeCount; i++) {
+      if (this.pool[i].playerControlled) return true;
+    }
+    return false;
+  }
+
+  /** Zero-GC live telemetry for the active player-steered FPV drone (or null if none linked). */
+  public getPlayerFpvTelemetry(): PlayerFpvTelemetry | null {
+    let lead: ActiveProjectile | null = null;
+    let wingmen = 0;
+    for (let i = 0; i < this.activeCount; i++) {
+      const p = this.pool[i];
+      if (p.playerControlled) lead = p;
+      else if (p.followPlayerDrone) wingmen++;
+    }
+    if (!lead) return null;
+    const groundY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(lead.pos.x, lead.pos.z));
+    this.tmpFpvTelemetryPos.copyFrom(lead.pos);
+    const t = this.fpvTelemetryObj;
+    t.pos.copyFrom(this.tmpFpvTelemetryPos);
+    t.yaw = lead.fpvYaw;
+    t.pitch = lead.fpvPitch;
+    t.roll = lead.fpvRoll;
+    t.speedMps = lead.fpvSpeed;
+    t.speedKmh = Math.round(lead.fpvSpeed * 3.6);
+    t.altM = Math.max(0, Math.round(lead.pos.y - groundY));
+    t.phase = lead.fpvPhase;
+    t.isClusterSwarm = lead.clusterCount > 0 || wingmen > 0;
+    t.wingmenAlive = wingmen;
+    t.batterySec = Math.max(0, lead.maxAge - lead.age);
+    t.maxBatterySec = lead.maxAge;
+    t.weaponName = lead.weaponName;
+    return t;
+  }
+
+  /** Returns the most recent player-piloted FPV detonation for the UTG post-impact hold-cam. */
+  public getLastPlayerFpvDetonation(): PlayerFpvDetonationInfo | null {
+    return this.lastFpvDetonation;
+  }
+
+  /** Cuts link on any active player-steered FPV drone immediately (death, exit vehicle, RMB/E abort). */
+  public abortPlayerFpvDrone(): void {
+    let releasePos: Vector3 | null = null;
+    for (let i = 0; i < this.activeCount; i++) {
+      const p = this.pool[i];
+      if (p.playerControlled) {
+        p.playerControlled = false;
+        p.fpvPhase = 'fall';
+        p.gravity = 16.0;
+        p.maxAge = Math.min(p.maxAge, p.age + 3.0);
+        if (p.mesh) p.mesh.setEnabled(true);
+        const cp = Math.cos(p.fpvPitch);
+        this.tmpFpvLeadPos.set(
+          p.pos.x + Math.sin(p.fpvYaw) * cp * 60,
+          Math.max(this.terrain.waterLevel, p.pos.y - 10),
+          p.pos.z + Math.cos(p.fpvYaw) * cp * 60
+        );
+        releasePos = this.tmpFpvLeadPos;
+      }
+    }
+    if (releasePos) {
+      this.releaseFormationWingmenToPoint(releasePos);
+    }
+    this.fpvInput = null;
+  }
+
+  /** Releases Mothership formation wingmen into a cascading cluster dive onto `impactPos`! */
+  private releaseFormationWingmenToPoint(impactPos: Vector3): void {
+    let idx = 0;
+    for (let i = 0; i < this.activeCount; i++) {
+      const w = this.pool[i];
+      if (!w.followPlayerDrone) continue;
+      w.followPlayerDrone = false;
+      w.lockTargetVehicleId = null;
+      w.lockTargetSoldierId = null;
+      const k = idx++;
+      const ang = k * 2.399963 + w.swarmPhase;
+      const spread = 4.0 + (k % 3) * 4.2;
+      const ax = impactPos.x + Math.cos(ang) * spread;
+      const az = impactPos.z + Math.sin(ang) * spread;
+      const surfY = Math.max(this.terrain.waterLevel + 0.35, this.terrain.getGroundHeightOnly(ax, az) + 0.5);
+      const ay = Math.max(surfY, impactPos.y - 1.5 - (k % 2) * 1.2);
+      w.hasAimPoint = true;
+      w.aimPoint.set(ax, ay, az);
+      w.cruiseSpeed = 108;
+      w.maxAge = Math.min(w.maxAge, w.age + 4.5);
     }
   }
 
@@ -1243,6 +1467,15 @@ export class WeaponBallistics {
     this.tmpPlayerEye.set(playerPos.x, playerPos.y + 1.5, playerPos.z);
     let usTracerCount = 0;
     let ruTracerCount = 0;
+
+    // Locate the active player-steered FPV lead drone once (zero-GC) so Mothership wingmen can fly in V-formation!
+    let fpvLead: ActiveProjectile | null = null;
+    for (let li = 0; li < this.activeCount; li++) {
+      if (this.pool[li].playerControlled) {
+        fpvLead = this.pool[li];
+        break;
+      }
+    }
 
     for (let i = this.activeCount - 1; i >= 0; i--) {
       const p = this.pool[i];
@@ -1536,9 +1769,116 @@ export class WeaponBallistics {
             p.vel.y -= altGrav * dt;
           }
         }
+      } else if (p.kind === 'fpv_drone' && p.playerControlled) {
+        // UTG-style directly player-steered FPV Kamikaze / Cluster Lead Drone!
+        const inp = this.fpvInput;
+        if (inp?.abort) {
+          p.playerControlled = false;
+          p.fpvPhase = 'fall';
+          p.gravity = 16.0;
+          p.maxAge = Math.min(p.maxAge, p.age + 3.0);
+          if (p.mesh) p.mesh.setEnabled(true);
+          const cp = Math.cos(p.fpvPitch);
+          this.tmpFpvLeadPos.set(
+            p.pos.x + Math.sin(p.fpvYaw) * cp * 60,
+            Math.max(this.terrain.waterLevel, p.pos.y - 10),
+            p.pos.z + Math.cos(p.fpvYaw) * cp * 60
+          );
+          this.releaseFormationWingmenToPoint(this.tmpFpvLeadPos);
+          fpvLead = null;
+        } else if (p.fpvPhase === 'launch') {
+          // Crisp 0.55s vertical lift-off off Drone Carrier / Mothership flight deck while letting player pre-aim!
+          if (inp) {
+            p.fpvAimYaw += inp.dmx * FPV_DRONE_LIMITS.YAW_SENS + inp.keyTurn * FPV_DRONE_LIMITS.KEY_TURN_RAD_S * dt;
+            p.fpvAimPitch = Math.max(
+              -FPV_DRONE_LIMITS.MAX_PITCH_RAD,
+              Math.min(FPV_DRONE_LIMITS.MAX_PITCH_RAD, p.fpvAimPitch - inp.dmy * FPV_DRONE_LIMITS.PITCH_SENS * (inp.invY < 0 ? -1 : 1))
+            );
+            const attA = 1 - Math.exp(-FPV_DRONE_LIMITS.ATTITUDE_DAMP * dt);
+            p.fpvYaw += (p.fpvAimYaw - p.fpvYaw) * attA;
+            p.fpvPitch += (p.fpvAimPitch - p.fpvPitch) * attA;
+          }
+          p.fpvSpeed = 0;
+          p.vel.set(0, FPV_DRONE_LIMITS.LAUNCH_CLIMB_MPS, 0);
+          if (p.age >= FPV_DRONE_LIMITS.LAUNCH_PHASE_SEC) {
+            p.fpvPhase = 'fly';
+            p.fpvSpeed = FPV_DRONE_LIMITS.DEFAULT_SPEED * 0.88;
+          }
+        } else {
+          // Full UTG-style direct flight: mouse steers yaw/pitch, W/S throttle 0..48 m/s (hover to sprint), A/D yaw, auto bank!
+          this.tmpFpvKin.yaw = p.fpvYaw;
+          this.tmpFpvKin.pitch = p.fpvPitch;
+          this.tmpFpvKin.roll = p.fpvRoll;
+          this.tmpFpvKin.aimYaw = p.fpvAimYaw;
+          this.tmpFpvKin.aimPitch = p.fpvAimPitch;
+          this.tmpFpvKin.speed = p.fpvSpeed;
+          stepPlayerFpvKinematics(
+            this.tmpFpvKin,
+            inp ?? { dmx: 0, dmy: 0, keyTurn: 0, up: false, down: false, invY: 1 },
+            dt
+          );
+          p.fpvYaw = this.tmpFpvKin.yaw;
+          p.fpvPitch = this.tmpFpvKin.pitch;
+          p.fpvRoll = this.tmpFpvKin.roll;
+          p.fpvAimYaw = this.tmpFpvKin.aimYaw;
+          p.fpvAimPitch = this.tmpFpvKin.aimPitch;
+          p.fpvSpeed = this.tmpFpvKin.speed;
+
+          const cp = Math.cos(p.fpvPitch);
+          const fx = Math.sin(p.fpvYaw) * cp;
+          const fy = Math.sin(p.fpvPitch);
+          const fz = Math.cos(p.fpvYaw) * cp;
+          p.vel.set(fx * p.fpvSpeed, fy * p.fpvSpeed, fz * p.fpvSpeed);
+
+          // Keep directly steered drone smoothly inside map boundaries & sky ceiling
+          const borderLim = MAP_HALF - 18;
+          if (Math.abs(p.pos.x + p.vel.x * dt) > borderLim) p.vel.x = 0;
+          if (Math.abs(p.pos.z + p.vel.z * dt) > borderLim) p.vel.z = 0;
+          if (p.pos.y + p.vel.y * dt > HELI_CEILING_LIMIT - 25 && p.vel.y > 0) p.vel.y = 0;
+
+          if (inp?.detonate && p.age >= FPV_DRONE_LIMITS.LAUNCH_PHASE_SEC + 0.12) {
+            p.manualDetonate = true;
+          }
+        }
+      } else if (p.kind === 'fpv_drone' && p.followPlayerDrone && fpvLead) {
+        // Drone Mothership V-Formation Wingman: flies dynamically alongside the player-steered lead FPV drone!
+        if (fpvLead.fpvPhase === 'launch') {
+          p.vel.set(0, FPV_DRONE_LIMITS.LAUNCH_CLIMB_MPS * 0.96, 0);
+        } else {
+          const ly = fpvLead.fpvYaw;
+          const lp = fpvLead.fpvPitch;
+          const cP = Math.cos(lp);
+          const lfx = Math.sin(ly) * cP;
+          const lfy = Math.sin(lp);
+          const lfz = Math.cos(ly) * cP;
+          const rx = Math.cos(ly);
+          const rz = -Math.sin(ly);
+          const wobbleX = Math.sin(p.age * 4.4 + p.swarmPhase) * 0.65;
+          const wobbleY = Math.cos(p.age * 3.8 + p.swarmPhase) * 0.45;
+          const slotX = fpvLead.pos.x + rx * (p.formationOffsetX + wobbleX) + lfx * p.formationOffsetZ;
+          const slotY = Math.max(
+            this.terrain.waterLevel + 1.8,
+            fpvLead.pos.y + p.formationOffsetY + wobbleY + lfy * p.formationOffsetZ
+          );
+          const slotZ = fpvLead.pos.z + rz * (p.formationOffsetX + wobbleX) + lfz * p.formationOffsetZ;
+          const dxS = slotX - p.pos.x;
+          const dyS = slotY - p.pos.y;
+          const dzS = slotZ - p.pos.z;
+          const distS = Math.hypot(dxS, dyS, dzS);
+          const pullGain = Math.min(6.5, 2.8 + distS * 0.14);
+          p.vel.set(
+            fpvLead.vel.x + dxS * pullGain,
+            fpvLead.vel.y + dyS * pullGain,
+            fpvLead.vel.z + dzS * pullGain
+          );
+          const vSpd = p.vel.length();
+          if (vSpd > 78) p.vel.scaleInPlace(78 / vSpd);
+        }
       } else if (p.kind === 'fpv_drone') {
         // Agile Kamikaze FPV Quadcopter: rapid climb-off-rail, dynamic swarm weave, target acquisition & terminal dive!
-        if (!p.alwaysMiss) {
+        if (p.fpvPhase === 'fall') {
+          p.vel.y -= altGrav * dt;
+        } else if (!p.alwaysMiss) {
           if (p.lockTargetVehicleId) {
             for (let vi = 0; vi < vehicles.length; vi++) {
               const tv = vehicles[vi];
@@ -1559,7 +1899,8 @@ export class WeaponBallistics {
           }
 
           // After 0.16s off launch rail, seek closest enemy near aimPoint (or along flight vector)
-          if (!lockedVeh && !lockedSoldier && p.age > 0.16) {
+          const terminalAimDive = p.hasAimPoint && Vector3.Distance(p.pos, p.aimPoint) < 38;
+          if (!lockedVeh && !lockedSoldier && p.age > 0.16 && !terminalAimDive) {
             const refX = p.hasAimPoint ? p.aimPoint.x : p.pos.x;
             const refZ = p.hasAimPoint ? p.aimPoint.z : p.pos.z;
             const vLen = p.vel.length() || 1;
@@ -1608,62 +1949,68 @@ export class WeaponBallistics {
           }
         }
 
-        const cruise = Math.max(72, p.cruiseSpeed);
-        const curSpd = Math.min(cruise, Math.max(p.vel.length(), 42) + 85 * dt);
-        const hasTarget = Boolean(lockedVeh || lockedSoldier || p.hasAimPoint);
-        if (p.age > 0.14 && hasTarget && !p.alwaysMiss) {
-          const tx = lockedVeh ? lockedVeh.position.x : lockedSoldier ? lockedSoldier.position.x : p.aimPoint.x;
-          const ty = lockedVeh
-            ? lockedVeh.position.y + lockedVeh.height * 0.48
-            : lockedSoldier
-            ? lockedSoldier.position.y + 1.05
-            : p.aimPoint.y;
-          const tz = lockedVeh ? lockedVeh.position.z : lockedSoldier ? lockedSoldier.position.z : p.aimPoint.z;
-          const dxT = tx - p.pos.x;
-          const dyT = ty - p.pos.y;
-          const dzT = tz - p.pos.z;
-          const dist = Math.hypot(dxT, dyT, dzT);
+        if (p.fpvPhase !== 'fall') {
+          const cruise = Math.max(72, p.cruiseSpeed);
+          const curSpd = Math.min(cruise, Math.max(p.vel.length(), 42) + 85 * dt);
+          const hasTarget = Boolean(lockedVeh || lockedSoldier || p.hasAimPoint);
+          if (p.age > 0.14 && hasTarget && !p.alwaysMiss) {
+            const tx = lockedVeh ? lockedVeh.position.x : lockedSoldier ? lockedSoldier.position.x : p.aimPoint.x;
+            const ty = lockedVeh
+              ? lockedVeh.position.y + lockedVeh.height * 0.48
+              : lockedSoldier
+              ? lockedSoldier.position.y + 1.05
+              : p.aimPoint.y;
+            const tz = lockedVeh ? lockedVeh.position.z : lockedSoldier ? lockedSoldier.position.z : p.aimPoint.z;
+            const dxT = tx - p.pos.x;
+            const dyT = ty - p.pos.y;
+            const dzT = tz - p.pos.z;
+            const dist = Math.hypot(dxT, dyT, dzT);
 
-          // Swarm organic weave during cruise, tightening smoothly into razor-sharp kamikaze dive < 30m!
-          const weaveAmp = dist > 30 ? Math.min(1, (dist - 30) / 55) * 0.20 : 0;
-          const hLen = Math.hypot(dxT, dzT) || 1;
-          const rx = -dzT / hLen;
-          const rz = dxT / hLen;
-          const weaveLat = Math.sin(p.age * 6.8 + p.swarmPhase) * weaveAmp;
-          const weaveLift = dist > 26 ? 0.14 + Math.cos(p.age * 5.2 + p.swarmPhase) * weaveAmp * 0.55 : 0;
-
-          if (dist > 0.05) {
-            this.tmpDesiredDir.set(dxT / dist + rx * weaveLat, dyT / dist + weaveLift, dzT / dist + rz * weaveLat);
-            // Terrain-hugging climb over islands & waves while cruising to distant target
-            if (dist > 28) {
-              const aheadX = p.pos.x + (dxT / hLen) * 14;
-              const aheadZ = p.pos.z + (dzT / hLen) * 14;
-              const minClearY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(aheadX, aheadZ)) + 4.8;
-              if (p.pos.y < minClearY) {
-                this.tmpDesiredDir.y = Math.max(this.tmpDesiredDir.y, 0.36);
-              }
+            if (!lockedVeh && !lockedSoldier && p.hasAimPoint && dist <= Math.max(4.2, curSpd * dt * 1.25)) {
+              p.manualDetonate = true;
             }
-            this.tmpDesiredDir.normalize();
-            const vLen = p.vel.length() || 1;
-            const steer = 1 - Math.exp(-(dist < 38 ? 14.5 : 7.8) * dt);
-            this.tmpDir.set(p.vel.x / vLen, p.vel.y / vLen, p.vel.z / vLen);
-            this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steer;
-            this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steer;
-            this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steer;
-            if (this.tmpDir.lengthSquared() < 1e-5) this.tmpDir.copyFrom(this.tmpDesiredDir);
-            else this.tmpDir.normalize();
-            p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
+
+            // Swarm organic weave during cruise, tightening smoothly into razor-sharp kamikaze dive < 30m!
+            const weaveAmp = dist > 30 ? Math.min(1, (dist - 30) / 55) * 0.20 : 0;
+            const hLen = Math.hypot(dxT, dzT) || 1;
+            const rx = -dzT / hLen;
+            const rz = dxT / hLen;
+            const weaveLat = Math.sin(p.age * 6.8 + p.swarmPhase) * weaveAmp;
+            const weaveLift = dist > 26 ? 0.14 + Math.cos(p.age * 5.2 + p.swarmPhase) * weaveAmp * 0.55 : 0;
+
+            if (dist > 0.05) {
+              this.tmpDesiredDir.set(dxT / dist + rx * weaveLat, dyT / dist + weaveLift, dzT / dist + rz * weaveLat);
+              // Terrain-hugging climb over islands & waves while cruising to distant target
+              if (dist > 28) {
+                const aheadX = p.pos.x + (dxT / hLen) * 14;
+                const aheadZ = p.pos.z + (dzT / hLen) * 14;
+                const minClearY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(aheadX, aheadZ)) + 4.8;
+                if (p.pos.y < minClearY) {
+                  this.tmpDesiredDir.y = Math.max(this.tmpDesiredDir.y, 0.36);
+                }
+              }
+              this.tmpDesiredDir.normalize();
+              const vLen = p.vel.length() || 1;
+              const steer = 1 - Math.exp(-(dist < 38 ? 14.5 : 7.8) * dt);
+              this.tmpDir.set(p.vel.x / vLen, p.vel.y / vLen, p.vel.z / vLen);
+              this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steer;
+              this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steer;
+              this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steer;
+              if (this.tmpDir.lengthSquared() < 1e-5) this.tmpDir.copyFrom(this.tmpDesiredDir);
+              else this.tmpDir.normalize();
+              p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
+            }
+          } else if (p.alwaysMiss) {
+            // Enemy AI FPV drone breaks safely upward/sideways away from player
+            if (Vector3.Distance(p.pos, playerPos) < 28) {
+              p.vel.y += 28 * dt;
+              p.vel.x += p.missSide * 22 * dt;
+            }
+          } else {
+            // Maintain brisk forward FPV cruise when fired without an explicit aim target
+            const vLen = p.vel.length();
+            if (vLen > 0.5) p.vel.scaleInPlace(curSpd / vLen);
           }
-        } else if (p.alwaysMiss) {
-          // Enemy AI FPV drone breaks safely upward/sideways away from player
-          if (Vector3.Distance(p.pos, playerPos) < 28) {
-            p.vel.y += 28 * dt;
-            p.vel.x += p.missSide * 22 * dt;
-          }
-        } else {
-          // Maintain brisk forward FPV cruise when fired without an explicit aim target
-          const vLen = p.vel.length();
-          if (vLen > 0.5) p.vel.scaleInPlace(curSpd / vLen);
         }
       } else {
         p.vel.y -= altGrav * dt;
@@ -2089,9 +2436,14 @@ export class WeaponBallistics {
         }
       }
 
+      if (p.manualDetonate) {
+        hit = true;
+      }
+
       if (hit || p.age >= p.maxAge) {
         const suppressSplashOnRicochet = spawnRico && p.kind === 'tank_shell';
         const isClusterSub = p.kind === 'cluster_bomblet';
+        const wasPlayerFpv = p.playerControlled;
         const clusterN = hit && !suppressSplashOnRicochet ? p.clusterCount : 0;
         const clusterRad = p.clusterRadius;
         const clusterDmg = p.clusterDamage;
@@ -2103,6 +2455,22 @@ export class WeaponBallistics {
         const clusterX = p.pos.x;
         const clusterY = p.pos.y + 1.15;
         const clusterZ = p.pos.z;
+
+        if (wasPlayerFpv) {
+          this.tmpFpvDetPos.copyFrom(p.pos);
+          const cp = Math.cos(p.fpvPitch);
+          this.tmpFpvDetDir.set(Math.sin(p.fpvYaw) * cp, Math.sin(p.fpvPitch), Math.cos(p.fpvYaw) * cp);
+          if (this.tmpFpvDetDir.lengthSquared() < 1e-4) this.tmpFpvDetDir.set(0, -0.35, 1).normalize();
+          else this.tmpFpvDetDir.normalize();
+          this.lastFpvDetonation = {
+            seq: ++this.fpvDetonationSeq,
+            pos: this.tmpFpvDetPos.clone(),
+            dir: this.tmpFpvDetDir.clone(),
+            isCluster: clusterN > 0,
+          };
+          p.playerControlled = false;
+          fpvLead = null;
+        }
 
         if (hit && p.splashRadius > 0 && !suppressSplashOnRicochet) {
           this.applyExplosion(
@@ -2125,6 +2493,9 @@ export class WeaponBallistics {
           );
         }
         this.despawnAt(i);
+        if (wasPlayerFpv) {
+          this.releaseFormationWingmenToPoint(this.tmpFpvDetPos);
+        }
         if (clusterN > 0) {
           // Cluster Bomb Submunition Burst: scatter glowing bomblets radially upward & outward for cascading secondary explosions!
           const angleStep = (Math.PI * 2) / clusterN;
@@ -2745,6 +3116,8 @@ export class WeaponBallistics {
 
   /** Clears all in-flight projectiles, tracers, and planted C4 packs cleanly on match reset. */
   public reset(): void {
+    this.fpvInput = null;
+    this.lastFpvDetonation = null;
     while (this.activeCount > 0) {
       this.despawnAt(this.activeCount - 1);
     }

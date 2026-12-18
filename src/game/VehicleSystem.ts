@@ -3239,8 +3239,9 @@ export class VehicleSystem {
     }
 
     if (v.type === 'drone_carrier') {
-      // Tactical FPV Kamikaze Drone Launch (agile quadcopter warhead diving onto enemies/vehicles!)
-      v.primaryCooldown = v.primaryReloadTime;
+      // Player LMB: directly steered UTG-style FPV Kamikaze Drone! AI bots still launch autonomous FPV drones.
+      if (isPlayer && this.ballistics.hasActivePlayerFpvDrone()) return false;
+      v.primaryCooldown = isPlayer ? 2.2 : v.primaryReloadTime;
       if (aimDir) {
         this.tmpFireDir.copyFrom(aimDir).normalize();
       } else {
@@ -3249,39 +3250,45 @@ export class VehicleSystem {
       }
       const sinH = Math.sin(v.yaw);
       const cosH = Math.cos(v.yaw);
-      this.tmpFireOrigin.set(v.position.x - sinH * 1.1, v.position.y + 3.45, v.position.z - cosH * 1.1);
+      this.tmpFireOrigin.set(v.position.x - sinH * 1.1, v.position.y + 3.55, v.position.z - cosH * 1.1);
       this.tmpFireMuzzle.copyFrom(this.tmpFireOrigin);
-      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
-      // Slight upward catapult kick off the roof rack before terminal dive
-      this.tmpFireSpread.set(this.tmpFireDir.x, this.tmpFireDir.y + 0.16, this.tmpFireDir.z).normalize();
+      if (!isPlayer) {
+        this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+      }
+      this.tmpFireSpread.set(this.tmpFireDir.x, this.tmpFireDir.y + (isPlayer ? 0.04 : 0.16), this.tmpFireDir.z).normalize();
 
       this.ballistics.spawn({
         origin: this.tmpFireMuzzle,
         direction: this.tmpFireSpread,
-        speed: 62,
-        cruiseSpeed: 108,
+        speed: isPlayer ? 0 : 62,
+        cruiseSpeed: isPlayer ? 48 : 108,
         gravityScale: 0,
-        damage: 185 * npcDmgScale,
+        damage: (isPlayer ? 340 : 185) * npcDmgScale,
         headshotMult: 1.0,
         team,
         ownerId: attackerId,
         weaponName: v.homeTeam === 'RU' ? 'LANCET FPV DRONE' : 'SWITCHBLADE FPV DRONE',
         kind: 'fpv_drone',
-        splashRadius: 12.5,
-        splashDamage: 195 * npcDmgScale,
-        vehicleDamageMult: 2.15,
+        splashRadius: isPlayer ? 14.0 : 12.5,
+        splashDamage: (isPlayer ? 320 : 195) * npcDmgScale,
+        vehicleDamageMult: isPlayer ? 2.3 : 2.15,
         isPlayerOwned: isPlayer,
         alwaysMiss: alwaysMiss && !isPlayer,
-        aimPoint: aimTargetPoint,
+        aimPoint: isPlayer ? undefined : aimTargetPoint,
         swarmPhase: Math.random() * Math.PI * 2,
+        playerControlled: isPlayer,
+        initialYaw: Math.atan2(this.tmpFireDir.x, this.tmpFireDir.z),
+        initialPitch: isPlayer ? Math.max(-0.35, Math.min(0.45, Math.asin(Math.max(-0.95, Math.min(0.95, this.tmpFireDir.y))))) : undefined,
       });
       this.audio.playFpvDroneLaunch(this.getWeaponAudioDist(v, isPlayer), false);
       return true;
     }
 
     if (v.type === 'drone_mothership') {
-      // 6-Drone FPV Cluster-Bomb Swarm launching in formation off the wide carrier flight deck!
-      v.primaryCooldown = v.primaryReloadTime;
+      // Player LMB: directly steered Lead FPV Cluster-Bomb Drone + 5 V-formation wingman cluster drones!
+      // AI bots still launch autonomous 6-drone cluster swarms.
+      if (isPlayer && this.ballistics.hasActivePlayerFpvDrone()) return false;
+      v.primaryCooldown = isPlayer ? 2.6 : v.primaryReloadTime;
       if (aimDir) {
         this.tmpFireDir.copyFrom(aimDir).normalize();
       } else {
@@ -3297,49 +3304,63 @@ export class VehicleSystem {
       const arLen = Math.hypot(aimRightX, aimRightZ) || 1;
       const arx = aimRightX / arLen;
       const arz = aimRightZ / arLen;
+      const leadYaw = Math.atan2(this.tmpFireDir.x, this.tmpFireDir.z);
+      const leadPitch = Math.max(-0.35, Math.min(0.45, Math.asin(Math.max(-0.95, Math.min(0.95, this.tmpFireDir.y)))));
+
+      // Wingman forward-swept V-formation offsets around player-steered lead drone (clearly flanking inside 95° FPV FOV!)
+      const wingOffsets: readonly [number, number, number][] = [
+        [-2.8, -0.35, 5.2],
+        [2.8, -0.35, 5.2],
+        [-5.2, 0.55, 6.8],
+        [5.2, 0.55, 6.8],
+        [0.0, 2.0, 7.6],
+      ];
 
       const swarmCount = 6;
       for (let si = 0; si < swarmCount; si++) {
-        const frac = (si / (swarmCount - 1)) * 2 - 1; // -1 .. +1 fan spread
-        const deckOffX = -1.2 + frac * 3.0;
-        const deckOffZ = 2.0 + (si % 2) * 3.8;
+        const isLeadPlayer = isPlayer && si === 0;
+        const isWingman = isPlayer && si > 0;
+        const frac = (si / (swarmCount - 1)) * 2 - 1;
+        const deckOffX = isLeadPlayer ? -0.6 : -1.2 + frac * 3.0;
+        const deckOffZ = isLeadPlayer ? 5.2 : 2.0 + (si % 2) * 3.8;
         this.tmpFireMuzzle.set(
           v.position.x + sinY * deckOffZ + rightX * deckOffX,
-          v.position.y + 4.65 + (si % 2) * 0.45,
+          v.position.y + 4.75 + (si % 2) * 0.45,
           v.position.z + cosY * deckOffZ + rightZ * deckOffX
         );
         this.tmpFireSpread
           .set(
-            this.tmpFireDir.x + arx * frac * 0.28,
-            Math.max(0.18, this.tmpFireDir.y + 0.26 + (si % 2) * 0.08),
-            this.tmpFireDir.z + arz * frac * 0.28
+            this.tmpFireDir.x + (isLeadPlayer ? 0 : arx * frac * 0.28),
+            isLeadPlayer ? this.tmpFireDir.y + 0.04 : Math.max(0.18, this.tmpFireDir.y + 0.26 + (si % 2) * 0.08),
+            this.tmpFireDir.z + (isLeadPlayer ? 0 : arz * frac * 0.28)
           )
           .normalize();
 
         let droneAim: Vector3 | undefined;
-        if (aimTargetPoint) {
+        if (!isPlayer && aimTargetPoint) {
           droneAim = new Vector3(
             aimTargetPoint.x + arx * frac * 11.0,
             aimTargetPoint.y,
             aimTargetPoint.z + arz * frac * 11.0
           );
         }
+        const wf = isWingman ? wingOffsets[si - 1] : null;
 
         this.ballistics.spawn({
           origin: this.tmpFireMuzzle,
           direction: this.tmpFireSpread,
-          speed: 54 + (si % 3) * 6,
-          cruiseSpeed: 96 + (si % 3) * 8,
+          speed: isLeadPlayer ? 0 : 54 + (si % 3) * 6,
+          cruiseSpeed: isLeadPlayer ? 48 : 96 + (si % 3) * 8,
           gravityScale: 0,
-          damage: 145 * npcDmgScale,
+          damage: (isLeadPlayer ? 240 : 155) * npcDmgScale,
           headshotMult: 1.0,
           team,
           ownerId: attackerId,
           weaponName: v.homeTeam === 'RU' ? 'ORLAN CLUSTER FPV SWARM' : 'SWARM CLUSTER FPV',
           kind: 'fpv_drone',
-          splashRadius: 11.5,
-          splashDamage: 165 * npcDmgScale,
-          vehicleDamageMult: 1.9,
+          splashRadius: isLeadPlayer ? 13.0 : 11.5,
+          splashDamage: (isLeadPlayer ? 235 : 165) * npcDmgScale,
+          vehicleDamageMult: 1.95,
           isPlayerOwned: isPlayer,
           alwaysMiss: alwaysMiss && !isPlayer,
           clusterCount: 4,
@@ -3347,6 +3368,13 @@ export class VehicleSystem {
           clusterDamage: 130 * npcDmgScale,
           aimPoint: droneAim,
           swarmPhase: si * 1.15,
+          playerControlled: isLeadPlayer,
+          followPlayerDrone: isWingman,
+          formationOffsetX: wf ? wf[0] : 0,
+          formationOffsetY: wf ? wf[1] : 0,
+          formationOffsetZ: wf ? wf[2] : 0,
+          initialYaw: leadYaw,
+          initialPitch: leadPitch,
         });
       }
       this.audio.playFpvDroneLaunch(this.getWeaponAudioDist(v, isPlayer), true);
