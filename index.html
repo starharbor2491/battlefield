@@ -65,7 +65,7 @@
           </div>
           <div class="optic-reload-track"><div id="tank-reload-fill"></div></div>
           <div class="optic-bar-head optic-coax-head">
-            <span class="optic-label">7.62 COAX LMG</span>
+            <span class="optic-label" id="tank-optic-coax-lbl">7.62 COAX LMG</span>
             <span id="tank-optic-coax-status">COOL</span>
           </div>
           <div class="optic-heat-track"><div id="tank-optic-coax-fill"></div></div>
@@ -139,7 +139,7 @@
         <span><b>WASD</b> DRIVE</span>
         <span><b>SPACE</b> DRIFT</span>
         <span id="tank-3p-lmb-hint"><b>LMB</b> 120MM</span>
-        <span><b>RMB</b> COAX</span>
+        <span id="tank-3p-rmb-hint"><b>RMB</b> COAX</span>
         <span><b>C</b> 1P</span>
         <span><b>T</b> FLIR</span>
         <span><b>ALT</b> 360°</span>
@@ -566,7 +566,7 @@
           </div>
           <div class="t3p-bar-item">
             <div class="t3p-bar-head">
-              <span>7.62 COAX</span>
+              <span id="tank-3p-coax-lbl">7.62 COAX</span>
               <span id="tank-3p-coax-status" class="t3p-val">COOL</span>
             </div>
             <div class="t3p-track"><div id="tank-3p-coax-fill"></div></div>
@@ -1093,10 +1093,12 @@
           <div class="deploy-veh-bar" id="deploy-veh-bar">
             <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank" title="Deploy directly into M1A2 Abrams Main Battle Tank at US Base">■ M1A2 <b id="veh-cnt-tank">3</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep" title="Deploy directly into M1151 Humvee Scout (.50 Cal + Turbo) at US Base">▲ HUMVEE <b id="veh-cnt-jeep">2</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_DRONE_CARRIER" id="veh-btn-drone" title="Deploy directly into M-SHORAD FPV Drone Carrier (FPV Kamikaze Drones + 3x Salvo) at US Base">❖ FPV CARRIER <b id="veh-cnt-drone">1</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli" title="Deploy directly into AH-64D Apache Attack Helicopter at US Base">✕ APACHE <b id="veh-cnt-heli">1</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet" title="Deploy directly into F-16C Fighting Falcon on Airfield D Runway">✈ F-16C <b id="veh-cnt-jet">1</b></button>
             <button class="veh-deploy-btn naval-btn" data-spawn="VEH_BOAT" id="veh-btn-boat" title="Deploy directly into RCB-90 Fast Patrol Boat at US Pier"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10.5,10 6,7.8 1.5,10"/></svg> BOAT <b id="veh-cnt-boat">1</b></button>
             <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SHIP" id="veh-btn-ship" title="Deploy directly into Arleigh Burke Guided-Missile Destroyer at US Harbor"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10,4.2 8.8,11 3.2,11 2,4.2"/></svg> WARSHIP <b id="veh-cnt-ship">1</b></button>
+            <button class="veh-deploy-btn naval-btn" data-spawn="VEH_MOTHERSHIP" id="veh-btn-mothership" title="Deploy directly into USS Swarm Carrier Drone Mothership (FPV Cluster-Bomb Swarms) at US Harbor"><svg class="leg-svg" viewBox="0 0 12 12"><rect x="2.2" y="1" width="7.6" height="10" rx="1"/><rect x="7.4" y="3.2" width="2" height="3.6" fill="#08111c"/></svg> MOTHERSHIP <b id="veh-cnt-mothership">1</b></button>
             <button class="veh-deploy-btn naval-btn" data-spawn="VEH_SUB" id="veh-btn-sub" title="Deploy directly into Virginia-Class Nuclear Attack Submarine"><svg class="leg-svg" viewBox="0 0 12 12"><ellipse cx="6" cy="7.2" rx="5.2" ry="2.4"/><rect x="4.8" y="2.4" width="2.4" height="3.2"/></svg> SUB <b id="veh-cnt-sub">1</b></button>
           </div>
         </div>

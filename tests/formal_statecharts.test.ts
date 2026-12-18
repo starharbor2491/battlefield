@@ -293,19 +293,29 @@ test('Formal Bounded Statechart: Vehicle 3x player HP boost idempotency & air/se
   assert.ok(checkedBoostStates >= 40, `Expected >=40 distinct vehicle HP states explored, got ${checkedBoostStates}`);
 
   // Exhaustive domain cap grid verification
-  const types: VehicleType[] = ['jeep', 'tank', 'helicopter', 'jet', 'patrol_boat', 'warship', 'submarine'];
+  const types: VehicleType[] = [
+    'jeep',
+    'tank',
+    'drone_carrier',
+    'helicopter',
+    'jet',
+    'patrol_boat',
+    'warship',
+    'drone_mothership',
+    'submarine',
+  ];
   let cappedCount = 0;
   let uncappedCount = 0;
   for (const t of types) {
     for (let jets = 0; jets <= 5; jets++) {
       for (let helis = 0; helis <= 5; helis++) {
-        for (let naval = 0; naval <= 8; naval++) {
+        for (let naval = 0; naval <= 10; naval++) {
           const capped = isDomainAtCap(t, jets, helis, naval);
           if (capped) cappedCount++;
           else uncappedCount++;
           if (t === 'jet') assert.equal(capped, jets >= VEHICLE_CAPS.MAX_LIVE_JETS);
           else if (t === 'helicopter') assert.equal(capped, helis >= VEHICLE_CAPS.MAX_LIVE_HELIS);
-          else if (t === 'patrol_boat' || t === 'warship' || t === 'submarine') {
+          else if (t === 'patrol_boat' || t === 'warship' || t === 'drone_mothership' || t === 'submarine') {
             assert.equal(capped, naval >= VEHICLE_CAPS.MAX_LIVE_NAVAL);
           } else {
             assert.equal(capped, false, `Ground vehicle ${t} must never be domain-capped`);

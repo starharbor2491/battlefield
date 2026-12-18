@@ -1557,10 +1557,12 @@ export class BattlefieldGame {
 
     if (spawnId === 'VEH_TANK') deployVehType = 'tank';
     else if (spawnId === 'VEH_JEEP') deployVehType = 'jeep';
+    else if (spawnId === 'VEH_DRONE_CARRIER') deployVehType = 'drone_carrier';
     else if (spawnId === 'VEH_HELI') deployVehType = 'helicopter';
     else if (spawnId === 'VEH_JET') deployVehType = 'jet';
     else if (spawnId === 'VEH_BOAT') deployVehType = 'patrol_boat';
     else if (spawnId === 'VEH_SHIP') deployVehType = 'warship';
+    else if (spawnId === 'VEH_MOTHERSHIP') deployVehType = 'drone_mothership';
     else if (spawnId === 'VEH_SUB') deployVehType = 'submarine';
 
     if (deployVehType) {
@@ -2582,6 +2584,11 @@ export class BattlefieldGame {
           veh.yaw = 0.76;
           veh.turretYaw = 0.94;
           this.player.syncVehicleCamera(0.94, 0.04);
+        } else if (type === 'drone_carrier') {
+          veh.position.set(-20, this.terrain.getHeightAt(-20, -28), -28);
+          veh.yaw = 0.72;
+          veh.turretYaw = 0.85;
+          this.player.syncVehicleCamera(0.85, 0.06);
         } else if (type === 'patrol_boat') {
           veh.position.set(-92, this.terrain.waterLevel, -162);
           veh.yaw = 0.42;
@@ -2594,6 +2601,12 @@ export class BattlefieldGame {
           veh.turretYaw = 0.25;
           veh.velocity.set(Math.sin(0.22) * 8, 0, Math.cos(0.22) * 8);
           this.player.syncVehicleCamera(0.25, 0.08);
+        } else if (type === 'drone_mothership') {
+          veh.position.set(-122, this.terrain.waterLevel, -210);
+          veh.yaw = 0.32;
+          veh.turretYaw = 0.35;
+          veh.velocity.set(Math.sin(0.32) * 7, 0, Math.cos(0.32) * 7);
+          this.player.syncVehicleCamera(0.35, 0.08);
         } else if (type === 'submarine') {
           veh.position.set(-142, this.terrain.waterLevel, -162);
           veh.subDepth = 0;
@@ -2616,7 +2629,14 @@ export class BattlefieldGame {
       },
       setTankThermal: (on: boolean) => {
         const v = this.player.currentVehicle;
-        if (v && (v.type === 'tank' || v.type === 'warship' || v.type === 'submarine')) {
+        if (
+          v &&
+          (v.type === 'tank' ||
+            v.type === 'drone_carrier' ||
+            v.type === 'warship' ||
+            v.type === 'drone_mothership' ||
+            v.type === 'submarine')
+        ) {
           v.isThermalOptic = on;
         }
       },
@@ -3061,6 +3081,22 @@ export class BattlefieldGame {
       },
       getActiveMissiles: () =>
         this.ballistics.getActiveProjectilesSnapshot().filter((p) => p.kind === 'missile' || p.kind === 'rocket'),
+      getActiveProjectiles: () => this.ballistics.getActiveProjectilesSnapshot(),
+      sendP2PHit: (dmg: number, vehId: string | null = null, weapon = 'M416') => {
+        if (!this.p2p.isConnected()) return false;
+        this.p2p.send({
+          type: 'hit',
+          dmg,
+          wpn: weapon,
+          hs: false,
+          dist: 18,
+          vehId,
+          ax: this.player.position.x,
+          ay: this.player.position.y + 1.5,
+          az: this.player.position.z,
+        });
+        return true;
+      },
       stageEnemyBotAt: (x: number, z: number) => {
         const bot = this.ai.bots.find((b) => b.alive && !b.vehicle && b.stats.team === 'RU');
         if (!bot) return null;
@@ -3339,11 +3375,7 @@ export class BattlefieldGame {
             onFoot++;
           } else if (isAirVehicle(b.vehicle.type)) {
             airVeh++;
-          } else if (
-            b.vehicle.type === 'patrol_boat' ||
-            b.vehicle.type === 'warship' ||
-            b.vehicle.type === 'submarine'
-          ) {
+          } else if (isNavalVehicle(b.vehicle.type)) {
             seaVeh++;
           } else {
             groundVeh++;
@@ -3357,6 +3389,22 @@ export class BattlefieldGame {
           seaVeh,
           groundRatio: totalAlive > 0 ? Number(((onFoot + groundVeh) / totalAlive).toFixed(3)) : 0,
         };
+      },
+      fireCurrentVehicle: (secondary = false, aimX?: number, aimY?: number, aimZ?: number) => {
+        const v = this.player.currentVehicle;
+        if (!v || !v.alive) return false;
+        const target =
+          aimX !== undefined && aimY !== undefined && aimZ !== undefined
+            ? new Vector3(aimX, aimY, aimZ)
+            : new Vector3(
+                v.position.x + Math.sin(v.turretYaw) * 90,
+                Math.max(this.terrain.waterLevel, this.terrain.getHeightAt(v.position.x + Math.sin(v.turretYaw) * 90, v.position.z + Math.cos(v.turretYaw) * 90)),
+                v.position.z + Math.cos(v.turretYaw) * 90
+              );
+        const dir = target.subtract(new Vector3(v.position.x, v.position.y + 3.0, v.position.z)).normalize();
+        return secondary
+          ? this.vehicles.fireVehicleSecondary(v, 'player', this.player.stats.team, true, dir, target)
+          : this.vehicles.fireVehiclePrimary(v, 'player', this.player.stats.team, true, dir, target);
       },
       hitCurrentVehicleViaHitTarget: (dmg: number) => {
         const cv = this.player.currentVehicle;

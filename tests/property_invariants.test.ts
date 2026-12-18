@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   computePlayerIncomingDamage,
+  computePvpIncomingDamage,
   computeVehicleEntryHp,
   COYOTE_TIME_SEC,
   evaluateGroundRoadkill,
@@ -157,6 +158,12 @@ test('Property: Player incoming damage is 0 during hidden 3s exit invuln and 0.1
   assert.equal(computePlayerIncomingDamage(Number.POSITIVE_INFINITY, 0), 0);
   assert.ok(invulnBlocks >= 80 && scaledHits >= 150);
 
+  // 1v1 P2P PvP incoming damage must stay at 1.0x (never 0.1x singleplayer armor), while still honoring exit invuln
+  assert.equal(computePvpIncomingDamage(45, 0), 45);
+  assert.equal(computePvpIncomingDamage(45, 0.5), 0);
+  assert.equal(computePvpIncomingDamage(-10, 0), 0);
+  assert.equal(computePvpIncomingDamage(Number.NaN, 0), 0);
+
   // Outgoing player weapon damage must remain full strength (never mistakenly scaled by 0.1x)
   assert.ok(WEAPONS.m416.damage >= 25, 'M416 outgoing damage regressed');
   assert.ok(WEAPONS.m98b.damage >= 85 && WEAPONS.m98b.damage * WEAPONS.m98b.headshotMult >= 150, 'M98B outgoing damage regressed');
@@ -219,7 +226,17 @@ test('Property: Enemy ordnance always misses player team; player 500 m/s missile
 
 test('Property: Ground vehicle roadkill rules enforce speed thresholds, self-exit grace, and friendly nudge', () => {
   const rng = mulberry32(0x90ad1111);
-  const types: VehicleType[] = ['jeep', 'tank', 'helicopter', 'jet', 'patrol_boat', 'warship', 'submarine'];
+  const types: VehicleType[] = [
+    'jeep',
+    'tank',
+    'drone_carrier',
+    'helicopter',
+    'jet',
+    'patrol_boat',
+    'warship',
+    'drone_mothership',
+    'submarine',
+  ];
   const counts = { ignore: 0, friendly_nudge: 0, lethal: 0, nonLethal: 0 };
 
   for (let i = 0; i < 2400; i++) {
@@ -230,7 +247,7 @@ test('Property: Ground vehicle roadkill rules enforce speed thresholds, self-exi
     const selfExit = rng() < 0.2;
     const res = evaluateGroundRoadkill(vType, speed, sameTeam, selfExit);
 
-    const isGround = vType === 'jeep' || vType === 'tank';
+    const isGround = vType === 'jeep' || vType === 'tank' || vType === 'drone_carrier';
     if (!isGround || speed < 5.0 || selfExit) {
       assert.equal(res.kind, 'ignore');
       counts.ignore++;
@@ -239,7 +256,7 @@ test('Property: Ground vehicle roadkill rules enforce speed thresholds, self-exi
       counts.friendly_nudge++;
     } else {
       assert.equal(res.kind, 'hit');
-      if (vType === 'tank' || speed >= 8.5) {
+      if (vType === 'tank' || vType === 'drone_carrier' || speed >= 8.5) {
         assert.equal(res.lethal, true);
         assert.equal(res.damage, 165);
         counts.lethal++;

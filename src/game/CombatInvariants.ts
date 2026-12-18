@@ -11,8 +11,8 @@ export const JUMP_BUFFER_SEC = 0.11;
 export const VEHICLE_CAPS = Object.freeze({
   MAX_LIVE_JETS: 3,
   MAX_LIVE_HELIS: 3,
-  MAX_LIVE_NAVAL: 6,
-  HIGH_WATER_VEHICLES: 44,
+  MAX_LIVE_NAVAL: 8,
+  HIGH_WATER_VEHICLES: 52,
   PAD_RESPAWN_SEC: 5.0,
   MAX_AI_AIR_PER_TEAM: 1,
   MAX_AI_SEA_PER_TEAM: 1,
@@ -37,7 +37,7 @@ export interface SlabHitOut {
 }
 
 /**
- * Authoritative incoming player damage rule:
+ * Authoritative incoming player damage rule (singleplayer Conquest vs AI/environment):
  * - Zero damage during hidden post-vehicle-exit invulnerability window
  * - 90% damage reduction (0.1x) on all enemy/environmental hits; never affects outgoing player damage
  */
@@ -45,6 +45,17 @@ export function computePlayerIncomingDamage(rawDamage: number, exitInvulnTimer: 
   if (!Number.isFinite(rawDamage) || rawDamage <= 0) return 0;
   if (exitInvulnTimer > 0) return 0;
   return rawDamage * PLAYER_INCOMING_DAMAGE_SCALE;
+}
+
+/**
+ * Authoritative incoming PvP damage rule for 1v1 P2P duels:
+ * - Full 1.0x damage so human vs human duels stay lethal and crisp (no 0.1x bot damage sponge!)
+ * - Still honors the 3s post-vehicle-exit invulnerability window
+ */
+export function computePvpIncomingDamage(rawDamage: number, exitInvulnTimer: number): number {
+  if (!Number.isFinite(rawDamage) || rawDamage <= 0) return 0;
+  if (exitInvulnTimer > 0) return 0;
+  return rawDamage;
 }
 
 /**
@@ -92,11 +103,11 @@ export function evaluateGroundRoadkill(
   sameTeam: boolean,
   isSelfExitGrace: boolean
 ): RoadkillOutcome {
-  if (vehicleType !== 'jeep' && vehicleType !== 'tank') return { kind: 'ignore' };
+  if (vehicleType !== 'jeep' && vehicleType !== 'tank' && vehicleType !== 'drone_carrier') return { kind: 'ignore' };
   if (!Number.isFinite(speedMps) || speedMps < 5.0) return { kind: 'ignore' };
   if (isSelfExitGrace) return { kind: 'ignore' };
   if (sameTeam) return { kind: 'friendly_nudge' };
-  const lethal = speedMps >= 8.5 || vehicleType === 'tank';
+  const lethal = speedMps >= 8.5 || vehicleType === 'tank' || vehicleType === 'drone_carrier';
   const damage = lethal ? 165 : Math.round(55 + (speedMps - 5.0) * 18);
   return { kind: 'hit', damage, lethal };
 }

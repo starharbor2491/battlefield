@@ -1370,7 +1370,7 @@ export class AISystem {
         let bestDist = bot.vehicle
           ? bot.vehicle.type === 'jet'
             ? 295
-            : bot.vehicle.type === 'warship'
+            : bot.vehicle.type === 'warship' || bot.vehicle.type === 'drone_mothership'
             ? 215
             : isNavalVehicle(bot.vehicle.type) || bot.vehicle.type === 'helicopter'
             ? 180
@@ -1682,7 +1682,7 @@ export class AISystem {
           let steer = Math.max(-1, Math.min(1, diffW * 1.45));
           let throttle = Math.abs(diffW) > 1.25 ? 0.35 : 0.78;
 
-          const probeLen = v.type === 'warship' ? 36 : v.type === 'submarine' ? 32 : 22;
+          const probeLen = v.type === 'warship' || v.type === 'drone_mothership' ? 36 : v.type === 'submarine' ? 32 : 22;
           const minDraft = v.type === 'patrol_boat' ? 2.0 : 4.2;
           const waterlineY = this.terrain.waterLevel - v.subDepth;
           const frontClear = this.isNavalPathClear(v, v.yaw, probeLen, minDraft, waterlineY);
@@ -1729,7 +1729,7 @@ export class AISystem {
           this.vehicles.driveNavalVessel(v, dt, throttle, steer, ascendSub, diveSub);
 
           let hasShipTarget = false;
-          let targetDist = v.type === 'warship' ? 210 : 175;
+          let targetDist = v.type === 'warship' || v.type === 'drone_mothership' ? 225 : 175;
           const vehs = this.vehicles.vehicles;
           for (let vi = 0; vi < vehs.length; vi++) {
             const ev = vehs[vi];
@@ -1811,7 +1811,7 @@ export class AISystem {
 
         // 3-Fender OBB obstacle avoidance feeler probes (left fender / center / right fender + multi-angle OBB clearance!)
         if (throttle > 0.1) {
-          const probeLen = v.type === 'tank' ? 10.5 : 8.5;
+          const probeLen = v.type === 'tank' || v.type === 'drone_carrier' ? 10.5 : 8.5;
           const sinV = Math.sin(v.yaw);
           const cosV = Math.cos(v.yaw);
           const fenderOff = v.halfWidth * 0.82;
@@ -1902,9 +1902,9 @@ export class AISystem {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
             this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
             this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
-          } else if (v.type === 'tank' && nearestEnemyDist < 80 && v.secondaryCooldown <= 0) {
+          } else if ((v.type === 'tank' || v.type === 'drone_carrier') && nearestEnemyDist < 110 && v.secondaryCooldown <= 0) {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
-            this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, false);
+            this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, v.type === 'drone_carrier');
             this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
           }
         } else {

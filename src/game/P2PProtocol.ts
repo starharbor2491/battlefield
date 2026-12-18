@@ -108,6 +108,7 @@ export interface SignalFrame {
   sig: 'hello' | 'offer' | 'answer' | 'ice' | 'relay';
   from: string;
   role: P2PRole;
+  mid?: string;
   sdp?: RTCSessionDescriptionInit;
   candidate?: RTCIceCandidateInit;
   payload?: P2PMessage;
@@ -124,7 +125,17 @@ export const MQTT_MAX_PACKET_BYTES = 32768;
 
 const VALID_MAP_IDS = new Set<string>(['iron_archipelago', 'frostbite_fjord', 'crimson_canyon']);
 const VALID_TEAMS = new Set<string>(['US', 'RU']);
-const VALID_VEHICLES = new Set<string>(['tank', 'jeep', 'helicopter', 'jet', 'patrol_boat', 'warship', 'submarine']);
+const VALID_VEHICLES = new Set<string>([
+  'tank',
+  'jeep',
+  'drone_carrier',
+  'helicopter',
+  'jet',
+  'patrol_boat',
+  'warship',
+  'drone_mothership',
+  'submarine',
+]);
 const VALID_ROLES = new Set<string>(['none', 'host', 'guest']);
 const VALID_SIGS = new Set<string>(['hello', 'offer', 'answer', 'ice', 'relay']);
 const VALID_SDP_TYPES = new Set<string>(['offer', 'answer', 'pranswer', 'rollback']);
@@ -199,14 +210,14 @@ export function parseP2PMessage(raw: unknown): P2PMessage | null {
 
     case 'state': {
       const x = readFinite(raw.x, -4000, 4000);
-      const y = readFinite(raw.y, -200, 2000);
+      const y = readFinite(raw.y, -200, 6000);
       const z = readFinite(raw.z, -4000, 4000);
       const yaw = readFinite(raw.yaw, -100, 100);
       const pitch = readFinite(raw.pitch, -10, 10);
-      const vx = readFinite(raw.vx, -500, 500);
-      const vy = readFinite(raw.vy, -500, 500);
-      const vz = readFinite(raw.vz, -500, 500);
-      const hp = readFinite(raw.hp, 0, 2500);
+      const vx = readFinite(raw.vx, -800, 800);
+      const vy = readFinite(raw.vy, -800, 800);
+      const vz = readFinite(raw.vz, -800, 800);
+      const hp = readFinite(raw.hp, 0, 8000);
       const vehYaw = readFinite(raw.vehYaw, -100, 100);
       const vehPitch = readFinite(raw.vehPitch, -10, 10);
       const vehRoll = readFinite(raw.vehRoll, -10, 10);
@@ -264,7 +275,7 @@ export function parseP2PMessage(raw: unknown): P2PMessage | null {
 
     case 'fire': {
       const ox = readFinite(raw.ox, -4000, 4000);
-      const oy = readFinite(raw.oy, -200, 2000);
+      const oy = readFinite(raw.oy, -200, 6000);
       const oz = readFinite(raw.oz, -4000, 4000);
       const dx = readFinite(raw.dx, -10, 10);
       const dy = readFinite(raw.dy, -10, 10);
@@ -287,10 +298,10 @@ export function parseP2PMessage(raw: unknown): P2PMessage | null {
     }
 
     case 'hit': {
-      const dmg = readFinite(raw.dmg, 0, 500);
+      const dmg = readFinite(raw.dmg, 0, 1000);
       const dist = readFinite(raw.dist, 0, 5000);
       const ax = readFinite(raw.ax, -4000, 4000);
-      const ay = readFinite(raw.ay, -200, 2000);
+      const ay = readFinite(raw.ay, -200, 6000);
       const az = readFinite(raw.az, -4000, 4000);
       if (dmg === null || dmg <= 0 || dist === null || ax === null || ay === null || az === null) return null;
       const vehId = raw.vehId === null || raw.vehId === undefined ? null : sanitizeNetworkText(raw.vehId, 32, '');
@@ -348,6 +359,10 @@ export function parseSignalFrame(raw: unknown): SignalFrame | null {
     from: raw.from,
     role: raw.role as P2PRole,
   };
+
+  if (typeof raw.mid === 'string' && raw.mid.length > 0 && raw.mid.length <= 32) {
+    frame.mid = raw.mid;
+  }
 
   if (frame.sig === 'offer' || frame.sig === 'answer') {
     if (!isRecord(raw.sdp) || typeof raw.sdp.type !== 'string' || !VALID_SDP_TYPES.has(raw.sdp.type)) return null;

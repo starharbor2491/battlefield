@@ -131,7 +131,7 @@ test('parseP2PMessage rejects NaN, Infinity, invalid enums, and clamps absurd da
     null
   );
 
-  // Oversized damage clamped to <= 500
+  // Oversized damage clamped to <= 1000
   const clampedHit = parseP2PMessage({
     type: 'hit',
     dmg: 999999,
@@ -139,14 +139,25 @@ test('parseP2PMessage rejects NaN, Infinity, invalid enums, and clamps absurd da
     hs: false,
     dist: 10,
     ax: 99999,
-    ay: 0,
+    ay: 4500,
     az: 0,
   });
   assert.equal(clampedHit?.type, 'hit');
   if (clampedHit?.type === 'hit') {
-    assert.equal(clampedHit.dmg, 500);
+    assert.equal(clampedHit.dmg, 1000);
     assert.equal(clampedHit.ax, 4000);
+    assert.equal(clampedHit.ay, 4500);
   }
+
+  // New drone vehicles accepted cleanly in fire messages
+  assert.equal(
+    parseP2PMessage({ type: 'fire', ox: 0, oy: 4, oz: 0, dx: 0, dy: 0, dz: 1, wpnId: 'fpv_drone', vehType: 'drone_carrier', isSec: true })?.type,
+    'fire'
+  );
+  assert.equal(
+    parseP2PMessage({ type: 'fire', ox: 0, oy: 8, oz: 0, dx: 0, dy: 0, dz: 1, wpnId: 'fpv_swarm', vehType: 'drone_mothership', isSec: false })?.type,
+    'fire'
+  );
 
   // Invalid team & vehicle types rejected
   assert.equal(parseP2PMessage({ type: 'kill', killerTeam: 'ALIEN', weapon: 'X', hs: false, dist: 10 }), null);
@@ -171,8 +182,10 @@ test('parseP2PMessage rejects NaN, Infinity, invalid enums, and clamps absurd da
   assert.equal(sanitizeNetworkText('<script>bad()</script>', 40), 'scriptbad()/script');
 });
 
-test('parseSignalFrame validates signal types and embedded relay payloads', () => {
-  assert.equal(parseSignalFrame({ sig: 'hello', from: 'p1', role: 'guest' })?.sig, 'hello');
+test('parseSignalFrame validates signal types, mid dedup IDs, and embedded relay payloads', () => {
+  const helloWithMid = parseSignalFrame({ sig: 'hello', from: 'p1', role: 'guest', mid: 'p1-1' });
+  assert.equal(helloWithMid?.sig, 'hello');
+  assert.equal(helloWithMid?.mid, 'p1-1');
   assert.equal(parseSignalFrame({ sig: 'evil', from: 'p1', role: 'guest' }), null);
   assert.equal(parseSignalFrame({ sig: 'offer', from: 'p1', role: 'host', sdp: { type: 'bad', sdp: 'x' } }), null);
   assert.equal(

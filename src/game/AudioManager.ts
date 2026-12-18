@@ -641,6 +641,48 @@ export class AudioManager {
     this.playSynthPunch(62, atten * 0.65, 0.22);
   }
 
+  /** Distinct ascending FPV quadcopter brushless whine + pneumatic catapult pop (layered chorus for swarms!). */
+  public playFpvDroneLaunch(distance = 0, isSwarm = false, pan = 0): void {
+    const isNear = distance <= 12;
+    if (!this.canEmitVoice(isNear ? 'p_fpv' : 'ai_fpv', isSwarm ? 140 : 75, isNear)) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    const atten = distance <= 10 ? 1.0 : Math.max(0.05, 1 / (1 + distance * 0.018));
+    const now = this.ctx.currentTime;
+
+    const voices = isSwarm ? 3 : 1;
+    for (let v = 0; v < voices; v++) {
+      const startT = now + v * 0.055;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      const baseHz = 360 + v * 95;
+      osc.frequency.setValueAtTime(baseHz, startT);
+      osc.frequency.exponentialRampToValueAtTime(baseHz * 2.55, startT + 0.28);
+      osc.frequency.exponentialRampToValueAtTime(baseHz * 1.9, startT + 0.62);
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(980 + v * 220, startT);
+      bp.Q.value = 3.2;
+
+      const g = this.ctx.createGain();
+      const peak = atten * (isSwarm ? 0.14 : 0.19);
+      g.gain.setValueAtTime(0.0001, startT);
+      g.gain.linearRampToValueAtTime(peak, startT + 0.04);
+      g.gain.exponentialRampToValueAtTime(0.001, startT + 0.66);
+
+      const p = this.ctx.createStereoPanner();
+      p.pan.value = Math.max(-1, Math.min(1, pan + (v - 1) * 0.22));
+      osc.connect(bp);
+      bp.connect(g);
+      g.connect(p);
+      p.connect(this.masterGain);
+      this.trackVoice(osc, p);
+      osc.start(startT);
+      osc.stop(startT + 0.70);
+    }
+    this.playSynthPunch(110, atten * (isSwarm ? 0.50 : 0.35), 0.10);
+  }
+
   public playSonarPing(): void {
     if (!this.canEmitVoice('sonar', 1600, true)) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
@@ -870,9 +912,9 @@ export class AudioManager {
           0.1
         );
       }
-    } else if (mode === 'patrol_boat' || mode === 'warship' || mode === 'submarine') {
+    } else if (mode === 'patrol_boat' || mode === 'warship' || mode === 'drone_mothership' || mode === 'submarine') {
       if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.12);
-      const baseFreq = mode === 'patrol_boat' ? 76 : mode === 'warship' ? 32 : 28;
+      const baseFreq = mode === 'patrol_boat' ? 76 : mode === 'warship' || mode === 'drone_mothership' ? 32 : 28;
       const range = mode === 'patrol_boat' ? 92 : mode === 'warship' ? 26 : 18;
       const gain = mode === 'patrol_boat' ? 0.10 + speedNorm * 0.05 : mode === 'warship' ? 0.13 : 0.08 + speedNorm * 0.03;
       this.vehicleOsc.frequency.setTargetAtTime(baseFreq + speedNorm * range, now, 0.10);

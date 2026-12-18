@@ -22,7 +22,16 @@ import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 
-export type ProjectileKind = 'bullet' | 'rocket' | 'missile' | 'tank_shell' | 'grenade' | 'bomb' | 'torpedo';
+export type ProjectileKind =
+  | 'bullet'
+  | 'rocket'
+  | 'missile'
+  | 'tank_shell'
+  | 'grenade'
+  | 'bomb'
+  | 'torpedo'
+  | 'fpv_drone'
+  | 'cluster_bomblet';
 export type GuidanceMode = 'none' | 'homing_air' | 'homing_all' | 'top_attack';
 
 export type SoldierHitZone = 'head' | 'chest' | 'abdomen' | 'arm_l' | 'arm_r' | 'leg_l' | 'leg_r';
@@ -108,6 +117,14 @@ export interface ProjectileSpawn {
   ricocheted?: boolean;
   maxAgeOverride?: number;
   alwaysMiss?: boolean;
+  /** Number of cluster submunition bomblets ejected on detonation (Drone Mothership swarm!) */
+  clusterCount?: number;
+  clusterRadius?: number;
+  clusterDamage?: number;
+  /** Phase offset (radians) for organic FPV swarm weaving */
+  swarmPhase?: number;
+  /** Optional world aim target point for FPV swarm terminal dive */
+  aimPoint?: Vector3;
 }
 
 export interface HitTargetSoldier {
@@ -193,6 +210,12 @@ interface ActiveProjectile {
   ricocheted: boolean;
   alwaysMiss: boolean;
   missSide: number;
+  clusterCount: number;
+  clusterRadius: number;
+  clusterDamage: number;
+  swarmPhase: number;
+  hasAimPoint: boolean;
+  aimPoint: Vector3;
 }
 
 export interface ActiveC4Pack {
@@ -204,7 +227,7 @@ export interface ActiveC4Pack {
   team: Team;
 }
 
-const MAX_TRACER_INSTANCES = 160;
+const MAX_TRACER_INSTANCES = 256;
 
 /**
  * True Ballistic & Guided Ordnance Engine:
@@ -285,6 +308,10 @@ export class WeaponBallistics {
   private grenadeMat: PBRMaterial;
   private c4Mat: PBRMaterial;
   private c4LedMat: StandardMaterial;
+  private fpvFrameMat: PBRMaterial;
+  private fpvRotorMat: StandardMaterial;
+  private fpvLedMat: StandardMaterial;
+  private clusterGlowMat: StandardMaterial;
   private projSeq = 0;
 
   // Zero-GC pre-allocated ordnance mesh pools (eliminates runtime instantiate/dispose churn!)
@@ -295,6 +322,8 @@ export class WeaponBallistics {
     bomb: [],
     grenade: [],
     torpedo: [],
+    fpv_drone: [],
+    cluster_bomblet: [],
   };
 
   constructor(
@@ -305,7 +334,7 @@ export class WeaponBallistics {
     private vfx: VFXSystem,
     private audio: AudioManager
   ) {
-    // Pre-allocate all 160 projectile structs once at startup (ZERO per-shot heap allocations!)
+    // Pre-allocate all projectile structs once at startup (ZERO per-shot heap allocations!)
     for (let i = 0; i < MAX_TRACER_INSTANCES; i++) {
       this.pool.push({
         mesh: null,
@@ -338,6 +367,12 @@ export class WeaponBallistics {
         ricocheted: false,
         alwaysMiss: false,
         missSide: 1,
+        clusterCount: 0,
+        clusterRadius: 0,
+        clusterDamage: 0,
+        swarmPhase: 0,
+        hasAimPoint: false,
+        aimPoint: new Vector3(),
       });
     }
 
@@ -459,6 +494,29 @@ export class WeaponBallistics {
     this.c4LedMat.emissiveColor = new Color3(1.0, 0.15, 0.08);
     this.c4LedMat.disableLighting = true;
 
+    this.fpvFrameMat = new PBRMaterial('fpv_carbon_pbr', this.scene);
+    this.fpvFrameMat.albedoColor = new Color3(0.11, 0.12, 0.14);
+    this.fpvFrameMat.metallic = 0.55;
+    this.fpvFrameMat.roughness = 0.36;
+
+    this.fpvRotorMat = new StandardMaterial('fpv_rotor_blur_mat', this.scene);
+    this.fpvRotorMat.emissiveColor = new Color3(0.75, 0.88, 1.0);
+    this.fpvRotorMat.diffuseColor = new Color3(0.35, 0.42, 0.48);
+    this.fpvRotorMat.disableLighting = true;
+    this.fpvRotorMat.backFaceCulling = false;
+    this.fpvRotorMat.alpha = 0.56;
+
+    this.fpvLedMat = new StandardMaterial('fpv_armed_led_mat', this.scene);
+    this.fpvLedMat.emissiveColor = new Color3(2.4, 0.32, 0.12);
+    this.fpvLedMat.diffuseColor = Color3.Black();
+    this.fpvLedMat.disableLighting = true;
+
+    this.clusterGlowMat = new StandardMaterial('cluster_bomblet_glow_mat', this.scene);
+    this.clusterGlowMat.emissiveColor = new Color3(2.2, 0.92, 0.22);
+    this.clusterGlowMat.diffuseColor = Color3.Black();
+    this.clusterGlowMat.disableLighting = true;
+    this.clusterGlowMat.alpha = 0.92;
+
     // Pre-warm ordnance pools (zero runtime GPU churn!)
     for (let i = 0; i < 8; i++) this.releaseOrdnanceMesh('rocket', this.createOrdnanceNode('rocket'));
     for (let i = 0; i < 8; i++) this.releaseOrdnanceMesh('missile', this.createOrdnanceNode('missile'));
@@ -466,6 +524,8 @@ export class WeaponBallistics {
     for (let i = 0; i < 6; i++) this.releaseOrdnanceMesh('torpedo', this.createOrdnanceNode('torpedo'));
     for (let i = 0; i < 4; i++) this.releaseOrdnanceMesh('bomb', this.createOrdnanceNode('bomb'));
     for (let i = 0; i < 4; i++) this.releaseOrdnanceMesh('grenade', this.createOrdnanceNode('grenade'));
+    for (let i = 0; i < 16; i++) this.releaseOrdnanceMesh('fpv_drone', this.createOrdnanceNode('fpv_drone'));
+    for (let i = 0; i < 32; i++) this.releaseOrdnanceMesh('cluster_bomblet', this.createOrdnanceNode('cluster_bomblet'));
   }
 
   /**
@@ -746,6 +806,76 @@ export class WeaponBallistics {
       return pivot;
     }
 
+    if (kind === 'fpv_drone') {
+      // Tactical Kamikaze FPV Quadcopter (carbon-fiber X-frame, 4 spinning rotor discs, underslung PG-7V warhead, glowing armed LED!)
+      const body = MeshBuilder.CreateBox(`fpv_body_${seq}`, { width: 0.26, height: 0.12, depth: 0.40 }, this.scene);
+      body.position.set(0, 0.04, 0);
+      const armA = MeshBuilder.CreateBox(`fpv_armA_${seq}`, { width: 1.08, height: 0.04, depth: 0.065 }, this.scene);
+      armA.rotation.y = Math.PI * 0.25;
+      armA.position.y = 0.05;
+      const armB = MeshBuilder.CreateBox(`fpv_armB_${seq}`, { width: 1.08, height: 0.04, depth: 0.065 }, this.scene);
+      armB.rotation.y = -Math.PI * 0.25;
+      armB.position.y = 0.05;
+      const camPod = MeshBuilder.CreateBox(`fpv_cam_${seq}`, { width: 0.12, height: 0.10, depth: 0.12 }, this.scene);
+      camPod.position.set(0, 0.11, 0.22);
+      const frameParts: Mesh[] = [body, armA, armB, camPod];
+      const rotorParts: Mesh[] = [];
+      const motorOffsets: [number, number][] = [
+        [-0.38, 0.38],
+        [0.38, 0.38],
+        [-0.38, -0.38],
+        [0.38, -0.38],
+      ];
+      for (let r = 0; r < motorOffsets.length; r++) {
+        const [mx, mz] = motorOffsets[r];
+        const bell = MeshBuilder.CreateCylinder(`fpv_mot_${seq}_${r}`, { diameter: 0.08, height: 0.09, tessellation: 8 }, this.scene);
+        bell.position.set(mx, 0.09, mz);
+        frameParts.push(bell);
+        const disc = MeshBuilder.CreateCylinder(`fpv_rot_${seq}_${r}`, { diameter: 0.42, height: 0.012, tessellation: 12 }, this.scene);
+        disc.position.set(mx, 0.145, mz);
+        rotorParts.push(disc);
+      }
+      this.createMergedPart(`pool_fpv_frame_${seq}`, frameParts, this.fpvFrameMat, pivot);
+      this.createMergedPart(`pool_fpv_rotors_${seq}`, rotorParts, this.fpvRotorMat, pivot);
+
+      // Underslung HEAT/HE warhead strapped beneath quadcopter belly pointing +Z
+      const warhead = MeshBuilder.CreateCylinder(
+        `fpv_wh_${seq}`,
+        { diameterTop: 0.04, diameterBottom: 0.16, height: 0.56, tessellation: 10 },
+        this.scene
+      );
+      warhead.rotation.x = Math.PI * 0.5;
+      warhead.position.set(0, -0.09, 0.12);
+      this.createMergedPart(`pool_fpv_warhead_${seq}`, [warhead], this.ordnanceOliveMat, pivot);
+
+      // High-visibility armed crimson-orange FPV LED beacon + compact rear ion glow
+      const led = MeshBuilder.CreateSphere(`fpv_led_${seq}`, { diameter: 0.14, segments: 6 }, this.scene);
+      led.position.set(0, 0.12, -0.18);
+      this.createMergedPart(`pool_fpv_led_${seq}`, [led], this.fpvLedMat, pivot);
+      return pivot;
+    }
+
+    if (kind === 'cluster_bomblet') {
+      // M77 / DPICM Cluster Submunition Bomblet with incandescent amber trail!
+      const canister = MeshBuilder.CreateCylinder(
+        `cl_can_${seq}`,
+        { diameter: 0.16, height: 0.34, tessellation: 8 },
+        this.scene
+      );
+      canister.rotation.x = Math.PI * 0.5;
+      this.createMergedPart(`pool_cl_body_${seq}`, [canister], this.bombBandMat, pivot);
+
+      const glow = MeshBuilder.CreateCylinder(
+        `cl_glow_${seq}`,
+        { diameterTop: 0.12, diameterBottom: 0.015, height: 0.72, tessellation: 6 },
+        this.scene
+      );
+      glow.rotation.x = Math.PI * 0.5;
+      glow.position.z = -0.48;
+      this.createMergedPart(`pool_cl_glow_${seq}`, [glow], this.clusterGlowMat, pivot);
+      return pivot;
+    }
+
     // M67 Frag Grenade
     const gInst = this.assets.instantiate('weapon_grenade', `pool_frag_${seq}`, false);
     if (gInst) {
@@ -820,6 +950,10 @@ export class WeaponBallistics {
       : spec.maxAgeOverride ??
         (spec.kind === 'grenade'
           ? 2.4
+          : spec.kind === 'cluster_bomblet'
+          ? 2.8
+          : spec.kind === 'fpv_drone'
+          ? 14.0
           : spec.kind === 'bullet'
           ? 2.6
           : spec.kind === 'torpedo'
@@ -852,6 +986,16 @@ export class WeaponBallistics {
     slot.ricocheted = spec.ricocheted ?? false;
     slot.alwaysMiss = Boolean(spec.alwaysMiss);
     slot.missSide = Math.random() < 0.5 ? 1 : -1;
+    slot.clusterCount = spec.clusterCount ?? 0;
+    slot.clusterRadius = spec.clusterRadius ?? 9.5;
+    slot.clusterDamage = spec.clusterDamage ?? 135;
+    slot.swarmPhase = spec.swarmPhase ?? Math.random() * Math.PI * 2;
+    slot.hasAimPoint = Boolean(spec.aimPoint);
+    if (spec.aimPoint) {
+      slot.aimPoint.copyFrom(spec.aimPoint);
+    } else {
+      slot.aimPoint.set(0, 0, 0);
+    }
   }
 
   public throwC4(origin: Vector3, dir: Vector3, ownerId: string, team: Team, vehicles: HitTargetVehicle[]): void {
@@ -1392,6 +1536,135 @@ export class WeaponBallistics {
             p.vel.y -= altGrav * dt;
           }
         }
+      } else if (p.kind === 'fpv_drone') {
+        // Agile Kamikaze FPV Quadcopter: rapid climb-off-rail, dynamic swarm weave, target acquisition & terminal dive!
+        if (!p.alwaysMiss) {
+          if (p.lockTargetVehicleId) {
+            for (let vi = 0; vi < vehicles.length; vi++) {
+              const tv = vehicles[vi];
+              if (tv.id === p.lockTargetVehicleId && tv.alive && (tv.team === null || tv.team !== p.team)) {
+                lockedVeh = tv;
+                break;
+              }
+            }
+          }
+          if (!lockedVeh && p.lockTargetSoldierId) {
+            for (let si = 0; si < soldiers.length; si++) {
+              const s = soldiers[si];
+              if (s.id === p.lockTargetSoldierId && s.alive && s.team !== p.team && s.id !== p.ownerId) {
+                lockedSoldier = s;
+                break;
+              }
+            }
+          }
+
+          // After 0.16s off launch rail, seek closest enemy near aimPoint (or along flight vector)
+          if (!lockedVeh && !lockedSoldier && p.age > 0.16) {
+            const refX = p.hasAimPoint ? p.aimPoint.x : p.pos.x;
+            const refZ = p.hasAimPoint ? p.aimPoint.z : p.pos.z;
+            const vLen = p.vel.length() || 1;
+            const fx = p.vel.x / vLen;
+            const fy = p.vel.y / vLen;
+            const fz = p.vel.z / vLen;
+            let bestVeh: HitTargetVehicle | null = null;
+            let bestVehScore = 240;
+            for (let vi = 0; vi < vehicles.length; vi++) {
+              const tv = vehicles[vi];
+              if (!tv.alive || tv.team === null || tv.team === p.team) continue;
+              const d = Vector3.Distance(p.pos, tv.position);
+              if (d > 380) continue;
+              const dRef = p.hasAimPoint ? Math.hypot(tv.position.x - refX, tv.position.z - refZ) : d;
+              const dot = d > 0.1 ? ((tv.position.x - p.pos.x) * fx + (tv.position.y - p.pos.y) * fy + (tv.position.z - p.pos.z) * fz) / d : 1;
+              if (!p.hasAimPoint && dot < 0.35) continue;
+              const score = dRef * 0.72 + d * 0.28;
+              if (score < bestVehScore) {
+                bestVehScore = score;
+                bestVeh = tv;
+              }
+            }
+            let bestSol: HitTargetSoldier | null = null;
+            let bestSolScore = 165;
+            for (let si = 0; si < soldiers.length; si++) {
+              const s = soldiers[si];
+              if (!s.alive || s.team === p.team || s.id === p.ownerId) continue;
+              const d = Vector3.Distance(p.pos, s.position);
+              if (d > 260) continue;
+              const dRef = p.hasAimPoint ? Math.hypot(s.position.x - refX, s.position.z - refZ) : d;
+              const dot = d > 0.1 ? ((s.position.x - p.pos.x) * fx + (s.position.y - p.pos.y) * fy + (s.position.z - p.pos.z) * fz) / d : 1;
+              if (!p.hasAimPoint && dot < 0.42) continue;
+              const score = (dRef * 0.75 + d * 0.25) * 1.15;
+              if (score < bestSolScore) {
+                bestSolScore = score;
+                bestSol = s;
+              }
+            }
+            if (bestVeh && (!bestSol || bestVehScore <= bestSolScore)) {
+              lockedVeh = bestVeh;
+              p.lockTargetVehicleId = bestVeh.id;
+            } else if (bestSol) {
+              lockedSoldier = bestSol;
+              p.lockTargetSoldierId = bestSol.id;
+            }
+          }
+        }
+
+        const cruise = Math.max(72, p.cruiseSpeed);
+        const curSpd = Math.min(cruise, Math.max(p.vel.length(), 42) + 85 * dt);
+        const hasTarget = Boolean(lockedVeh || lockedSoldier || p.hasAimPoint);
+        if (p.age > 0.14 && hasTarget && !p.alwaysMiss) {
+          const tx = lockedVeh ? lockedVeh.position.x : lockedSoldier ? lockedSoldier.position.x : p.aimPoint.x;
+          const ty = lockedVeh
+            ? lockedVeh.position.y + lockedVeh.height * 0.48
+            : lockedSoldier
+            ? lockedSoldier.position.y + 1.05
+            : p.aimPoint.y;
+          const tz = lockedVeh ? lockedVeh.position.z : lockedSoldier ? lockedSoldier.position.z : p.aimPoint.z;
+          const dxT = tx - p.pos.x;
+          const dyT = ty - p.pos.y;
+          const dzT = tz - p.pos.z;
+          const dist = Math.hypot(dxT, dyT, dzT);
+
+          // Swarm organic weave during cruise, tightening smoothly into razor-sharp kamikaze dive < 30m!
+          const weaveAmp = dist > 30 ? Math.min(1, (dist - 30) / 55) * 0.20 : 0;
+          const hLen = Math.hypot(dxT, dzT) || 1;
+          const rx = -dzT / hLen;
+          const rz = dxT / hLen;
+          const weaveLat = Math.sin(p.age * 6.8 + p.swarmPhase) * weaveAmp;
+          const weaveLift = dist > 26 ? 0.14 + Math.cos(p.age * 5.2 + p.swarmPhase) * weaveAmp * 0.55 : 0;
+
+          if (dist > 0.05) {
+            this.tmpDesiredDir.set(dxT / dist + rx * weaveLat, dyT / dist + weaveLift, dzT / dist + rz * weaveLat);
+            // Terrain-hugging climb over islands & waves while cruising to distant target
+            if (dist > 28) {
+              const aheadX = p.pos.x + (dxT / hLen) * 14;
+              const aheadZ = p.pos.z + (dzT / hLen) * 14;
+              const minClearY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(aheadX, aheadZ)) + 4.8;
+              if (p.pos.y < minClearY) {
+                this.tmpDesiredDir.y = Math.max(this.tmpDesiredDir.y, 0.36);
+              }
+            }
+            this.tmpDesiredDir.normalize();
+            const vLen = p.vel.length() || 1;
+            const steer = 1 - Math.exp(-(dist < 38 ? 14.5 : 7.8) * dt);
+            this.tmpDir.set(p.vel.x / vLen, p.vel.y / vLen, p.vel.z / vLen);
+            this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steer;
+            this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steer;
+            this.tmpDir.z += (this.tmpDesiredDir.z - this.tmpDir.z) * steer;
+            if (this.tmpDir.lengthSquared() < 1e-5) this.tmpDir.copyFrom(this.tmpDesiredDir);
+            else this.tmpDir.normalize();
+            p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
+          }
+        } else if (p.alwaysMiss) {
+          // Enemy AI FPV drone breaks safely upward/sideways away from player
+          if (Vector3.Distance(p.pos, playerPos) < 28) {
+            p.vel.y += 28 * dt;
+            p.vel.x += p.missSide * 22 * dt;
+          }
+        } else {
+          // Maintain brisk forward FPV cruise when fired without an explicit aim target
+          const vLen = p.vel.length();
+          if (vLen > 0.5) p.vel.scaleInPlace(curSpd / vLen);
+        }
       } else {
         p.vel.y -= altGrav * dt;
       }
@@ -1475,20 +1748,49 @@ export class WeaponBallistics {
           const dx = p.vel.x * invLen;
           const dy = p.vel.y * invLen;
           const dz = p.vel.z * invLen;
-          // Subtle realistic ballistic spin stabilization on rockets, missiles & APFSDS shells
+          // Subtle realistic ballistic spin stabilization on rockets, missiles & APFSDS shells; dynamic banking on FPV drones!
           if (p.kind === 'rocket' || p.kind === 'missile' || p.kind === 'tank_shell') {
             p.spinAngle += dt * (p.kind === 'tank_shell' ? 14 : 5.5);
+          } else if (p.kind === 'fpv_drone') {
+            p.spinAngle = Math.sin(p.age * 6.8 + p.swarmPhase) * 0.34;
           }
           if (!p.mesh.rotationQuaternion) p.mesh.rotationQuaternion = Quaternion.Identity();
           this.orientQuatAlongDir(dx, dy, dz, p.spinAngle, p.mesh.rotationQuaternion);
 
-          // Continuous zero-GC exhaust contrails & foaming torpedo wakes!
-          if (p.kind === 'rocket' || p.kind === 'missile' || p.kind === 'tank_shell' || p.kind === 'torpedo') {
-            const emitEvery = p.kind === 'missile' ? 0.022 : p.kind === 'rocket' ? 0.028 : p.kind === 'torpedo' ? 0.045 : 0.032;
+          // Continuous zero-GC exhaust contrails, FPV wisps, cluster trails & foaming torpedo wakes!
+          if (
+            p.kind === 'rocket' ||
+            p.kind === 'missile' ||
+            p.kind === 'tank_shell' ||
+            p.kind === 'torpedo' ||
+            p.kind === 'fpv_drone' ||
+            p.kind === 'cluster_bomblet'
+          ) {
+            const emitEvery =
+              p.kind === 'missile'
+                ? 0.022
+                : p.kind === 'rocket'
+                ? 0.028
+                : p.kind === 'cluster_bomblet'
+                ? 0.036
+                : p.kind === 'fpv_drone'
+                ? 0.048
+                : p.kind === 'torpedo'
+                ? 0.045
+                : 0.032;
             p.trailTimer -= dt;
             if (p.trailTimer <= 0 && !(p.kind === 'missile' && p.topAttackPhase === 'soft')) {
               p.trailTimer = emitEvery;
-              const backOff = p.kind === 'torpedo' ? 1.85 : p.kind === 'missile' ? 0.85 : 0.65;
+              const backOff =
+                p.kind === 'torpedo'
+                  ? 1.85
+                  : p.kind === 'missile'
+                  ? 0.85
+                  : p.kind === 'fpv_drone'
+                  ? 0.42
+                  : p.kind === 'cluster_bomblet'
+                  ? 0.32
+                  : 0.65;
               this.tmpTrailPos.set(
                 p.pos.x - dx * backOff,
                 p.kind === 'torpedo' ? this.terrain.waterLevel + 0.08 : p.pos.y - dy * backOff,
@@ -1498,8 +1800,16 @@ export class WeaponBallistics {
               this.vfx.spawnProjectileTrail(
                 this.tmpTrailPos,
                 this.tmpNegDir,
-                p.kind === 'missile' ? 3 : p.kind === 'rocket' ? 2 : 1,
-                p.kind === 'missile' ? 1.15 : p.kind === 'torpedo' ? 1.25 : 0.85
+                p.kind === 'missile' ? 3 : p.kind === 'rocket' || p.kind === 'cluster_bomblet' ? 2 : 1,
+                p.kind === 'missile'
+                  ? 1.15
+                  : p.kind === 'torpedo'
+                  ? 1.25
+                  : p.kind === 'fpv_drone'
+                  ? 0.58
+                  : p.kind === 'cluster_bomblet'
+                  ? 0.65
+                  : 0.85
               );
             }
           }
@@ -1579,7 +1889,7 @@ export class WeaponBallistics {
             bestCat = 'terrain';
           }
         }
-        // Ocean water surface impact for airborne rounds/shells/rockets/missiles/bombs (never torpedoes!)
+        // Ocean water surface impact for airborne rounds/shells/rockets/missiles/bombs/drones (never torpedoes!)
         if (p.kind !== 'torpedo' && !onBridge && groundY < wl - 0.25 && p.prevPos.y > wl && p.pos.y <= wl) {
           const tWater = Math.max(0, Math.min(1, (p.prevPos.y - wl) / Math.max(1e-5, p.prevPos.y - p.pos.y)));
           if (tWater < bestT) {
@@ -1589,7 +1899,7 @@ export class WeaponBallistics {
         }
       }
 
-      // D. Multi-Part 3D Compound Vehicle Hitboxes (Hull + Rotating Turret + Weak Spots) + Stinger/Player Proximity Fuse!
+      // D. Multi-Part 3D Compound Vehicle Hitboxes (Hull + Rotating Turret + Weak Spots) + Stinger/Player/FPV Proximity Fuse!
       if (!p.alwaysMiss) {
         for (let vi = 0; vi < vehicles.length; vi++) {
           const v = vehicles[vi];
@@ -1604,13 +1914,18 @@ export class WeaponBallistics {
             bestVehNY = this.tmpVehHit.normalY;
             bestVehNZ = this.tmpVehHit.normalZ;
           } else if (
-            (isGuaranteedPlayerMissile || p.guidance === 'homing_air' || p.guidance === 'homing_all') &&
-            v.id === p.lockTargetVehicleId &&
-            !p.spoofed
+            ((isGuaranteedPlayerMissile || p.guidance === 'homing_air' || p.guidance === 'homing_all') &&
+              v.id === p.lockTargetVehicleId &&
+              !p.spoofed) ||
+            (p.kind === 'fpv_drone' && p.age > 0.15)
           ) {
-            // Multi-domain & guaranteed player missile proximity warhead fuse against fast moving targets
+            // Multi-domain missile & kamikaze FPV drone proximity warhead fuse
             this.tmpCenter.set(v.position.x, v.position.y + v.height * 0.5, v.position.z);
-            const proxRadius = isGuaranteedPlayerMissile ? Math.max(7.5, v.radius * 1.15) : Math.max(5.0, v.radius * 0.92);
+            const proxRadius = isGuaranteedPlayerMissile
+              ? Math.max(7.5, v.radius * 1.15)
+              : p.kind === 'fpv_drone'
+              ? Math.max(3.8, v.radius * 0.85)
+              : Math.max(5.0, v.radius * 0.92);
             if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= proxRadius) {
               bestT = 0.5;
               bestCat = 'vehicle';
@@ -1640,9 +1955,13 @@ export class WeaponBallistics {
               bestSoldierZone = this.tmpSoldierHit.zone;
               bestSoldierMult = this.tmpSoldierHit.dmgMult;
             }
-          } else if (isGuaranteedPlayerMissile && s.id === p.lockTargetSoldierId) {
+          } else if (
+            (isGuaranteedPlayerMissile && s.id === p.lockTargetSoldierId) ||
+            (p.kind === 'fpv_drone' && p.age > 0.15)
+          ) {
             this.tmpCenter.set(s.position.x, s.position.y + 1.05, s.position.z);
-            if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= 3.6) {
+            const proxR = p.kind === 'fpv_drone' ? 2.4 : 3.6;
+            if (this.pointToSegmentDist(this.tmpCenter, p.prevPos, p.pos) <= proxR) {
               bestT = 0.5;
               bestCat = 'soldier';
               bestSoldierIdx = si;
@@ -1772,6 +2091,19 @@ export class WeaponBallistics {
 
       if (hit || p.age >= p.maxAge) {
         const suppressSplashOnRicochet = spawnRico && p.kind === 'tank_shell';
+        const isClusterSub = p.kind === 'cluster_bomblet';
+        const clusterN = hit && !suppressSplashOnRicochet ? p.clusterCount : 0;
+        const clusterRad = p.clusterRadius;
+        const clusterDmg = p.clusterDamage;
+        const clusterTeam = p.team;
+        const clusterOwner = p.ownerId;
+        const clusterWpn = p.weaponName;
+        const clusterPlayer = p.isPlayerOwned;
+        const clusterMiss = p.alwaysMiss;
+        const clusterX = p.pos.x;
+        const clusterY = p.pos.y + 1.15;
+        const clusterZ = p.pos.z;
+
         if (hit && p.splashRadius > 0 && !suppressSplashOnRicochet) {
           this.applyExplosion(
             p.pos,
@@ -1785,7 +2117,7 @@ export class WeaponBallistics {
             vehicles,
             playerPos,
             onShake,
-            undefined,
+            isClusterSub ? 0.68 : undefined,
             false,
             bestCat === 'water',
             onPlayerSuppressed,
@@ -1793,6 +2125,40 @@ export class WeaponBallistics {
           );
         }
         this.despawnAt(i);
+        if (clusterN > 0) {
+          // Cluster Bomb Submunition Burst: scatter glowing bomblets radially upward & outward for cascading secondary explosions!
+          const angleStep = (Math.PI * 2) / clusterN;
+          const baseAng = Math.random() * Math.PI * 2;
+          for (let ci = 0; ci < clusterN; ci++) {
+            const ang = baseAng + ci * angleStep + (Math.random() - 0.5) * 0.35;
+            const horizSpd = 14 + Math.random() * 14;
+            const upSpd = 12 + Math.random() * 9;
+            const totalSpd = Math.hypot(horizSpd, upSpd);
+            this.tmpBlastOrigin.set(clusterX + Math.cos(ang) * 0.65, clusterY, clusterZ + Math.sin(ang) * 0.65);
+            this.tmpReflectDir.set(
+              (Math.cos(ang) * horizSpd) / totalSpd,
+              upSpd / totalSpd,
+              (Math.sin(ang) * horizSpd) / totalSpd
+            );
+            this.spawn({
+              origin: this.tmpBlastOrigin,
+              direction: this.tmpReflectDir,
+              speed: totalSpd,
+              gravityScale: 2.35,
+              damage: clusterDmg,
+              headshotMult: 1.0,
+              team: clusterTeam,
+              ownerId: clusterOwner,
+              weaponName: `${clusterWpn} CLUSTER`,
+              kind: 'cluster_bomblet',
+              splashRadius: clusterRad,
+              splashDamage: clusterDmg,
+              vehicleDamageMult: 1.65,
+              isPlayerOwned: clusterPlayer,
+              alwaysMiss: clusterMiss,
+            });
+          }
+        }
         if (spawnRico) {
           const isShellRico = p.kind === 'tank_shell';
           this.spawn({

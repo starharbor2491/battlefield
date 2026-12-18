@@ -17,6 +17,7 @@ import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
   computePlayerIncomingDamage,
+  computePvpIncomingDamage,
   computeVehicleEntryHp,
   stepCoyoteJump,
   VEHICLE_EXIT_INVULN_SEC,
@@ -258,19 +259,15 @@ export class PlayerController {
     killerHp: number
   ): void {
     if (!this.alive) return;
-    const reducedDamage = computePlayerIncomingDamage(damage, this.vehicleExitInvulnTimer);
-    if (reducedDamage <= 0) return;
+    const pvpDamage = computePvpIncomingDamage(damage, this.vehicleExitInvulnTimer);
+    if (pvpDamage <= 0) return;
     if (this.currentVehicle && this.currentVehicle.alive) {
-      this.currentVehicle.hp -= reducedDamage;
       this.damageFlash = 0.55;
       this.addScreenShake(0.32);
-      if (this.currentVehicle.hp <= 0) {
-        this.currentVehicle.lastAttackerId = 'remote_peer';
-        this.currentVehicle.lastWeaponName = weaponName;
-      }
+      this.vehicles.applyDirectDamage(this.currentVehicle, pvpDamage, 'remote_peer', weaponName);
       return;
     }
-    this.hp -= reducedDamage;
+    this.hp -= pvpDamage;
     this.damageFlash = 0.85;
     this.outOfCombatTimer = 0;
     this.addScreenShake(headshot ? 0.42 : 0.28);
@@ -544,8 +541,18 @@ export class PlayerController {
 
     if (this.currentVehicle.isFirstPersonCam && !this.isFreeLooking) {
       const vt = this.currentVehicle.type;
-      const minZ = vt === 'tank' ? 1.5 : vt === 'warship' || vt === 'submarine' ? 1.2 : 1.0;
-      const maxZ = vt === 'tank' ? 10.0 : vt === 'warship' || vt === 'submarine' ? 8.0 : 4.0;
+      const minZ =
+        vt === 'tank' || vt === 'drone_carrier'
+          ? 1.5
+          : vt === 'warship' || vt === 'drone_mothership' || vt === 'submarine'
+          ? 1.2
+          : 1.0;
+      const maxZ =
+        vt === 'tank' || vt === 'drone_carrier'
+          ? 10.0
+          : vt === 'warship' || vt === 'drone_mothership' || vt === 'submarine'
+          ? 8.0
+          : 4.0;
       this.vehicleOpticZoom = Math.max(minZ, Math.min(maxZ, this.vehicleOpticZoom * zoomMul));
     } else {
       const distMul = Math.exp(clamped * 0.0018);
@@ -629,7 +636,7 @@ export class PlayerController {
           } else {
             const vt = this.currentVehicle.type;
             this.vehicleOpticZoom =
-              vt === 'tank' || vt === 'warship' || vt === 'submarine'
+              vt === 'tank' || vt === 'drone_carrier' || vt === 'warship' || vt === 'drone_mothership' || vt === 'submarine'
                 ? 2.0
                 : vt === 'jeep' || vt === 'patrol_boat'
                 ? 1.4
@@ -645,7 +652,9 @@ export class PlayerController {
       } else if (
         e.code === 'KeyT' &&
         (this.currentVehicle?.type === 'tank' ||
+          this.currentVehicle?.type === 'drone_carrier' ||
           this.currentVehicle?.type === 'warship' ||
+          this.currentVehicle?.type === 'drone_mothership' ||
           this.currentVehicle?.type === 'submarine')
       ) {
         if (!this.currentVehicle.isFirstPersonCam) {
@@ -1820,7 +1829,11 @@ export class PlayerController {
     this.currentVehicle = veh;
     this.vehicleToggleCooldown = VEHICLE_TOGGLE_COOLDOWN_SEC;
     this.vehicleOpticZoom =
-      veh.type === 'tank' || veh.type === 'warship' || veh.type === 'submarine'
+      veh.type === 'tank' ||
+      veh.type === 'drone_carrier' ||
+      veh.type === 'warship' ||
+      veh.type === 'drone_mothership' ||
+      veh.type === 'submarine'
         ? 2.0
         : veh.type === 'jeep' || veh.type === 'patrol_boat'
         ? 1.4
@@ -3116,17 +3129,19 @@ export class PlayerController {
       const viewYaw = this.isFreeLooking ? this.orbitYaw : this.vehCamYaw;
       const viewPitch = this.isFreeLooking ? this.orbitPitch : this.vehCamPitch;
 
-      if (v.type === 'tank' && v.isFirstPersonCam && !this.isFreeLooking) {
-        // 1st-Person Tank Gunner Ballistic & FLIR Optic with full downward FPV look & live scroll magnification (1.5x–10x)!
+      if ((v.type === 'tank' || v.type === 'drone_carrier') && v.isFirstPersonCam && !this.isFreeLooking) {
+        // 1st-Person Tank / Drone Carrier Gunner Ballistic & FLIR Optic with full downward FPV look & live scroll magnification (1.5x–10x)!
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
         const fpvPitch = Math.max(-FPV_MAX_PITCH, Math.min(FPV_MAX_PITCH, this.vehCamPitch + shakeY * 0.12));
         const sinTY = Math.sin(v.turretYaw);
         const cosTY = Math.cos(v.turretYaw);
+        const fwdEye = v.type === 'drone_carrier' ? 1.15 : 1.95;
+        const eyeH = v.type === 'drone_carrier' ? 3.55 : 2.68;
         this.camera.position.set(
-          v.position.x + sinTY * 1.95 + shakeX * 0.35,
-          v.position.y + 2.68 + shakeY * 0.35,
-          v.position.z + cosTY * 1.95
+          v.position.x + sinTY * fwdEye + shakeX * 0.35,
+          v.position.y + eyeH + shakeY * 0.35,
+          v.position.z + cosTY * fwdEye
         );
         this.camera.rotation.set(fpvPitch, v.turretYaw + shakeX * 0.08, 0);
         const targetDeg = Math.max(6.5, Math.min(58, this.settings.fov / this.vehicleOpticZoom));
@@ -3160,6 +3175,10 @@ export class PlayerController {
           eyeX = v.position.x + sinH * 5.2;
           eyeY = v.position.y + 8.1;
           eyeZ = v.position.z + cosH * 5.2;
+        } else if (v.type === 'drone_mothership') {
+          eyeX = v.position.x + sinH * 3.8 + cosH * 2.6;
+          eyeY = v.position.y + 8.6;
+          eyeZ = v.position.z + cosH * 3.8 - sinH * 2.6;
         } else if (v.type === 'submarine') {
           if (v.subDepth <= 6.2) {
             // Genuine Periscope Optic elevated cleanly above both surfaced deck & ocean swells!
@@ -3256,18 +3275,22 @@ export class PlayerController {
         this.tmpCamDir.set(sinY * cosP, -sinP, cosY * cosP);
 
         const baseDist =
-          (v.type === 'warship'
+          (v.type === 'drone_mothership'
+            ? 36.0
+            : v.type === 'warship'
             ? 32.0
             : v.type === 'submarine'
             ? 23.5
             : v.type === 'patrol_boat'
             ? 14.5
-            : v.type === 'tank'
-            ? 10.8
+            : v.type === 'tank' || v.type === 'drone_carrier'
+            ? 11.2
             : 8.4) * this.vehicleChaseDist;
-        const sideOff = this.isFreeLooking || isNaval ? 0 : v.type === 'tank' ? 0.85 : 1.15;
+        const sideOff = this.isFreeLooking || isNaval ? 0 : v.type === 'tank' || v.type === 'drone_carrier' ? 0.85 : 1.15;
         const liftOff = this.isFreeLooking
           ? 0.8
+          : v.type === 'drone_mothership'
+          ? 8.0
           : v.type === 'warship'
           ? 7.2
           : v.type === 'submarine'
@@ -3276,10 +3299,21 @@ export class PlayerController {
             : 4.5
           : v.type === 'patrol_boat'
           ? 3.2
-          : v.type === 'tank'
-          ? 2.25
+          : v.type === 'tank' || v.type === 'drone_carrier'
+          ? 2.45
           : 1.65;
-        const anchorY = v.type === 'warship' ? 4.8 : v.type === 'submarine' ? 2.4 : v.type === 'patrol_boat' ? 2.2 : 2.35;
+        const anchorY =
+          v.type === 'drone_mothership'
+            ? 5.4
+            : v.type === 'warship'
+            ? 4.8
+            : v.type === 'drone_carrier'
+            ? 2.75
+            : v.type === 'submarine'
+            ? 2.4
+            : v.type === 'patrol_boat'
+            ? 2.2
+            : 2.35;
         this.tmpCamPivot.set(this.vehFollowPivot.x, this.vehFollowPivot.y + anchorY, this.vehFollowPivot.z);
 
         const cx = this.tmpCamPivot.x - this.tmpCamDir.x * baseDist + cosY * sideOff;

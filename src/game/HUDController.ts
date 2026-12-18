@@ -177,6 +177,7 @@ export class HUDController {
     tankOpticZoom: document.getElementById('tank-optic-zoom')!,
     tankOpticRange: document.getElementById('tank-optic-range')!,
     tankOpticShellLbl: document.getElementById('tank-optic-shell-lbl')!,
+    tankOpticCoaxLbl: document.getElementById('tank-optic-coax-lbl')!,
     tankOpticCtrlHint: document.getElementById('tank-optic-ctrl-hint')!,
     tankReloadFill: document.getElementById('tank-reload-fill') as HTMLElement,
     tankShellReady: document.getElementById('tank-shell-ready')!,
@@ -191,7 +192,9 @@ export class HUDController {
     tank3pReticleStatus: document.getElementById('tank-3p-reticle-status')!,
     tank3pReticleCoax: document.getElementById('tank-3p-reticle-coax')!,
     tank3pLmbHint: document.getElementById('tank-3p-lmb-hint')!,
+    tank3pRmbHint: document.getElementById('tank-3p-rmb-hint')!,
     tank3pShellLbl: document.getElementById('tank-3p-shell-lbl')!,
+    tank3pCoaxLbl: document.getElementById('tank-3p-coax-lbl')!,
     tank3pCompass: document.getElementById('tank-3p-compass')!,
     tank3pTurretSvg: document.getElementById('tank-3p-turret-svg')!,
     tank3pDeg: document.getElementById('tank-3p-deg')!,
@@ -325,17 +328,21 @@ export class HUDController {
     deploySpawnNodes: document.getElementById('deploy-spawn-nodes')!,
     vehBtnTank: document.getElementById('veh-btn-tank') as HTMLButtonElement,
     vehBtnJeep: document.getElementById('veh-btn-jeep') as HTMLButtonElement,
+    vehBtnDrone: document.getElementById('veh-btn-drone') as HTMLButtonElement,
     vehBtnHeli: document.getElementById('veh-btn-heli') as HTMLButtonElement,
     vehBtnJet: document.getElementById('veh-btn-jet') as HTMLButtonElement,
     vehBtnBoat: document.getElementById('veh-btn-boat') as HTMLButtonElement,
     vehBtnShip: document.getElementById('veh-btn-ship') as HTMLButtonElement,
+    vehBtnMothership: document.getElementById('veh-btn-mothership') as HTMLButtonElement,
     vehBtnSub: document.getElementById('veh-btn-sub') as HTMLButtonElement,
     vehCntTank: document.getElementById('veh-cnt-tank')!,
     vehCntJeep: document.getElementById('veh-cnt-jeep')!,
+    vehCntDrone: document.getElementById('veh-cnt-drone')!,
     vehCntHeli: document.getElementById('veh-cnt-heli')!,
     vehCntJet: document.getElementById('veh-cnt-jet')!,
     vehCntBoat: document.getElementById('veh-cnt-boat')!,
     vehCntShip: document.getElementById('veh-cnt-ship')!,
+    vehCntMothership: document.getElementById('veh-cnt-mothership')!,
     vehCntSub: document.getElementById('veh-cnt-sub')!,
     // Scoreboard & Pause Context
     sbFooterHint: document.getElementById('sb-footer-hint')!,
@@ -1043,10 +1050,12 @@ export class HUDController {
     };
     bindVehDeploy(this.el.vehBtnTank, 'VEH_TANK');
     bindVehDeploy(this.el.vehBtnJeep, 'VEH_JEEP');
+    bindVehDeploy(this.el.vehBtnDrone, 'VEH_DRONE_CARRIER');
     bindVehDeploy(this.el.vehBtnHeli, 'VEH_HELI');
     bindVehDeploy(this.el.vehBtnJet, 'VEH_JET');
     bindVehDeploy(this.el.vehBtnBoat, 'VEH_BOAT');
     bindVehDeploy(this.el.vehBtnShip, 'VEH_SHIP');
+    bindVehDeploy(this.el.vehBtnMothership, 'VEH_MOTHERSHIP');
     bindVehDeploy(this.el.vehBtnSub, 'VEH_SUB');
 
     // Bind full 7-setting parity across Main Menu & Pause Modal (purely in-memory; ZERO storage writes!)
@@ -1682,6 +1691,7 @@ export class HUDController {
       };
       setBtnLabel(this.el.vehBtnTank, '■', isRu ? 'T-90' : 'M1A2', 'veh-cnt-tank');
       setBtnLabel(this.el.vehBtnJeep, '▲', isRu ? 'TIGR' : 'HUMVEE', 'veh-cnt-jeep');
+      setBtnLabel(this.el.vehBtnDrone, '❖', isRu ? 'TYPHOON FPV' : 'FPV CARRIER', 'veh-cnt-drone');
       setBtnLabel(this.el.vehBtnHeli, '✕', isRu ? 'MI-28' : 'APACHE', 'veh-cnt-heli');
       setBtnLabel(this.el.vehBtnJet, '✈', isRu ? 'SU-35S' : 'F-16C', 'veh-cnt-jet');
       this.el.vehBtnTank.title = isRu
@@ -1690,6 +1700,9 @@ export class HUDController {
       this.el.vehBtnJeep.title = isRu
         ? 'Deploy directly into GAZ Tigr Scout (Kord HMG + Turbo) at RU Base'
         : 'Deploy directly into M1151 Humvee Scout (.50 Cal + Turbo) at US Base';
+      this.el.vehBtnDrone.title = isRu
+        ? 'Deploy directly into Typhoon FPV Drone Carrier (FPV Kamikaze Drones + 3x Salvo) at RU Base'
+        : 'Deploy directly into M-SHORAD FPV Drone Carrier (FPV Kamikaze Drones + 3x Salvo) at US Base';
       this.el.vehBtnHeli.title = isRu
         ? 'Deploy directly into Mi-28N Havoc Attack Helicopter at RU Base'
         : 'Deploy directly into AH-64D Apache Attack Helicopter at US Base';
@@ -1702,11 +1715,15 @@ export class HUDController {
       this.el.vehBtnShip.title = isRu
         ? 'Deploy directly into Admiral Gorshkov Guided-Missile Frigate at RU Harbor'
         : 'Deploy directly into Arleigh Burke Guided-Missile Destroyer at US Harbor';
+      this.el.vehBtnMothership.title = isRu
+        ? 'Deploy directly into Admiral Orlan Drone Mothership (FPV Cluster-Bomb Swarms) at RU Harbor'
+        : 'Deploy directly into USS Swarm Carrier Drone Mothership (FPV Cluster-Bomb Swarms) at US Harbor';
       this.el.vehBtnSub.title = isRu
         ? 'Deploy directly into Yasen-Class Nuclear Attack Submarine'
         : 'Deploy directly into Virginia-Class Nuclear Attack Submarine';
       this.el.vehCntTank = document.getElementById('veh-cnt-tank')!;
       this.el.vehCntJeep = document.getElementById('veh-cnt-jeep')!;
+      this.el.vehCntDrone = document.getElementById('veh-cnt-drone')!;
       this.el.vehCntHeli = document.getElementById('veh-cnt-heli')!;
       this.el.vehCntJet = document.getElementById('veh-cnt-jet')!;
     }
@@ -1717,25 +1734,31 @@ export class HUDController {
       ).length;
     const availTank = countAvail('tank');
     const availJeep = countAvail('jeep');
+    const availDrone = countAvail('drone_carrier');
     const availHeli = countAvail('helicopter');
     const availJet = countAvail('jet');
     const availBoat = countAvail('patrol_boat');
     const availShip = countAvail('warship');
+    const availMothership = countAvail('drone_mothership');
     const availSub = countAvail('submarine');
 
     this.setText(this.el.vehCntTank, String(availTank));
     this.setText(this.el.vehCntJeep, String(availJeep));
+    this.setText(this.el.vehCntDrone, String(availDrone));
     this.setText(this.el.vehCntHeli, String(availHeli));
     this.setText(this.el.vehCntJet, String(availJet));
     this.setText(this.el.vehCntBoat, String(availBoat));
     this.setText(this.el.vehCntShip, String(availShip));
+    this.setText(this.el.vehCntMothership, String(availMothership));
     this.setText(this.el.vehCntSub, String(availSub));
     this.el.vehBtnTank.disabled = availTank === 0;
     this.el.vehBtnJeep.disabled = availJeep === 0;
+    this.el.vehBtnDrone.disabled = availDrone === 0;
     this.el.vehBtnHeli.disabled = availHeli === 0;
     this.el.vehBtnJet.disabled = availJet === 0;
     this.el.vehBtnBoat.disabled = availBoat === 0;
     this.el.vehBtnShip.disabled = availShip === 0;
+    this.el.vehBtnMothership.disabled = availMothership === 0;
     this.el.vehBtnSub.disabled = availSub === 0;
 
     const myHq = HQ_SPAWNS[playerTeam];
@@ -1762,10 +1785,20 @@ export class HUDController {
     const vehLabels: Record<string, { label: string; type: VehicleType; avail: boolean }> = {
       VEH_TANK: { label: isRu ? 'RU BASE — T-90M MAIN BATTLE TANK' : 'US BASE — M1A2 ABRAMS', type: 'tank', avail: availTank > 0 },
       VEH_JEEP: { label: isRu ? 'RU BASE — GAZ TIGR SCOUT' : 'US BASE — M1151 HUMVEE', type: 'jeep', avail: availJeep > 0 },
+      VEH_DRONE_CARRIER: {
+        label: isRu ? 'RU BASE — TYPHOON FPV CARRIER' : 'US BASE — M-SHORAD FPV CARRIER',
+        type: 'drone_carrier',
+        avail: availDrone > 0,
+      },
       VEH_HELI: { label: isRu ? 'RU BASE — MI-28N HAVOC' : 'US BASE — AH-64D APACHE', type: 'helicopter', avail: availHeli > 0 },
       VEH_JET: { label: isRu ? 'RU AIRSTRIP — SU-35S FLANKER-E' : 'AIRFIELD D — F-16C FIGHTING FALCON', type: 'jet', avail: availJet > 0 },
       VEH_BOAT: { label: isRu ? 'RU PIER — RAPTOR PATROL BOAT' : 'US PIER — RCB-90 PATROL BOAT', type: 'patrol_boat', avail: availBoat > 0 },
       VEH_SHIP: { label: isRu ? 'RU HARBOR — GORSHKOV FRIGATE' : 'US HARBOR — ARLEIGH BURKE DDG', type: 'warship', avail: availShip > 0 },
+      VEH_MOTHERSHIP: {
+        label: isRu ? 'RU HARBOR — ADMIRAL ORLAN DRONE MOTHERSHIP' : 'US HARBOR — USS SWARM CARRIER MOTHERSHIP',
+        type: 'drone_mothership',
+        avail: availMothership > 0,
+      },
       VEH_SUB: { label: isRu ? 'RU DEEP BERTH — YASEN-M SSN' : 'US DEEP BERTH — VIRGINIA-CLASS SSN', type: 'submarine', avail: availSub > 0 },
     };
 
@@ -1780,10 +1813,12 @@ export class HUDController {
 
     this.el.vehBtnTank.classList.toggle('selected', this.selectedSpawnId === 'VEH_TANK');
     this.el.vehBtnJeep.classList.toggle('selected', this.selectedSpawnId === 'VEH_JEEP');
+    this.el.vehBtnDrone.classList.toggle('selected', this.selectedSpawnId === 'VEH_DRONE_CARRIER');
     this.el.vehBtnHeli.classList.toggle('selected', this.selectedSpawnId === 'VEH_HELI');
     this.el.vehBtnJet.classList.toggle('selected', this.selectedSpawnId === 'VEH_JET');
     this.el.vehBtnBoat.classList.toggle('selected', this.selectedSpawnId === 'VEH_BOAT');
     this.el.vehBtnShip.classList.toggle('selected', this.selectedSpawnId === 'VEH_SHIP');
+    this.el.vehBtnMothership.classList.toggle('selected', this.selectedSpawnId === 'VEH_MOTHERSHIP');
     this.el.vehBtnSub.classList.toggle('selected', this.selectedSpawnId === 'VEH_SUB');
 
     const ctx = this.deployRadarCtx;
@@ -1819,10 +1854,12 @@ export class HUDController {
       if (nearUsHq) {
         if (v.type === 'helicopter') { px += 26; py -= 40; }
         else if (v.type === 'tank') { px += 28; py += 16; }
+        else if (v.type === 'drone_carrier') { px += 12; py -= 18; }
         else if (v.type === 'jeep') { px -= 22; py += 20; }
       } else if (nearRuHq) {
         if (v.type === 'helicopter') { px -= 34; py += 26; }
         else if (v.type === 'tank') { px -= 26; py += 14; }
+        else if (v.type === 'drone_carrier') { px -= 12; py -= 18; }
         else if (v.type === 'jeep') { px += 20; py += 16; }
       } else if (v.type === 'jet' && Math.hypot(v.position.x - OBJECTIVES[3].x, v.position.z - OBJECTIVES[3].z) < 55) {
         px += 26;
@@ -2349,8 +2386,9 @@ export class HUDController {
     const v = player.currentVehicle;
     const activeWep = player.getActiveWeapon();
     const sniper3dScoped = Boolean(!v && player.isAds && !player.isReloading && (activeWep.scopeType === 'sniper' || activeWep.isScoped));
-    const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
-    const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
+    const isHeavyGround = Boolean(v && (v.type === 'tank' || v.type === 'drone_carrier'));
+    const tankOpticOn = Boolean(isHeavyGround && v?.isFirstPersonCam);
+    const tank3pOn = Boolean(isHeavyGround && !v?.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');
     const jeep1pOn = Boolean(jeepHudOn && v?.isFirstPersonCam);
     const navalHudOn = Boolean(v && isNavalVehicle(v.type));
@@ -2381,7 +2419,9 @@ export class HUDController {
     this.setToggle(e.aimLockBanner, 'in-optic', tankOpticOn);
     if (showAimLock) {
       const aimHint =
-        v?.type === 'tank'
+        v?.type === 'drone_carrier'
+          ? 'CLICK TO LOCK AIM  •  [LMB] FPV DRONE  •  [RMB] 3X FPV SALVO  •  [C] 1P/3P  •  [T] FLIR'
+          : v?.type === 'tank'
           ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [T] FLIR  •  [ALT] 360°  •  [SCROLL] ZOOM'
           : v?.type === 'jet'
           ? 'CLICK TO LOCK AIM  •  [W/S] THR  •  [SHIFT] HIGH-ALPHA  •  [ALT] 360°  •  [C] CAM'
@@ -2389,6 +2429,8 @@ export class HUDController {
           ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] COLL  •  [W/S/A/D] CYCLIC  •  [H] HOVER  •  [ALT] 360°'
           : v?.type === 'submarine'
           ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] ASCEND/DIVE  •  [C] PERISCOPE  •  [LMB] TORP  •  [RMB] VLS'
+          : v?.type === 'drone_mothership'
+          ? 'CLICK TO LOCK AIM  •  [LMB] 6X FPV CLUSTER SWARM  •  [RMB] 10X MEGA SWARM  •  [C] 1P FCS  •  [T] FLIR'
           : v?.type === 'warship'
           ? `CLICK TO LOCK AIM  •  [LMB] ${v.homeTeam === 'RU' ? '100MM' : '127MM'}  •  [RMB] CIWS  •  [C] 1P FCS  •  [T] FLIR  •  [ALT] 360°`
           : v?.type === 'patrol_boat'
@@ -2641,15 +2683,25 @@ export class HUDController {
       }
     }
 
-    // ==================== TANK 1P GUNNER OPTIC (DAYLIGHT & WHITE-HOT FLIR) ====================
-    if (v && v.type === 'tank') {
-      const isRuTank = v.homeTeam === 'RU' || v.name.includes('T-90');
-      const shellCal = isRuTank ? '125MM' : '120MM';
-      this.setText(e.tankOpticTitle, isRuTank ? 'T-90AM // FCS' : 'M1A2 ABRAMS // FCS');
-      this.setText(e.tankOpticShellLbl, `${shellCal} APFSDS-T`);
-      this.setText(e.tankOpticCtrlHint, `[LMB] ${shellCal} • [RMB] COAX`);
+    // ==================== TANK / DRONE CARRIER 1P GUNNER OPTIC (DAYLIGHT & WHITE-HOT FLIR) ====================
+    if (v && (v.type === 'tank' || v.type === 'drone_carrier')) {
+      const isDroneCarrier = v.type === 'drone_carrier';
+      const isRuVeh = v.homeTeam === 'RU' || v.name.includes('T-90') || v.name.includes('TYPHOON');
+      const shellCal = isRuVeh ? '125MM' : '120MM';
+      if (isDroneCarrier) {
+        this.setText(e.tankOpticTitle, isRuVeh ? 'TYPHOON FPV // DRONE FCS' : 'M-SHORAD FPV // DRONE FCS');
+        this.setText(e.tankOpticShellLbl, 'FPV KAMIKAZE DRONE');
+        this.setText(e.tankOpticCoaxLbl, '3X FPV SALVO');
+        this.setText(e.tankOpticCtrlHint, '[LMB] FPV DRONE • [RMB] 3X SALVO');
+      } else {
+        this.setText(e.tankOpticTitle, isRuVeh ? 'T-90AM // FCS' : 'M1A2 ABRAMS // FCS');
+        this.setText(e.tankOpticShellLbl, `${shellCal} APFSDS-T`);
+        this.setText(e.tankOpticCoaxLbl, '7.62 COAX LMG');
+        this.setText(e.tankOpticCtrlHint, `[LMB] ${shellCal} • [RMB] COAX`);
+      }
     }
     if (tankOpticOn && v) {
+      const isDroneCarrier = v.type === 'drone_carrier';
       this.setText(e.tankOpticZoom, `ZOOM: ${player.vehicleOpticZoom.toFixed(1)}X`);
 
       const reloadFrac = Math.max(0, Math.min(1, 1 - v.primaryCooldown / v.primaryReloadTime));
@@ -2659,21 +2711,36 @@ export class HUDController {
         e.tankReloadFill.style.width = reloadW;
       }
       this.setToggle(e.tankReloadFill, 'reloading', v.primaryCooldown > 0);
-      this.setText(e.tankShellReady, v.primaryCooldown <= 0 ? 'READY' : `RELOAD ${v.primaryCooldown.toFixed(1)}S`);
+      this.setText(e.tankShellReady, v.primaryCooldown <= 0 ? 'READY' : `LOAD ${v.primaryCooldown.toFixed(1)}S`);
       this.setText(e.tankOpticMode, v.isThermalOptic ? 'FLIR THERMAL // WHITE-HOT' : 'DAYLIGHT TELEMETRY');
 
-      const coaxHeat = Math.max(0, Math.min(1, v.secondaryHeat));
-      const coaxW = `${Math.round(coaxHeat * 100)}%`;
-      if (coaxW !== this.lastTankOpticCoaxW) {
-        this.lastTankOpticCoaxW = coaxW;
-        e.tankOpticCoaxFill.style.width = coaxW;
+      if (isDroneCarrier) {
+        const salvoFrac = Math.max(0, Math.min(1, 1 - v.secondaryCooldown / 4.2));
+        const salvoW = `${Math.round(salvoFrac * 100)}%`;
+        if (salvoW !== this.lastTankOpticCoaxW) {
+          this.lastTankOpticCoaxW = salvoW;
+          e.tankOpticCoaxFill.style.width = salvoW;
+        }
+        const salvoCooling = v.secondaryCooldown > 0;
+        this.setToggle(e.tankOpticCoaxFill, 'warm', salvoCooling);
+        this.setToggle(e.tankOpticCoaxFill, 'overheat', false);
+        this.setToggle(e.tankOpticCoaxStatus, 'warm', salvoCooling);
+        this.setToggle(e.tankOpticCoaxStatus, 'overheat', false);
+        this.setText(e.tankOpticCoaxStatus, salvoCooling ? `${v.secondaryCooldown.toFixed(1)}S` : 'READY');
+      } else {
+        const coaxHeat = Math.max(0, Math.min(1, v.secondaryHeat));
+        const coaxW = `${Math.round(coaxHeat * 100)}%`;
+        if (coaxW !== this.lastTankOpticCoaxW) {
+          this.lastTankOpticCoaxW = coaxW;
+          e.tankOpticCoaxFill.style.width = coaxW;
+        }
+        const coaxWarm = !v.secondaryOverheated && coaxHeat >= 0.55;
+        this.setToggle(e.tankOpticCoaxFill, 'warm', coaxWarm);
+        this.setToggle(e.tankOpticCoaxFill, 'overheat', v.secondaryOverheated);
+        this.setToggle(e.tankOpticCoaxStatus, 'warm', coaxWarm);
+        this.setToggle(e.tankOpticCoaxStatus, 'overheat', v.secondaryOverheated);
+        this.setText(e.tankOpticCoaxStatus, v.secondaryOverheated ? 'OVERHEAT' : coaxHeat >= 0.15 ? `${Math.round(coaxHeat * 100)}%` : 'COOL');
       }
-      const coaxWarm = !v.secondaryOverheated && coaxHeat >= 0.55;
-      this.setToggle(e.tankOpticCoaxFill, 'warm', coaxWarm);
-      this.setToggle(e.tankOpticCoaxFill, 'overheat', v.secondaryOverheated);
-      this.setToggle(e.tankOpticCoaxStatus, 'warm', coaxWarm);
-      this.setToggle(e.tankOpticCoaxStatus, 'overheat', v.secondaryOverheated);
-      this.setText(e.tankOpticCoaxStatus, v.secondaryOverheated ? 'OVERHEAT' : coaxHeat >= 0.15 ? `${Math.round(coaxHeat * 100)}%` : 'COOL');
 
       const spdKmh = v.speedKmh;
       this.setText(e.tankOpticSpeed, String(Math.round(Math.abs(spdKmh))).padStart(2, '0'));
@@ -2698,18 +2765,21 @@ export class HUDController {
       this.setText(e.tankOpticRange, `RNG: ${this.cachedTankRange}`);
     }
 
-    // ==================== TANK 3P COMMANDER HUD & TELEMETRY STRIP ====================
+    // ==================== TANK / DRONE CARRIER 3P COMMANDER HUD & TELEMETRY STRIP ====================
     if (tank3pOn && v) {
+      const isDroneCarrier = v.type === 'drone_carrier';
       const isRuTank = v.homeTeam === 'RU' || v.name.includes('T-90');
-      const shellCal = isRuTank ? '125MM' : '120MM';
+      const shellCal = isDroneCarrier ? 'FPV DRONE' : isRuTank ? '125MM' : '120MM';
       const reloadFrac = Math.max(0, Math.min(1, 1 - v.primaryCooldown / v.primaryReloadTime));
       const isReloading = v.primaryCooldown > 0;
 
       if (this.lastTankLmbCal !== shellCal) {
         this.lastTankLmbCal = shellCal;
         e.tank3pLmbHint.innerHTML = `<b>LMB</b> ${shellCal}`;
+        e.tank3pRmbHint.innerHTML = isDroneCarrier ? '<b>RMB</b> 3X SALVO' : '<b>RMB</b> COAX';
       }
-      this.setText(e.tank3pShellLbl, `${shellCal} APFSDS-T`);
+      this.setText(e.tank3pShellLbl, isDroneCarrier ? 'FPV KAMIKAZE DRONE' : `${shellCal} APFSDS-T`);
+      this.setText(e.tank3pCoaxLbl, isDroneCarrier ? '3X FPV SALVO' : '7.62 COAX');
 
       const ringOff = ((1 - reloadFrac) * 175.93).toFixed(1);
       if (ringOff !== this.lastTank3pRingOff) {
@@ -2719,8 +2789,11 @@ export class HUDController {
       this.setToggle(e.tank3pReloadRing, 'reloading', isReloading);
       this.setToggle(e.tank3pReloadRing, 'ready', !isReloading);
       this.setToggle(e.tank3pReticleStatus, 'reloading', isReloading);
-      this.setText(e.tank3pReticleStatus, isReloading ? `LOAD ${v.primaryCooldown.toFixed(1)}S` : `${shellCal} RDY`);
-      this.setToggle(e.tank3pReticleCoax, 'hidden', !v.secondaryOverheated);
+      this.setText(
+        e.tank3pReticleStatus,
+        isReloading ? `LOAD ${v.primaryCooldown.toFixed(1)}S` : isDroneCarrier ? 'FPV RDY' : `${shellCal} RDY`
+      );
+      this.setToggle(e.tank3pReticleCoax, 'hidden', isDroneCarrier || !v.secondaryOverheated);
 
       const relDeg = (((v.turretYaw - v.yaw) * 180) / Math.PI + 540) % 360 - 180;
       const tank3pTf = `rotate(${relDeg.toFixed(1)} 40 40)`;
@@ -2755,20 +2828,34 @@ export class HUDController {
         e.tank3pReloadFill.style.width = reloadW;
       }
       this.setToggle(e.tank3pReloadFill, 'reloading', isReloading);
-      this.setText(e.tank3pShellStatus, isReloading ? `RELOAD ${v.primaryCooldown.toFixed(1)}S` : 'READY');
+      this.setText(e.tank3pShellStatus, isReloading ? `LOAD ${v.primaryCooldown.toFixed(1)}S` : 'READY');
       this.setClass(e.tank3pShellStatus, isReloading ? 't3p-val reloading' : 't3p-val ready');
 
-      const coaxHeat = Math.max(0, Math.min(1, v.secondaryHeat));
-      const coaxW = `${Math.round(coaxHeat * 100)}%`;
-      if (coaxW !== this.lastTank3pCoaxW) {
-        this.lastTank3pCoaxW = coaxW;
-        e.tank3pCoaxFill.style.width = coaxW;
+      if (isDroneCarrier) {
+        const salvoFrac = Math.max(0, Math.min(1, 1 - v.secondaryCooldown / 4.2));
+        const salvoW = `${Math.round(salvoFrac * 100)}%`;
+        if (salvoW !== this.lastTank3pCoaxW) {
+          this.lastTank3pCoaxW = salvoW;
+          e.tank3pCoaxFill.style.width = salvoW;
+        }
+        const salvoCooling = v.secondaryCooldown > 0;
+        this.setToggle(e.tank3pCoaxFill, 'warm', salvoCooling);
+        this.setToggle(e.tank3pCoaxFill, 'overheat', false);
+        this.setText(e.tank3pCoaxStatus, salvoCooling ? `${v.secondaryCooldown.toFixed(1)}S` : 'READY');
+        this.setClass(e.tank3pCoaxStatus, salvoCooling ? 't3p-val warm' : 't3p-val ready');
+      } else {
+        const coaxHeat = Math.max(0, Math.min(1, v.secondaryHeat));
+        const coaxW = `${Math.round(coaxHeat * 100)}%`;
+        if (coaxW !== this.lastTank3pCoaxW) {
+          this.lastTank3pCoaxW = coaxW;
+          e.tank3pCoaxFill.style.width = coaxW;
+        }
+        const coaxWarm = !v.secondaryOverheated && coaxHeat >= 0.55;
+        this.setToggle(e.tank3pCoaxFill, 'warm', coaxWarm);
+        this.setToggle(e.tank3pCoaxFill, 'overheat', v.secondaryOverheated);
+        this.setText(e.tank3pCoaxStatus, v.secondaryOverheated ? 'OVERHEAT' : coaxHeat >= 0.15 ? `${Math.round(coaxHeat * 100)}%` : 'COOL');
+        this.setClass(e.tank3pCoaxStatus, v.secondaryOverheated ? 't3p-val overheat' : coaxWarm ? 't3p-val warm' : 't3p-val');
       }
-      const coaxWarm = !v.secondaryOverheated && coaxHeat >= 0.55;
-      this.setToggle(e.tank3pCoaxFill, 'warm', coaxWarm);
-      this.setToggle(e.tank3pCoaxFill, 'overheat', v.secondaryOverheated);
-      this.setText(e.tank3pCoaxStatus, v.secondaryOverheated ? 'OVERHEAT' : coaxHeat >= 0.15 ? `${Math.round(coaxHeat * 100)}%` : 'COOL');
-      this.setClass(e.tank3pCoaxStatus, v.secondaryOverheated ? 't3p-val overheat' : coaxWarm ? 't3p-val warm' : 't3p-val');
     }
 
     // ==================== TACTICAL SCOUT HUMVEE / GAZ TIGR HUD (3P & 1P) ====================
@@ -2839,10 +2926,11 @@ export class HUDController {
       this.setClass(e.jeepBoostStatus, v.isBoosting ? 't3p-val boosting' : 't3p-val boost');
     }
 
-    // ==================== NAVAL FLEET COMMAND HUD (PATROL BOAT, WARSHIP & SUBMARINE) ====================
+    // ==================== NAVAL FLEET COMMAND HUD (PATROL BOAT, WARSHIP, MOTHERSHIP & SUBMARINE) ====================
     if (navalHudOn && v) {
       const isBoat = v.type === 'patrol_boat';
       const isSub = v.type === 'submarine';
+      const isMothership = v.type === 'drone_mothership';
       const isRu = v.homeTeam === 'RU';
 
       const navalCtrlKey = `${v.type}_${isRu ? 'ru' : 'us'}`;
@@ -2854,6 +2942,9 @@ export class HUDController {
         } else if (isSub) {
           e.navalCtrlBar.innerHTML =
             '<span><b>WASD</b> HELM</span><span><b>SHIFT/CTRL</b> DIVE</span><span><b>LMB</b> TORP</span><span><b>RMB</b> VLS</span><span><b>C</b> SCOPE</span><span><b>T</b> FLIR</span><span><b>X</b> DECOY</span><span><b>E</b> EXIT</span>';
+        } else if (isMothership) {
+          e.navalCtrlBar.innerHTML =
+            '<span><b>WASD</b> HELM</span><span><b>LMB</b> 6X CLUSTER SWARM</span><span><b>RMB</b> 10X MEGA SWARM</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>';
         } else {
           e.navalCtrlBar.innerHTML = `<span><b>WASD</b> HELM</span><span><b>LMB</b> ${isRu ? '100MM' : '127MM'}</span><span><b>RMB</b> CIWS</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>SCROLL</b> ZOOM</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>`;
         }
@@ -2867,6 +2958,10 @@ export class HUDController {
               ? `PERISCOPE FLIR ${player.vehicleOpticZoom.toFixed(1)}X`
               : `PERISCOPE OPTIC ${player.vehicleOpticZoom.toFixed(1)}X`
             : 'DEEP SONAR VIEWPORT'
+          : isMothership
+          ? v.isThermalOptic
+            ? `FLIR SWARM FCS ${player.vehicleOpticZoom.toFixed(1)}X`
+            : `1P SWARM FCS ${player.vehicleOpticZoom.toFixed(1)}X`
           : v.isThermalOptic
           ? `FLIR FCS ${player.vehicleOpticZoom.toFixed(1)}X`
           : `1P NAVAL FCS ${player.vehicleOpticZoom.toFixed(1)}X`
@@ -2874,6 +2969,8 @@ export class HUDController {
         ? 'FAST ATTACK CRAFT'
         : isSub
         ? 'ATTACK SUBMARINE'
+        : isMothership
+        ? 'DRONE MOTHERSHIP // CLUSTER SWARM'
         : isRu
         ? 'GUIDED MISSILE CORVETTE'
         : 'AEGIS DESTROYER';
@@ -2898,7 +2995,7 @@ export class HUDController {
         e.navalTurretSvg.setAttribute('transform', navalTf);
       }
       const sign = relDeg > 1 ? '+' : relDeg < -1 ? '-' : '';
-      this.setText(e.navalAzTitle, isSub ? 'SCOPE AZ' : 'TURRET AZ');
+      this.setText(e.navalAzTitle, isSub ? 'SCOPE AZ' : isMothership ? 'SWARM AZ' : 'TURRET AZ');
       this.setText(e.navalTurretDeg, `${sign}${Math.round(Math.abs(relDeg)).toString().padStart(2, '0')}°`);
 
       const kts = Math.round(Math.abs(v.speedKmh) * 0.54);
@@ -3001,6 +3098,34 @@ export class HUDController {
         this.setText(e.navalSecStatus, !canVls ? 'TOO DEEP' : `${v.rocketsAmmo}/${v.maxRockets}`);
         this.setClass(e.navalSecStatus, !canVls ? 't3p-val warm' : 't3p-val boost');
         this.setToggle(e.navalSecFill, 'warm', !canVls);
+        this.setToggle(e.navalSecFill, 'overheat', false);
+      } else if (isMothership) {
+        // Drone Mothership (6x FPV Cluster-Bomb Swarm & 10x Mega Saturation Cluster Swarm)
+        const swarmFrac = Math.max(0, Math.min(1, 1 - v.primaryCooldown / v.primaryReloadTime));
+        const swarmW = `${Math.round(swarmFrac * 100)}%`;
+        if (swarmW !== this.lastNavalPriW) {
+          this.lastNavalPriW = swarmW;
+          e.navalPriFill.style.width = swarmW;
+        }
+        const reloading = v.primaryCooldown > 0;
+        this.setText(e.navalPriLbl, '6X FPV CLUSTER SWARM');
+        this.setText(e.navalPriStatus, reloading ? `LOAD ${v.primaryCooldown.toFixed(1)}S` : 'READY');
+        this.setClass(e.navalPriStatus, reloading ? 't3p-val reloading' : 't3p-val ready');
+        this.setToggle(e.navalPriFill, 'reloading', reloading);
+        this.setText(e.navalReticleStatus, reloading ? `SWARM ${v.primaryCooldown.toFixed(1)}S` : 'CLUSTER SWARM RDY');
+        this.setToggle(e.navalReticleStatus, 'reloading', reloading);
+
+        const megaFrac = Math.max(0, Math.min(1, 1 - v.secondaryCooldown / 5.5));
+        const megaW = `${Math.round(megaFrac * 100)}%`;
+        if (megaW !== this.lastNavalSecW) {
+          this.lastNavalSecW = megaW;
+          e.navalSecFill.style.width = megaW;
+        }
+        const megaCooling = v.secondaryCooldown > 0;
+        this.setText(e.navalSecLbl, '10X MEGA CLUSTER');
+        this.setText(e.navalSecStatus, megaCooling ? `LOAD ${v.secondaryCooldown.toFixed(1)}S` : 'READY');
+        this.setClass(e.navalSecStatus, megaCooling ? 't3p-val warm' : 't3p-val boost');
+        this.setToggle(e.navalSecFill, 'warm', megaCooling);
         this.setToggle(e.navalSecFill, 'overheat', false);
       } else {
         // Warship (Arleigh Burke DDG / Steregushchiy DDG)
@@ -3169,6 +3294,12 @@ export class HUDController {
               ? '1P PERISCOPE OPTIC'
               : '1P BOW SONAR'
             : 'SUB COMMANDER'
+          : v.type === 'drone_mothership'
+          ? v.isFirstPersonCam
+            ? v.isThermalOptic
+              ? '1P FLIR SWARM FCS'
+              : '1P SWARM FCS'
+            : 'MOTHERSHIP CAPTAIN'
           : v.type === 'warship'
           ? v.isFirstPersonCam
             ? v.isThermalOptic
@@ -3187,6 +3318,12 @@ export class HUDController {
           ? v.isFirstPersonCam
             ? '1P .50 CAL GUNNER'
             : '3P SCOUT CREW'
+          : v.type === 'drone_carrier'
+          ? v.isFirstPersonCam
+            ? v.isThermalOptic
+              ? '1P FLIR DRONE FCS'
+              : '1P DRONE FCS'
+            : '3P FPV OPERATOR'
           : v.isFirstPersonCam
           ? v.isThermalOptic
             ? '1P FLIR OPTIC'
@@ -3412,6 +3549,18 @@ export class HUDController {
       ctx.fillRect(-5, -4, 10, 8);
       ctx.strokeRect(-5, -4, 10, 8);
       ctx.fillRect(-1.2, -9, 2.4, 6);
+    } else if (type === 'drone_carrier') {
+      // Armored 6x6 drone carrier chassis + quadcopter launch pod diamond
+      ctx.fillRect(-4.5, -5.5, 9, 11);
+      ctx.strokeRect(-4.5, -5.5, 9, 11);
+      ctx.fillStyle = '#fef08a';
+      ctx.beginPath();
+      ctx.moveTo(0, -3.5);
+      ctx.lineTo(3.2, 0);
+      ctx.lineTo(0, 3.5);
+      ctx.lineTo(-3.2, 0);
+      ctx.closePath();
+      ctx.fill();
     } else if (type === 'helicopter') {
       ctx.strokeStyle = color;
       ctx.lineWidth = 1.6;
@@ -3450,6 +3599,14 @@ export class HUDController {
       ctx.closePath();
       ctx.fill();
       ctx.stroke();
+    } else if (type === 'drone_mothership') {
+      // Wide flat-top amphibious drone carrier deck + starboard bridge island + flight centerline
+      ctx.fillRect(-5.2, -9.5, 10.4, 19);
+      ctx.strokeRect(-5.2, -9.5, 10.4, 19);
+      ctx.fillStyle = '#0b141f';
+      ctx.fillRect(1.8, -3.5, 2.6, 7);
+      ctx.fillStyle = '#fef08a';
+      ctx.fillRect(-2.0, -7.2, 1.4, 14.4);
     } else if (type === 'warship') {
       // Long stepped guided-missile destroyer hull + superstructure diamond
       ctx.beginPath();
@@ -3739,8 +3896,9 @@ export class HUDController {
     const isDuel = gameMode === 'duel_1v1';
     const v = player.currentVehicle;
     const heliHudOn = Boolean(v && isAirVehicle(v.type));
-    const tankOpticOn = Boolean(v && v.type === 'tank' && v.isFirstPersonCam);
-    const tank3pOn = Boolean(v && v.type === 'tank' && !v.isFirstPersonCam);
+    const isHeavyGround = Boolean(v && (v.type === 'tank' || v.type === 'drone_carrier'));
+    const tankOpticOn = Boolean(isHeavyGround && v?.isFirstPersonCam);
+    const tank3pOn = Boolean(isHeavyGround && !v?.isFirstPersonCam);
     const jeepHudOn = Boolean(v && v.type === 'jeep');
     const jeep1pOn = Boolean(jeepHudOn && v?.isFirstPersonCam);
     const navalHudOn = Boolean(v && isNavalVehicle(v.type));

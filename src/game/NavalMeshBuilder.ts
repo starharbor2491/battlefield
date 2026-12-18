@@ -892,16 +892,18 @@ export class NavalMeshBuilder {
 
   public buildNavalVessel(
     id: string,
-    type: 'patrol_boat' | 'warship' | 'submarine',
+    type: 'patrol_boat' | 'warship' | 'drone_mothership' | 'submarine',
     homeTeam: Team,
     root: TransformNode,
     navalWakeMat: Material
   ): NavalBuildResult {
-    const modelKey =
-      type === 'patrol_boat' ? 'boat_patrol' : type === 'warship' ? 'warship' : 'submarine';
-    if (this.assets.has(modelKey)) {
-      const glbResult = this.buildVesselFromGLB(modelKey, id, type, homeTeam, root, navalWakeMat);
-      if (glbResult) return glbResult;
+    if (type !== 'drone_mothership') {
+      const modelKey =
+        type === 'patrol_boat' ? 'boat_patrol' : type === 'warship' ? 'warship' : 'submarine';
+      if (this.assets.has(modelKey)) {
+        const glbResult = this.buildVesselFromGLB(modelKey, id, type, homeTeam, root, navalWakeMat);
+        if (glbResult) return glbResult;
+      }
     }
 
     const savedMaterials = new Map<AbstractMesh, Material | null>();
@@ -1463,6 +1465,180 @@ export class NavalMeshBuilder {
 
       wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 13.5, height: 28.0 }, this.scene);
       wakeMesh.position.set(0, 0.11, -26.0);
+      wakeMesh.material = navalWakeMat;
+      wakeMesh.parent = root;
+      wakeMesh.isPickable = false;
+      allMeshes.push(wakeMesh);
+    } else if (type === 'drone_mothership') {
+      // === SCULPTED FLAT-TOP NAVAL DRONE MOTHERSHIP (USS SWARM CARRIER / ADMIRAL ORLAN) ===
+      // Wide-beam amphibious flat-top carrier hull (~31.5m LOA, 9.2m flight deck beam, starboard command island!)
+      const stations: HullStation[] = [
+        { z: -15.5, halfDeck: 3.85, halfChine: 3.25, halfKeel: 1.85, deckY: 3.05, chineY: 0.26, keelY: -1.45 },
+        { z: -12.5, halfDeck: 4.30, halfChine: 3.70, halfKeel: 2.15, deckY: 3.05, chineY: 0.24, keelY: -1.85 },
+        { z: -5.5, halfDeck: 4.55, halfChine: 3.95, halfKeel: 2.35, deckY: 3.05, chineY: 0.22, keelY: -2.05 },
+        { z: 2.0, halfDeck: 4.55, halfChine: 3.95, halfKeel: 2.35, deckY: 3.05, chineY: 0.24, keelY: -2.05 },
+        { z: 8.5, halfDeck: 4.35, halfChine: 3.55, halfKeel: 1.90, deckY: 3.08, chineY: 0.28, keelY: -1.95 },
+        { z: 13.0, halfDeck: 3.35, halfChine: 2.25, halfKeel: 0.95, deckY: 3.12, chineY: 0.34, keelY: -1.65 },
+        { z: 15.8, halfDeck: 1.15, halfChine: 0.45, halfKeel: 0.12, deckY: 3.18, chineY: 0.44, keelY: -1.15 },
+      ];
+      const lofted = this.buildSplitShipHull(`${id}_loft_mship`, stations);
+      hullParts.push(lofted.freeboard);
+      lowerParts.push(lofted.lower);
+      deckParts.push(lofted.deck);
+
+      // Extended cantilevered flight-deck sponsons expanding carrier deck width
+      const portSponson = this.buildSlopedPrism(`${id}_spon_p`, 1.15, 22.5, 0.72, 21.0, 0.85, 0);
+      portSponson.position.set(-4.35, 2.75, -1.2);
+      hullParts.push(portSponson);
+      const stbdSponson = this.buildSlopedPrism(`${id}_spon_s`, 1.15, 22.5, 0.72, 21.0, 0.85, 0);
+      stbdSponson.position.set(4.35, 2.75, -1.2);
+      hullParts.push(stbdSponson);
+
+      // Wide non-skid carrier flight deck surface & stern drone recovery pad
+      const flightDeck = MeshBuilder.CreateBox(`${id}_fdeck`, { width: 8.8, height: 0.16, depth: 27.6 }, this.scene);
+      flightDeck.position.set(0, 3.12, -0.5);
+      deckParts.push(flightDeck);
+
+      const hpad = MeshBuilder.CreateGround(`${id}_hpad_deck`, { width: 6.4, height: 7.4 }, this.scene);
+      hpad.position.set(-0.95, 3.22, -10.2);
+      const hpadMat = new PBRMaterial(`mship_hpad_${id}`, this.scene);
+      hpadMat.albedoTexture = this.getHelipadDeckTexture();
+      hpadMat.metallic = 0.05;
+      hpadMat.roughness = 0.88;
+      hpad.material = hpadMat;
+      hpad.parent = root;
+      hpad.isPickable = false;
+      savedMaterials.set(hpad, hpadMat);
+      thermalMaterials.add(hpadMat);
+      allMeshes.push(hpad);
+
+      // Starboard-offset Carrier Command Island Superstructure (distinct asymmetric carrier silhouette!)
+      const islandBase = this.buildSlopedPrism(`${id}_isl_base`, 2.35, 9.6, 2.05, 8.6, 2.4, 0.12);
+      islandBase.position.set(2.95, 4.35, -1.8);
+      hullParts.push(islandBase);
+      const islandBridge = this.buildSlopedPrism(`${id}_isl_brg`, 2.15, 5.2, 1.85, 4.4, 1.65, 0.08);
+      islandBridge.position.set(2.95, 6.35, -0.4);
+      hullParts.push(islandBridge);
+      const bridgeGlass = MeshBuilder.CreateBox(`${id}_isl_glass`, { width: 2.04, height: 0.56, depth: 3.8 }, this.scene);
+      bridgeGlass.position.set(2.85, 6.55, 0.05);
+      glassParts.push(bridgeGlass);
+
+      // Dual drone-control phased-array datalink panels on island sides
+      const spyFwd = MeshBuilder.CreateBox(`${id}_spy_f`, { width: 1.55, height: 1.15, depth: 0.16 }, this.scene);
+      spyFwd.position.set(2.95, 5.15, 2.55);
+      spyParts.push(spyFwd);
+      const spyPort = MeshBuilder.CreateBox(`${id}_spy_p`, { width: 0.16, height: 1.15, depth: 2.65 }, this.scene);
+      spyPort.position.set(1.86, 5.15, -1.2);
+      spyParts.push(spyPort);
+
+      // Aft exhaust stack & communication mast atop island
+      const funnel = this.buildSlopedPrism(`${id}_funnel`, 1.45, 2.4, 1.10, 1.85, 2.1, -0.15);
+      funnel.position.set(3.05, 6.55, -4.4);
+      accentParts.push(funnel);
+      const mastPole = MeshBuilder.CreateCylinder(`${id}_mast`, { diameterTop: 0.22, diameterBottom: 0.44, height: 3.8, tessellation: 8 }, this.scene);
+      mastPole.position.set(2.95, 8.85, -0.9);
+      accentParts.push(mastPole);
+
+      // Rotating Dual-Bar Telemetry & Swarm Guidance Radar Mast
+      radarNode = new TransformNode(`${id}_radar`, this.scene);
+      radarNode.position.set(2.95, 10.65, -0.9);
+      radarNode.parent = root;
+      const rBar1 = MeshBuilder.CreateBox(`${id}_rbar1`, { width: 3.1, height: 0.28, depth: 0.22 }, this.scene);
+      const rBar2 = MeshBuilder.CreateBox(`${id}_rbar2`, { width: 1.6, height: 0.18, depth: 0.16 }, this.scene);
+      rBar2.position.y = -0.65;
+      rBar2.rotation.y = Math.PI * 0.5;
+      const rMerged = Mesh.MergeMeshes([rBar1, rBar2], true, true, undefined, false, false)!;
+      rMerged.name = `${id}_radar_merged`;
+      rMerged.material = accentMat;
+      rMerged.parent = radarNode;
+      savedMaterials.set(rMerged, accentMat);
+      allMeshes.push(rMerged);
+
+      // Forward Multi-Cell Drone Swarm Vertical/Angled Launch Deck + 3 Catapult Launch Rails!
+      const vlsPad = MeshBuilder.CreateBox(`${id}_vls_top`, { width: 3.4, height: 0.22, depth: 5.4 }, this.scene);
+      vlsPad.position.set(-1.35, 3.24, 7.6);
+      const vlsMat = new PBRMaterial(`mship_vls_${id}`, this.scene);
+      vlsMat.albedoTexture = this.getVlsHatchTexture();
+      vlsMat.metallic = 0.28;
+      vlsMat.roughness = 0.54;
+      vlsPad.material = vlsMat;
+      vlsPad.parent = root;
+      vlsPad.isPickable = false;
+      savedMaterials.set(vlsPad, vlsMat);
+      thermalMaterials.add(vlsMat);
+      allMeshes.push(vlsPad);
+
+      for (const rx of [-3.15, -1.35, 0.45]) {
+        const rail = MeshBuilder.CreateBox(`${id}_rail_${rx}`, { width: 0.34, height: 0.22, depth: 7.2 }, this.scene);
+        rail.position.set(rx, 3.58, 9.6);
+        rail.rotation.x = -0.14;
+        accentParts.push(rail);
+      }
+
+      // 6 Staged Miniature FPV Quadcopters parked visibly along the flight deck!
+      const stagedCoords: [number, number][] = [
+        [-3.0, 2.8],
+        [-3.0, -0.4],
+        [-3.0, -3.6],
+        [-1.0, 2.8],
+        [-1.0, -0.4],
+        [-1.0, -3.6],
+      ];
+      for (let di = 0; di < stagedCoords.length; di++) {
+        const [dx, dz] = stagedCoords[di];
+        const dBody = MeshBuilder.CreateBox(`${id}_stgd_${di}`, { width: 0.45, height: 0.18, depth: 0.65 }, this.scene);
+        dBody.position.set(dx, 3.34, dz);
+        const dArm1 = MeshBuilder.CreateBox(`${id}_stga1_${di}`, { width: 1.25, height: 0.06, depth: 0.12 }, this.scene);
+        dArm1.position.set(dx, 3.38, dz);
+        dArm1.rotation.y = Math.PI * 0.25;
+        const dArm2 = MeshBuilder.CreateBox(`${id}_stga2_${di}`, { width: 1.25, height: 0.06, depth: 0.12 }, this.scene);
+        dArm2.position.set(dx, 3.38, dz);
+        dArm2.rotation.y = -Math.PI * 0.25;
+        accentParts.push(dBody, dArm1, dArm2);
+      }
+
+      // Rotating 8-Tube Angled FPV Swarm Pod Turret on Forward Flight Deck (`turretNode`)
+      turretNode = new TransformNode(`${id}_turret`, this.scene);
+      turretNode.position.set(-1.35, 3.22, 4.6);
+      turretNode.parent = root;
+      const tBase = MeshBuilder.CreateCylinder(`${id}_tbase`, { diameter: 2.1, height: 0.68, tessellation: 12 }, this.scene);
+      tBase.position.y = 0.34;
+      const tRack = MeshBuilder.CreateBox(`${id}_track`, { width: 2.35, height: 1.15, depth: 2.25 }, this.scene);
+      tRack.position.set(0, 1.18, -0.1);
+      tRack.rotation.x = -0.32;
+      const tParts: Mesh[] = [tBase, tRack];
+      for (let ti = 0; ti < 4; ti++) {
+        const tube = MeshBuilder.CreateCylinder(`${id}_ttube_${ti}`, { diameter: 0.34, height: 2.4, tessellation: 8 }, this.scene);
+        tube.rotation.x = Math.PI * 0.5 - 0.32;
+        tube.position.set(-0.78 + ti * 0.52, 1.38, 0.25);
+        tParts.push(tube);
+      }
+      const tMerged = Mesh.MergeMeshes(tParts, true, true, undefined, false, false)!;
+      tMerged.name = `${id}_turret_merged`;
+      tMerged.material = accentMat;
+      tMerged.parent = turretNode;
+      savedMaterials.set(tMerged, accentMat);
+      allMeshes.push(tMerged);
+
+      // Stenciled Bow Hull Pennant Numbers (`77` US / `88` RU)
+      const penMat = new PBRMaterial(`mship_pen_${id}`, this.scene);
+      penMat.albedoTexture = this.getHullPennantTexture(homeTeam === 'US' ? '77' : '88', homeTeam);
+      penMat.useAlphaFromAlbedoTexture = true;
+      penMat.metallic = 0.05;
+      penMat.roughness = 0.72;
+      for (const side of [-1, 1]) {
+        const dec = MeshBuilder.CreatePlane(`${id}_pennant_${side}`, { width: 3.1, height: 1.55 }, this.scene);
+        dec.position.set(side * 3.85, 2.02, 9.8);
+        dec.rotation.y = side > 0 ? -Math.PI * 0.5 + 0.14 : Math.PI * 0.5 - 0.14;
+        dec.material = penMat;
+        dec.parent = root;
+        dec.isPickable = false;
+        savedMaterials.set(dec, penMat);
+        allMeshes.push(dec);
+      }
+
+      wakeMesh = MeshBuilder.CreateGround(`${id}_wake`, { width: 11.8, height: 24.0 }, this.scene);
+      wakeMesh.position.set(0, 0.12, -26.5);
       wakeMesh.material = navalWakeMat;
       wakeMesh.parent = root;
       wakeMesh.isPickable = false;

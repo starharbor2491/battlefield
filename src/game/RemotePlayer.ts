@@ -347,24 +347,60 @@ export class RemotePlayer {
 
     // Cosmetic projectile tracer (damage is authoritatively sent via reliable P2PHitMsg by shooter so hitreg feels 0ms crisp!)
     if (msg.vehType) {
+      if (msg.vehType === 'drone_carrier' || msg.vehType === 'drone_mothership') {
+        const isMothership = msg.vehType === 'drone_mothership';
+        const count = isMothership ? (msg.isSec ? 8 : 5) : msg.isSec ? 3 : 1;
+        for (let di = 0; di < count; di++) {
+          const frac = count > 1 ? (di / (count - 1)) * 2 - 1 : 0;
+          const dDir = new Vector3(
+            dir.x + dir.z * frac * 0.25,
+            Math.max(0.14, dir.y + 0.2),
+            dir.z - dir.x * frac * 0.25
+          ).normalize();
+          this.ballistics.spawn({
+            origin,
+            direction: dDir,
+            speed: 62,
+            cruiseSpeed: 98,
+            gravityScale: 0,
+            damage: 0,
+            headshotMult: 1,
+            team: this.stats.team,
+            ownerId: this.id,
+            weaponName: msg.wpnId || msg.vehType.toUpperCase(),
+            kind: 'fpv_drone',
+            splashRadius: 9.0,
+            splashDamage: 0,
+            isPlayerOwned: false,
+            clusterCount: isMothership ? 3 : 0,
+            clusterRadius: 7.0,
+            clusterDamage: 0,
+            swarmPhase: di * 1.1,
+          });
+        }
+        this.audio.playFpvDroneLaunch(dist, count > 1);
+        return;
+      }
       const isHeavy = !msg.isSec && (msg.vehType === 'tank' || msg.vehType === 'warship');
+      const isTorp = !msg.isSec && msg.vehType === 'submarine';
       const isMissile = Boolean(msg.isSec && (isAirVehicle(msg.vehType) || msg.vehType === 'submarine'));
       this.ballistics.spawn({
         origin,
         direction: dir,
-        speed: isHeavy ? 185 : isMissile ? 115 : 230,
-        gravityScale: isHeavy ? 0.55 : isMissile ? 0.08 : 0.35,
+        speed: isTorp ? 48 : isHeavy ? 185 : isMissile ? 115 : 230,
+        gravityScale: isTorp ? 0 : isHeavy ? 0.55 : isMissile ? 0.08 : 0.35,
         damage: 0,
         headshotMult: 1,
         team: this.stats.team,
         ownerId: this.id,
         weaponName: msg.wpnId || msg.vehType.toUpperCase(),
-        kind: isHeavy ? 'tank_shell' : isMissile ? 'missile' : 'bullet',
-        splashRadius: isHeavy ? 6.5 : isMissile ? 7.5 : undefined,
+        kind: isTorp ? 'torpedo' : isHeavy ? 'tank_shell' : isMissile ? 'missile' : 'bullet',
+        splashRadius: isTorp ? 10.0 : isHeavy ? 6.5 : isMissile ? 7.5 : undefined,
         splashDamage: 0,
         isPlayerOwned: false,
       });
-      if (isHeavy) this.audio.playTankCannon(dist);
+      if (isTorp) this.audio.playTorpedoLaunch(dist);
+      else if (isHeavy) this.audio.playTankCannon(dist);
       else if (isMissile) this.audio.playGunshot('rpg', dist);
       else this.audio.playGunshot('lmg', dist);
       return;

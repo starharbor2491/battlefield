@@ -454,7 +454,9 @@ export class VehicleSystem {
       },
       us_boat_1: { ...NAVAL_BERTHS.US.patrolBoat, naval: true },
       us_ship_1: { ...NAVAL_BERTHS.US.warship, naval: true },
+      us_mothership_1: { ...NAVAL_BERTHS.US.droneMothership, naval: true },
       us_sub_1: { ...NAVAL_BERTHS.US.submarine, naval: true },
+      us_drone_1: { x: HQ_SPAWNS.US.x - 16, z: HQ_SPAWNS.US.z - 16, yaw: HQ_SPAWNS.US.yaw, naval: false },
       ru_tank_1: { x: HQ_SPAWNS.RU.x - 14, z: HQ_SPAWNS.RU.z - 2, yaw: HQ_SPAWNS.RU.yaw, naval: false },
       ru_tank_2: { x: OBJECTIVES[4].x - 24, z: OBJECTIVES[4].z + 16, yaw: HQ_SPAWNS.RU.yaw, naval: false },
       ru_tank_3: { x: gObj.x + 18, z: gObj.z - 16, yaw: HQ_SPAWNS.RU.yaw, naval: false },
@@ -469,11 +471,13 @@ export class VehicleSystem {
       },
       ru_boat_1: { ...NAVAL_BERTHS.RU.patrolBoat, naval: true },
       ru_ship_1: { ...NAVAL_BERTHS.RU.warship, naval: true },
+      ru_mothership_1: { ...NAVAL_BERTHS.RU.droneMothership, naval: true },
       ru_sub_1: { ...NAVAL_BERTHS.RU.submarine, naval: true },
+      ru_drone_1: { x: HQ_SPAWNS.RU.x + 16, z: HQ_SPAWNS.RU.z + 16, yaw: HQ_SPAWNS.RU.yaw, naval: false },
     };
   }
 
-  /** Relocates all 20 fleet vehicles & respawn pads cleanly to the active map in <1ms with zero mesh/shader leaks! */
+  /** Relocates all 24 fleet vehicles & respawn pads cleanly to the active map in <1ms with zero mesh/shader leaks! */
   public rebuildForActiveMap(): void {
     this.reset();
     const spawns = this.getActiveFleetSpawns();
@@ -514,37 +518,43 @@ export class VehicleSystem {
 
   private spawnInitialFleet(): void {
     const sp = this.getActiveFleetSpawns();
-    // === US COMBINED-ARMS FLEET (Land + Air + Sea: 10 vehicles!) ===
+    // === US COMBINED-ARMS FLEET (Land + Air + Sea + Drone Warfare: 12 vehicles!) ===
     this.createVehicle('us_tank_1', 'M1A2 ABRAMS', 'tank', 'US', sp.us_tank_1.x, sp.us_tank_1.z, sp.us_tank_1.yaw);
     this.createVehicle('us_tank_2', 'M1A2 ABRAMS', 'tank', 'US', sp.us_tank_2.x, sp.us_tank_2.z, sp.us_tank_2.yaw);
     this.createVehicle('us_tank_3', 'M1A2 ABRAMS', 'tank', 'US', sp.us_tank_3.x, sp.us_tank_3.z, sp.us_tank_3.yaw);
     this.createVehicle('us_jeep_1', 'M1151 HUMVEE', 'jeep', 'US', sp.us_jeep_1.x, sp.us_jeep_1.z, sp.us_jeep_1.yaw);
     this.createVehicle('us_jeep_2', 'M1151 HUMVEE', 'jeep', 'US', sp.us_jeep_2.x, sp.us_jeep_2.z, sp.us_jeep_2.yaw);
+    this.createDroneCarrierVehicle('us_drone_1', 'M-SHORAD FPV CARRIER', 'US', sp.us_drone_1.x, sp.us_drone_1.z, sp.us_drone_1.yaw);
     this.createVehicle('us_heli_1', 'AH-64D APACHE', 'helicopter', 'US', sp.us_heli_1.x, sp.us_heli_1.z, sp.us_heli_1.yaw);
     this.createVehicle('us_jet_1', 'F-16C FIGHTING FALCON', 'jet', 'US', sp.us_jet_1.x, sp.us_jet_1.z, sp.us_jet_1.yaw);
     this.createNavalVehicle('us_boat_1', 'RCB-90 PATROL BOAT', 'patrol_boat', 'US', sp.us_boat_1.x, sp.us_boat_1.z, sp.us_boat_1.yaw);
     this.createNavalVehicle('us_ship_1', 'ARLEIGH BURKE DDG', 'warship', 'US', sp.us_ship_1.x, sp.us_ship_1.z, sp.us_ship_1.yaw);
+    this.createNavalVehicle('us_mothership_1', 'USS SWARM CARRIER', 'drone_mothership', 'US', sp.us_mothership_1.x, sp.us_mothership_1.z, sp.us_mothership_1.yaw);
     this.createNavalVehicle('us_sub_1', 'VIRGINIA-CLASS SSN', 'submarine', 'US', sp.us_sub_1.x, sp.us_sub_1.z, sp.us_sub_1.yaw);
 
-    // === RU COMBINED-ARMS FLEET (Land + Air + Sea: 10 vehicles — ALL hijackable/enterable!) ===
+    // === RU COMBINED-ARMS FLEET (Land + Air + Sea + Drone Warfare: 12 vehicles — ALL hijackable/enterable!) ===
     this.createVehicle('ru_tank_1', 'T-90AM MBT', 'tank', 'RU', sp.ru_tank_1.x, sp.ru_tank_1.z, sp.ru_tank_1.yaw);
     this.createVehicle('ru_tank_2', 'T-90AM MBT', 'tank', 'RU', sp.ru_tank_2.x, sp.ru_tank_2.z, sp.ru_tank_2.yaw);
     this.createVehicle('ru_tank_3', 'T-90AM MBT', 'tank', 'RU', sp.ru_tank_3.x, sp.ru_tank_3.z, sp.ru_tank_3.yaw);
     this.createVehicle('ru_jeep_1', 'GAZ-2975 TIGR', 'jeep', 'RU', sp.ru_jeep_1.x, sp.ru_jeep_1.z, sp.ru_jeep_1.yaw);
     this.createVehicle('ru_jeep_2', 'GAZ-2975 TIGR', 'jeep', 'RU', sp.ru_jeep_2.x, sp.ru_jeep_2.z, sp.ru_jeep_2.yaw);
+    this.createDroneCarrierVehicle('ru_drone_1', 'TYPHOON FPV CARRIER', 'RU', sp.ru_drone_1.x, sp.ru_drone_1.z, sp.ru_drone_1.yaw);
     this.createVehicle('ru_heli_1', 'MI-28N HAVOC', 'helicopter', 'RU', sp.ru_heli_1.x, sp.ru_heli_1.z, sp.ru_heli_1.yaw);
     this.createVehicle('ru_jet_1', 'SU-35S FLANKER', 'jet', 'RU', sp.ru_jet_1.x, sp.ru_jet_1.z, sp.ru_jet_1.yaw);
     this.createNavalVehicle('ru_boat_1', 'RAPTOR PATROL BOAT', 'patrol_boat', 'RU', sp.ru_boat_1.x, sp.ru_boat_1.z, sp.ru_boat_1.yaw);
     this.createNavalVehicle('ru_ship_1', 'STEREGUSHCHIY DDG', 'warship', 'RU', sp.ru_ship_1.x, sp.ru_ship_1.z, sp.ru_ship_1.yaw);
+    this.createNavalVehicle('ru_mothership_1', 'ADMIRAL ORLAN CARRIER', 'drone_mothership', 'RU', sp.ru_mothership_1.x, sp.ru_mothership_1.z, sp.ru_mothership_1.yaw);
     this.createNavalVehicle('ru_sub_1', 'YASEN-CLASS SSN', 'submarine', 'RU', sp.ru_sub_1.x, sp.ru_sub_1.z, sp.ru_sub_1.yaw);
   }
 
   public getHullHalfExtents(type: VehicleType): { hw: number; hl: number; h: number } {
     if (type === 'tank') return { hw: 1.72, hl: 3.45, h: 2.65 };
     if (type === 'jeep') return { hw: 1.06, hl: 2.40, h: 2.20 };
+    if (type === 'drone_carrier') return { hw: 1.48, hl: 3.35, h: 3.15 };
     if (type === 'jet') return { hw: 2.65, hl: 6.20, h: 3.10 };
     if (type === 'patrol_boat') return { hw: 1.80, hl: 6.20, h: 3.20 };
     if (type === 'warship') return { hw: 3.20, hl: 14.80, h: 8.60 };
+    if (type === 'drone_mothership') return { hw: 4.65, hl: 15.60, h: 10.20 };
     if (type === 'submarine') return { hw: 2.10, hl: 12.60, h: 5.40 };
     return { hw: 1.45, hl: 5.20, h: 3.30 };
   }
@@ -552,7 +562,7 @@ export class VehicleSystem {
   /**
    * Builds silhouette-matched multi-part 3D compound hitboxes for each vehicle class:
    * - Real empty-space silhouette cutouts (above tank glacis, under heli tail boom, above jet wingtips & sub bow!)
-   * - Independently rotating turret-attached zones (tank turret cheeks, rear bustle ammo rack, 120mm barrel, naval bow turrets)
+   * - Independently rotating turret-attached zones (tank turret cheeks, rear bustle ammo rack, 120mm barrel, naval bow turrets, FPV pods)
    * - Realistic directional armor multipliers (heavy sloped front glacis ricochets vs rear turbine/engine & ammo-rack crits!)
    */
   public buildCompoundHitboxes(type: VehicleType, turretPivotY = 0): CompoundHitboxPart[] {
@@ -566,6 +576,16 @@ export class VehicleSystem {
         { name: 'turret_front', zone: 'turret', cx: 0, cy: 2.04 - turretPivotY, cz: 0.65, hx: 1.24, hy: 0.44, hz: 0.95, attach: 'turret', dmgMult: 0.78, heavyArmor: true, label: 'TURRET ARMOR' },
         { name: 'turret_ammo_rack', zone: 'ammo_rack', cx: 0, cy: 2.08 - turretPivotY, cz: -1.10, hx: 1.16, hy: 0.42, hz: 0.85, attach: 'turret', dmgMult: 1.75, critical: true, label: 'AMMO RACK' },
         { name: 'main_barrel', zone: 'barrel', cx: 0, cy: 2.02 - turretPivotY, cz: 3.25, hx: 0.18, hy: 0.18, hz: 1.75, attach: 'turret', dmgMult: 0.65, label: 'MAIN CANNON' },
+      ];
+    }
+    if (type === 'drone_carrier') {
+      return [
+        { name: 'carrier_cab', zone: 'cockpit', cx: 0, cy: 1.48, cz: 2.05, hx: 1.32, hy: 0.78, hz: 1.15, attach: 'hull', dmgMult: 0.90, heavyArmor: true, label: 'ARMORED CAB' },
+        { name: 'carrier_hull', zone: 'hull_side', cx: 0, cy: 1.36, cz: -0.35, hx: 1.38, hy: 0.74, hz: 1.65, attach: 'hull', dmgMult: 1.0, heavyArmor: true, label: 'CARRIER HULL' },
+        { name: 'carrier_engine', zone: 'engine', cx: 0, cy: 1.18, cz: -2.45, hx: 1.30, hy: 0.64, hz: 0.85, attach: 'hull', dmgMult: 1.55, critical: true, label: 'ENGINE BAY' },
+        { name: 'carrier_wheels_l', zone: 'wheel', cx: -1.36, cy: 0.56, cz: 0.0, hx: 0.26, hy: 0.55, hz: 2.95, attach: 'hull', dmgMult: 0.88, label: 'LEFT 6x6 AXLES' },
+        { name: 'carrier_wheels_r', zone: 'wheel', cx: 1.36, cy: 0.56, cz: 0.0, hx: 0.26, hy: 0.55, hz: 2.95, attach: 'hull', dmgMult: 0.88, label: 'RIGHT 6x6 AXLES' },
+        { name: 'fpv_launcher_pod', zone: 'ammo_rack', cx: 0, cy: 2.75 - turretPivotY, cz: 0.0, hx: 0.98, hy: 0.55, hz: 1.12, attach: 'turret', dmgMult: 1.65, critical: true, label: 'FPV LAUNCH POD' },
       ];
     }
     if (type === 'jeep') {
@@ -618,6 +638,15 @@ export class VehicleSystem {
         { name: 'bow_gun_turret', zone: 'turret', cx: 0, cy: 0.95, cz: 0.95, hx: 1.05, hy: 0.92, hz: 2.35, attach: 'turret', dmgMult: 1.20, heavyArmor: true, label: 'NAVAL GUN TURRET' },
       ];
     }
+    if (type === 'drone_mothership') {
+      return [
+        { name: 'mship_bow', zone: 'hull_front', cx: 0, cy: 1.55, cz: 10.6, hx: 3.6, hy: 1.65, hz: 5.2, attach: 'hull', dmgMult: 0.85, heavyArmor: true, label: 'BOW HULL' },
+        { name: 'mship_flight_deck', zone: 'hull_side', cx: 0, cy: 1.65, cz: -0.5, hx: 4.55, hy: 1.65, hz: 8.6, attach: 'hull', dmgMult: 1.0, heavyArmor: true, label: 'FLIGHT DECK HULL' },
+        { name: 'mship_stern_eng', zone: 'engine', cx: 0, cy: 1.55, cz: -11.4, hx: 4.1, hy: 1.55, hz: 4.5, attach: 'hull', dmgMult: 1.45, critical: true, label: 'PROPULSION BAY' },
+        { name: 'mship_island', zone: 'bridge', cx: 2.95, cy: 5.55, cz: -1.4, hx: 1.25, hy: 2.15, hz: 4.6, attach: 'hull', dmgMult: 1.55, critical: true, label: 'CARRIER ISLAND' },
+        { name: 'mship_swarm_pod', zone: 'ammo_rack', cx: 0, cy: 1.15, cz: 0.0, hx: 1.25, hy: 0.85, hz: 1.35, attach: 'turret', dmgMult: 1.65, critical: true, label: 'SWARM LAUNCH BAY' },
+      ];
+    }
     // Submarine (Virginia / Yasen SSN)
     return [
       { name: 'pressure_hull_bow', zone: 'hull_front', cx: 0, cy: 0.15, cz: 8.6, hx: 1.85, hy: 1.55, hz: 4.8, attach: 'hull', dmgMult: 0.85, heavyArmor: true, label: 'BOW SONAR DOME' },
@@ -629,16 +658,20 @@ export class VehicleSystem {
   }
 
   private getCollisionRadius(type: VehicleType): number {
+    if (type === 'drone_mothership') return 9.6;
     if (type === 'warship') return 8.5;
     if (type === 'submarine') return 6.4;
     if (type === 'patrol_boat') return 3.4;
+    if (type === 'drone_carrier') return 2.3;
     return type === 'tank' ? 2.2 : type === 'jeep' ? 1.45 : type === 'jet' ? 3.8 : 2.8;
   }
 
   private getVehicleMass(type: VehicleType): number {
+    if (type === 'drone_mothership') return 265;
     if (type === 'warship') return 240;
     if (type === 'submarine') return 190;
     if (type === 'patrol_boat') return 16;
+    if (type === 'drone_carrier') return 26;
     return type === 'tank' ? 62 : type === 'jet' ? 18 : type === 'helicopter' ? 10 : 4.5;
   }
 
@@ -1735,15 +1768,323 @@ export class VehicleSystem {
   }
 
   /**
+   * Sculpted Tactical 6x6 Armored FPV Drone Carrier (M-SHORAD US / Typhoon-VDV RU):
+   * - Sloped armored MRAP cab + smoked ballistic glass + 6 oversized spinning off-road wheels (front 2 steerable)
+   * - Rotating roof-mounted 6-tube angled FPV launch pod turret + glowing status bar + spinning telemetry radar dish!
+   */
+  private createDroneCarrierVehicle(
+    id: string,
+    name: string,
+    homeTeam: Team,
+    x: number,
+    z: number,
+    yaw: number
+  ): void {
+    const root = new TransformNode(`veh_master_${id}`, this.scene);
+    const hullExt = this.getHullHalfExtents('drone_carrier');
+    const clearSpot = this.findClearSpawnSpot(x, z, hullExt.h, hullExt.hw, hullExt.hl, yaw);
+
+    const savedMaterials = new Map<AbstractMesh, Material | null>();
+    const thermalMatSet = new Set<PBRMaterial>();
+    const allVehMeshes: AbstractMesh[] = [];
+    const detailMeshes: AbstractMesh[] = [];
+    const wheelMeshes: AbstractMesh[] = [];
+    const frontWheelNodes: TransformNode[] = [];
+
+    const hullMat = new PBRMaterial(`dc_hull_${id}`, this.scene);
+    hullMat.albedoTexture = this.assets.textures.armorDiff;
+    hullMat.bumpTexture = this.assets.textures.armorNor;
+    hullMat.bumpTexture.level = 0.48;
+    hullMat.albedoColor = homeTeam === 'US' ? new Color3(0.58, 0.56, 0.44) : new Color3(0.32, 0.38, 0.30);
+    hullMat.metallic = 0.24;
+    hullMat.roughness = 0.58;
+    hullMat.backFaceCulling = false;
+    thermalMatSet.add(hullMat);
+
+    const accentMat = new PBRMaterial(`dc_acc_${id}`, this.scene);
+    accentMat.albedoTexture = this.assets.textures.steelDiff;
+    accentMat.bumpTexture = this.assets.textures.steelNor;
+    accentMat.bumpTexture.level = 0.45;
+    accentMat.albedoColor = new Color3(0.22, 0.24, 0.26);
+    accentMat.metallic = 0.62;
+    accentMat.roughness = 0.42;
+    accentMat.backFaceCulling = false;
+    thermalMatSet.add(accentMat);
+
+    const tireMat = new PBRMaterial(`dc_tire_${id}`, this.scene);
+    tireMat.albedoColor = new Color3(0.10, 0.11, 0.12);
+    tireMat.metallic = 0.08;
+    tireMat.roughness = 0.86;
+    thermalMatSet.add(tireMat);
+
+    const glassMat = new PBRMaterial(`dc_glass_${id}`, this.scene);
+    glassMat.albedoColor = new Color3(0.06, 0.10, 0.14);
+    glassMat.metallic = 0.82;
+    glassMat.roughness = 0.14;
+    glassMat.clearCoat.isEnabled = true;
+    glassMat.clearCoat.intensity = 0.85;
+    thermalMatSet.add(glassMat);
+
+    // Armored 6x6 chassis body, sloped cab, armored side skirts & rear engine deck
+    const lowerChassis = MeshBuilder.CreateBox(`${id}_lchas`, { width: 2.48, height: 0.72, depth: 6.25 }, this.scene);
+    lowerChassis.position.set(0, 1.05, 0.0);
+    const frontHood = MeshBuilder.CreateBox(`${id}_hood`, { width: 2.36, height: 0.62, depth: 1.55 }, this.scene);
+    frontHood.position.set(0, 1.54, 2.35);
+    frontHood.rotation.x = 0.14;
+    const cabUpper = MeshBuilder.CreateBox(`${id}_cab`, { width: 2.42, height: 0.92, depth: 1.85 }, this.scene);
+    cabUpper.position.set(0, 1.88, 1.05);
+    const rearDeck = MeshBuilder.CreateBox(`${id}_rdeck`, { width: 2.54, height: 0.86, depth: 3.35 }, this.scene);
+    rearDeck.position.set(0, 1.76, -1.42);
+    const bumper = MeshBuilder.CreateBox(`${id}_bump`, { width: 2.66, height: 0.34, depth: 0.38 }, this.scene);
+    bumper.position.set(0, 0.96, 3.24);
+    const hullMerged = Mesh.MergeMeshes([lowerChassis, frontHood, cabUpper, rearDeck], true, true, undefined, false, false)!;
+    hullMerged.name = `${id}_hull_merged`;
+    hullMerged.material = hullMat;
+    hullMerged.parent = root;
+    hullMerged.receiveShadows = true;
+    savedMaterials.set(hullMerged, hullMat);
+    allVehMeshes.push(hullMerged);
+    this.shadowCasters.push(hullMerged);
+    this.vehicleShadowCasters.push(hullMerged);
+
+    // Ballistic smoked armored windshield & side slit viewports
+    const wind = MeshBuilder.CreateBox(`${id}_wind`, { width: 2.08, height: 0.44, depth: 0.12 }, this.scene);
+    wind.position.set(0, 1.98, 1.96);
+    wind.rotation.x = -0.22;
+    const sideGlass = MeshBuilder.CreateBox(`${id}_sglass`, { width: 2.46, height: 0.32, depth: 1.05 }, this.scene);
+    sideGlass.position.set(0, 1.98, 1.08);
+    const glassMerged = Mesh.MergeMeshes([wind, sideGlass], true, true, undefined, false, false)!;
+    glassMerged.name = `${id}_glass_merged`;
+    glassMerged.material = glassMat;
+    glassMerged.parent = root;
+    savedMaterials.set(glassMerged, glassMat);
+    allVehMeshes.push(glassMerged);
+    detailMeshes.push(glassMerged);
+
+    // Heavy bumper, grille guard, side equipment racks, exhaust & telemetry mast base
+    const grille = MeshBuilder.CreateBox(`${id}_grille`, { width: 1.72, height: 0.44, depth: 0.12 }, this.scene);
+    grille.position.set(0, 1.30, 3.16);
+    const sideRackL = MeshBuilder.CreateBox(`${id}_srL`, { width: 0.20, height: 0.48, depth: 2.95 }, this.scene);
+    sideRackL.position.set(-1.35, 1.66, -1.45);
+    const sideRackR = MeshBuilder.CreateBox(`${id}_srR`, { width: 0.20, height: 0.48, depth: 2.95 }, this.scene);
+    sideRackR.position.set(1.35, 1.66, -1.45);
+    const mastPost = MeshBuilder.CreateCylinder(`${id}_mpost`, { diameter: 0.14, height: 1.45, tessellation: 8 }, this.scene);
+    mastPost.position.set(0.88, 2.75, -2.65);
+    const accMerged = Mesh.MergeMeshes([bumper, grille, sideRackL, sideRackR, mastPost], true, true, undefined, false, false)!;
+    accMerged.name = `${id}_acc_merged`;
+    accMerged.material = accentMat;
+    accMerged.parent = root;
+    savedMaterials.set(accMerged, accentMat);
+    allVehMeshes.push(accMerged);
+
+    // 6 Rugged Spinning Off-Road Wheels (front axle steerable via frontWheelNodes!)
+    const axleZs = [2.15, -0.55, -2.18];
+    for (let ai = 0; ai < axleZs.length; ai++) {
+      const az = axleZs[ai];
+      for (const side of [-1, 1]) {
+        const wNode = new TransformNode(`${id}_wpiv_${ai}_${side > 0 ? 'r' : 'l'}`, this.scene);
+        wNode.position.set(side * 1.34, 0.56, az);
+        wNode.parent = root;
+        if (ai === 0) frontWheelNodes.push(wNode);
+
+        const tire = MeshBuilder.CreateCylinder(
+          `${id}_w_${ai}_${side > 0 ? 'r' : 'l'}`,
+          { diameter: 1.12, height: 0.46, tessellation: 14 },
+          this.scene
+        );
+        tire.rotation.z = Math.PI * 0.5;
+        tire.parent = wNode;
+        tire.material = tireMat;
+        tire.isPickable = false;
+        savedMaterials.set(tire, tireMat);
+        allVehMeshes.push(tire);
+        wheelMeshes.push(tire);
+      }
+    }
+
+    // Spinning Rear Telemetry & FPV Datalink Radar Dish (`radarNode`)
+    const radarNode = new TransformNode(`${id}_radar_mast`, this.scene);
+    radarNode.position.set(0.88, 3.45, -2.65);
+    radarNode.parent = root;
+    const dish = MeshBuilder.CreateBox(`${id}_rdish`, { width: 1.15, height: 0.36, depth: 0.14 }, this.scene);
+    const dishHorn = MeshBuilder.CreateCylinder(`${id}_rhorn`, { diameter: 0.12, height: 0.34, tessellation: 6 }, this.scene);
+    dishHorn.rotation.x = Math.PI * 0.5;
+    dishHorn.position.z = 0.18;
+    const rMerged = Mesh.MergeMeshes([dish, dishHorn], true, true, undefined, false, false)!;
+    rMerged.name = `${id}_radar_merged`;
+    rMerged.material = accentMat;
+    rMerged.parent = radarNode;
+    savedMaterials.set(rMerged, accentMat);
+    allVehMeshes.push(rMerged);
+
+    // Rotating Roof-Mounted 6-Tube Angled FPV Kamikaze Launch Pod Turret (`turretNode`)
+    const turretNode = new TransformNode(`${id}_turret_pivot`, this.scene);
+    turretNode.position.set(0, 2.22, -1.15);
+    turretNode.parent = root;
+    const tRing = MeshBuilder.CreateCylinder(`${id}_tring`, { diameter: 1.62, height: 0.34, tessellation: 12 }, this.scene);
+    tRing.position.y = 0.17;
+    const tBox = MeshBuilder.CreateBox(`${id}_tbox`, { width: 1.88, height: 0.88, depth: 1.72 }, this.scene);
+    tBox.position.set(0, 0.78, -0.05);
+    tBox.rotation.x = -0.28;
+    const tParts: Mesh[] = [tRing, tBox];
+    for (let ti = 0; ti < 6; ti++) {
+      const col = ti % 3;
+      const row = Math.floor(ti / 3);
+      const tube = MeshBuilder.CreateCylinder(`${id}_ftube_${ti}`, { diameter: 0.28, height: 1.98, tessellation: 8 }, this.scene);
+      tube.rotation.x = Math.PI * 0.5 - 0.28;
+      tube.position.set((col - 1) * 0.54, 0.62 + row * 0.38, 0.15);
+      tParts.push(tube);
+    }
+    const tMerged = Mesh.MergeMeshes(tParts, true, true, undefined, false, false)!;
+    tMerged.name = `${id}_turret_merged`;
+    tMerged.material = accentMat;
+    tMerged.parent = turretNode;
+    savedMaterials.set(tMerged, accentMat);
+    allVehMeshes.push(tMerged);
+    this.shadowCasters.push(tMerged);
+    this.vehicleShadowCasters.push(tMerged);
+
+    // Armed amber/cyan status lightbar atop launch pod
+    const ledMat = new StandardMaterial(`dc_led_${id}`, this.scene);
+    ledMat.emissiveColor = homeTeam === 'US' ? new Color3(0.25, 1.35, 2.2) : new Color3(2.2, 0.45, 0.18);
+    ledMat.diffuseColor = Color3.Black();
+    ledMat.disableLighting = true;
+    const ledBar = MeshBuilder.CreateBox(`${id}_ledbar`, { width: 1.48, height: 0.08, depth: 0.10 }, this.scene);
+    ledBar.position.set(0, 1.32, 0.58);
+    ledBar.material = ledMat;
+    ledBar.parent = turretNode;
+    ledBar.isPickable = false;
+    savedMaterials.set(ledBar, ledMat);
+    allVehMeshes.push(ledBar);
+    detailMeshes.push(ledBar);
+
+    root.position.set(clearSpot.x, clearSpot.y, clearSpot.z);
+    root.rotation.y = yaw;
+    this.assets.forceUpdateHierarchy(root);
+
+    const maxHp = 620;
+    const veh: VehicleInstance = {
+      id,
+      padId: id,
+      isExtraClone: false,
+      name,
+      type: 'drone_carrier',
+      homeTeam,
+      team: homeTeam,
+      root,
+      turretNode,
+      barrelNode: null,
+      mainRotorNode: null,
+      tailRotorNode: null,
+      rotorDisc: null,
+      tailRotorDisc: null,
+      afterburnerMesh: null,
+      landingGearNode: null,
+      wakeMesh: null,
+      radarNode,
+      periscopeNode: null,
+      wheelMeshes,
+      frontWheelNodes,
+      animations: [],
+      forwardAnim: null,
+      meshes: allVehMeshes,
+      detailMeshes,
+      position: new Vector3(clearSpot.x, clearSpot.y, clearSpot.z),
+      velocity: Vector3.Zero(),
+      yaw,
+      pitch: 0,
+      roll: 0,
+      turretYaw: yaw,
+      turretPitch: 0,
+      lateralVel: 0,
+      slipAngleDeg: 0,
+      handbrakeActive: false,
+      steerAngle: 0,
+      suspOffset: 0,
+      suspVel: 0,
+      suspPitch: 0,
+      suspRoll: 0,
+      airborneTime: 0,
+      skidTimer: 0,
+      hp: maxHp,
+      maxHp,
+      baseMaxHp: maxHp,
+      playerHpBoosted: false,
+      timeSinceDamage: 99,
+      alive: true,
+      wreckTimer: 0,
+      wreckSmoke: null,
+      respawnTimer: 0,
+      spawnPos: new Vector3(clearSpot.x, clearSpot.y, clearSpot.z),
+      spawnYaw: yaw,
+      radius: this.getCollisionRadius('drone_carrier'),
+      halfWidth: hullExt.hw,
+      halfLength: hullExt.hl,
+      height: hullExt.h,
+      hitboxParts: this.buildCompoundHitboxes('drone_carrier', turretNode.position.y),
+      driverId: null,
+      primaryCooldown: 0,
+      primaryReloadTime: 0.45,
+      secondaryCooldown: 0,
+      cmCooldown: 0,
+      cmActiveTimer: 0,
+      rocketsAmmo: 6,
+      maxRockets: 6,
+      rocketRegenTimer: 0,
+      hoverAssist: false,
+      flightThrottle: 0,
+      hasLiftedOff: false,
+      highAlphaActive: false,
+      subDepth: 0,
+      targetSubDepth: 0,
+      sonarPingTimer: 0,
+      borderSlowFactor: 1,
+      ceilingSlowFactor: 1,
+      spottedUntil: 0,
+      isFirstPersonCam: false,
+      isThermalOptic: false,
+      speedKmh: 0,
+      throttleInput: 0,
+      boostEnergy: 1,
+      isBoosting: false,
+      secondaryHeat: 0,
+      secondaryOverheated: false,
+      collectiveInput: 0,
+      verticalSpeed: 0,
+      inDeepWater: false,
+      lastAttackerId: null,
+      lastWeaponName: '',
+      lastPilotId: null,
+      lastPilotTeam: null,
+      pilotLingerTimer: 0,
+      abandonedTimer: 0,
+      savedMaterials,
+      thermalMaterials: Array.from(thermalMatSet),
+    };
+    this.vehicles.push(veh);
+    this.vehiclesVersion++;
+    this.spawnPads.push({
+      padId: id,
+      template: veh,
+      spawnPos: veh.spawnPos.clone(),
+      spawnYaw: yaw,
+      clearRadius: Math.max(8.5, hullExt.hl + 4.0),
+      respawnTimer: 0,
+      cloneCounter: 0,
+    });
+  }
+
+  /**
    * Constructs ultra-detailed military PBR Naval Vessels (2–3 merged draw calls each!):
    * - Patrol Boat: US RCB-90 Interceptor / RU Project 03160 Raptor (V-planing stealth hull + rotating 25mm bow turret)
    * - Warship: US Arleigh Burke DDG / RU Steregushchiy Corvette (stealth Aegis superstructure + spinning radar + rotating 127mm/100mm gun + CIWS + helipad)
+   * - Drone Mothership: US USS Swarm Carrier / RU Admiral Orlan (wide flat-top drone flight deck + starboard island + 8-cell FPV cluster swarm launcher!)
    * - Submarine: US Virginia-Class SSN / RU Yasen-Class SSN (anechoic teardrop pressure hull + diving planes + retractable photonic periscope + stern pump-jet!)
    */
   private createNavalVehicle(
     id: string,
     name: string,
-    type: 'patrol_boat' | 'warship' | 'submarine',
+    type: 'patrol_boat' | 'warship' | 'drone_mothership' | 'submarine',
     homeTeam: Team,
     x: number,
     z: number,
@@ -1796,9 +2137,9 @@ export class VehicleSystem {
     root.rotation.y = yaw;
     this.assets.forceUpdateHierarchy(root);
 
-    const maxHp = type === 'warship' ? 1450 : type === 'submarine' ? 1050 : 480;
-    const primaryReload = type === 'warship' ? 1.3 : type === 'submarine' ? 1.7 : 0.12;
-    const maxOrd = type === 'submarine' ? 8 : type === 'warship' ? 0 : 0;
+    const maxHp = type === 'warship' ? 1450 : type === 'drone_mothership' ? 1350 : type === 'submarine' ? 1050 : 480;
+    const primaryReload = type === 'warship' ? 1.3 : type === 'drone_mothership' ? 1.6 : type === 'submarine' ? 1.7 : 0.12;
+    const maxOrd = type === 'submarine' ? 8 : type === 'drone_mothership' ? 4 : 0;
 
     const veh: VehicleInstance = {
       id,
@@ -2374,6 +2715,18 @@ export class VehicleSystem {
     return this.cachedHitTargets;
   }
 
+  /** Applies authoritative direct damage (e.g. 1v1 P2P rival hit) and detonates the vehicle if HP drops to <= 0! */
+  public applyDirectDamage(v: VehicleInstance, damage: number, attackerId: string, weaponName: string): void {
+    if (!v.alive || !Number.isFinite(damage) || damage <= 0) return;
+    v.hp -= damage;
+    v.timeSinceDamage = 0;
+    v.lastAttackerId = attackerId;
+    v.lastWeaponName = weaponName;
+    if (v.hp <= 0) {
+      this.destroyVehicle(v);
+    }
+  }
+
   private destroyVehicle(v: VehicleInstance): void {
     if (!v.alive) return;
     // Capture live 3D detonation position BEFORE grounding a falling aircraft wreck!
@@ -2421,7 +2774,7 @@ export class VehicleSystem {
     if (isNavalVehicle(v.type)) {
       v.subDepth = 0;
       v.targetSubDepth = 0;
-      v.position.y = this.terrain.waterLevel - (v.type === 'warship' ? 1.6 : 1.0);
+      v.position.y = this.terrain.waterLevel - (v.type === 'warship' || v.type === 'drone_mothership' ? 1.6 : 1.0);
     } else {
       const gY = this.terrain.getWalkableY(v.position.x, v.position.y, v.position.z);
       v.position.y = Math.max(this.terrain.waterLevel - 0.5, gY);
@@ -2435,11 +2788,13 @@ export class VehicleSystem {
 
     // Massive per-class ammo-rack & fuel-tank detonation on EVERY vehicle death!
     const blastRadius =
-      v.type === 'warship'
+      v.type === 'warship' || v.type === 'drone_mothership'
         ? 38
         : v.type === 'submarine'
         ? 34
-        : v.type === 'tank' || v.type === 'jet'
+        : v.type === 'tank' || v.type === 'drone_carrier'
+        ? 32
+        : v.type === 'jet'
         ? 32
         : v.type === 'helicopter'
         ? 28
@@ -2447,11 +2802,11 @@ export class VehicleSystem {
         ? 25
         : 24;
     const blastDamage =
-      v.type === 'warship'
+      v.type === 'warship' || v.type === 'drone_mothership'
         ? 700
         : v.type === 'submarine'
         ? 620
-        : v.type === 'tank'
+        : v.type === 'tank' || v.type === 'drone_carrier'
         ? 580
         : v.type === 'jet'
         ? 560
@@ -2461,9 +2816,9 @@ export class VehicleSystem {
         ? 450
         : 420;
     const vehMult =
-      v.type === 'warship'
+      v.type === 'warship' || v.type === 'drone_mothership'
         ? 2.8
-        : v.type === 'submarine' || v.type === 'tank'
+        : v.type === 'submarine' || v.type === 'tank' || v.type === 'drone_carrier'
         ? 2.6
         : v.type === 'jet'
         ? 2.5
@@ -2473,11 +2828,13 @@ export class VehicleSystem {
         ? 2.3
         : 2.2;
     const fxScale =
-      v.type === 'warship'
+      v.type === 'warship' || v.type === 'drone_mothership'
         ? 5.6
         : v.type === 'submarine'
         ? 5.2
-        : v.type === 'tank' || v.type === 'jet'
+        : v.type === 'tank' || v.type === 'drone_carrier'
+        ? 4.9
+        : v.type === 'jet'
         ? 4.9
         : v.type === 'helicopter'
         ? 4.5
@@ -2881,6 +3238,121 @@ export class VehicleSystem {
       return true;
     }
 
+    if (v.type === 'drone_carrier') {
+      // Tactical FPV Kamikaze Drone Launch (agile quadcopter warhead diving onto enemies/vehicles!)
+      v.primaryCooldown = v.primaryReloadTime;
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      const sinH = Math.sin(v.yaw);
+      const cosH = Math.cos(v.yaw);
+      this.tmpFireOrigin.set(v.position.x - sinH * 1.1, v.position.y + 3.45, v.position.z - cosH * 1.1);
+      this.tmpFireMuzzle.copyFrom(this.tmpFireOrigin);
+      this.applyConvergence(this.tmpFireMuzzle, this.tmpFireDir, aimTargetPoint);
+      // Slight upward catapult kick off the roof rack before terminal dive
+      this.tmpFireSpread.set(this.tmpFireDir.x, this.tmpFireDir.y + 0.16, this.tmpFireDir.z).normalize();
+
+      this.ballistics.spawn({
+        origin: this.tmpFireMuzzle,
+        direction: this.tmpFireSpread,
+        speed: 62,
+        cruiseSpeed: 108,
+        gravityScale: 0,
+        damage: 185 * npcDmgScale,
+        headshotMult: 1.0,
+        team,
+        ownerId: attackerId,
+        weaponName: v.homeTeam === 'RU' ? 'LANCET FPV DRONE' : 'SWITCHBLADE FPV DRONE',
+        kind: 'fpv_drone',
+        splashRadius: 12.5,
+        splashDamage: 195 * npcDmgScale,
+        vehicleDamageMult: 2.15,
+        isPlayerOwned: isPlayer,
+        alwaysMiss: alwaysMiss && !isPlayer,
+        aimPoint: aimTargetPoint,
+        swarmPhase: Math.random() * Math.PI * 2,
+      });
+      this.audio.playFpvDroneLaunch(this.getWeaponAudioDist(v, isPlayer), false);
+      return true;
+    }
+
+    if (v.type === 'drone_mothership') {
+      // 6-Drone FPV Cluster-Bomb Swarm launching in formation off the wide carrier flight deck!
+      v.primaryCooldown = v.primaryReloadTime;
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      const rightX = cosY;
+      const rightZ = -sinY;
+      const aimRightX = this.tmpFireDir.z;
+      const aimRightZ = -this.tmpFireDir.x;
+      const arLen = Math.hypot(aimRightX, aimRightZ) || 1;
+      const arx = aimRightX / arLen;
+      const arz = aimRightZ / arLen;
+
+      const swarmCount = 6;
+      for (let si = 0; si < swarmCount; si++) {
+        const frac = (si / (swarmCount - 1)) * 2 - 1; // -1 .. +1 fan spread
+        const deckOffX = -1.2 + frac * 3.0;
+        const deckOffZ = 2.0 + (si % 2) * 3.8;
+        this.tmpFireMuzzle.set(
+          v.position.x + sinY * deckOffZ + rightX * deckOffX,
+          v.position.y + 4.65 + (si % 2) * 0.45,
+          v.position.z + cosY * deckOffZ + rightZ * deckOffX
+        );
+        this.tmpFireSpread
+          .set(
+            this.tmpFireDir.x + arx * frac * 0.28,
+            Math.max(0.18, this.tmpFireDir.y + 0.26 + (si % 2) * 0.08),
+            this.tmpFireDir.z + arz * frac * 0.28
+          )
+          .normalize();
+
+        let droneAim: Vector3 | undefined;
+        if (aimTargetPoint) {
+          droneAim = new Vector3(
+            aimTargetPoint.x + arx * frac * 11.0,
+            aimTargetPoint.y,
+            aimTargetPoint.z + arz * frac * 11.0
+          );
+        }
+
+        this.ballistics.spawn({
+          origin: this.tmpFireMuzzle,
+          direction: this.tmpFireSpread,
+          speed: 54 + (si % 3) * 6,
+          cruiseSpeed: 96 + (si % 3) * 8,
+          gravityScale: 0,
+          damage: 145 * npcDmgScale,
+          headshotMult: 1.0,
+          team,
+          ownerId: attackerId,
+          weaponName: v.homeTeam === 'RU' ? 'ORLAN CLUSTER FPV SWARM' : 'SWARM CLUSTER FPV',
+          kind: 'fpv_drone',
+          splashRadius: 11.5,
+          splashDamage: 165 * npcDmgScale,
+          vehicleDamageMult: 1.9,
+          isPlayerOwned: isPlayer,
+          alwaysMiss: alwaysMiss && !isPlayer,
+          clusterCount: 4,
+          clusterRadius: 9.0,
+          clusterDamage: 130 * npcDmgScale,
+          aimPoint: droneAim,
+          swarmPhase: si * 1.15,
+        });
+      }
+      this.audio.playFpvDroneLaunch(this.getWeaponAudioDist(v, isPlayer), true);
+      return true;
+    }
+
     if (v.type === 'submarine') {
       // Mk-48 ADCAP / UGST Heavyweight Underwater Torpedo (works surfaced OR deep submerged!)
       v.primaryCooldown = v.primaryReloadTime;
@@ -3136,6 +3608,127 @@ export class VehicleSystem {
         isPlayerOwned: isPlayer,
       });
       this.audio.playGunshot('lmg', this.getWeaponAudioDist(v, isPlayer));
+      return true;
+    }
+
+    if (v.type === 'drone_carrier') {
+      // 3-Drone Precision FPV Salvo fanning left/center/right!
+      v.secondaryCooldown = 1.85;
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      const sinH = Math.sin(v.yaw);
+      const cosH = Math.cos(v.yaw);
+      const arLen = Math.hypot(this.tmpFireDir.z, -this.tmpFireDir.x) || 1;
+      const arx = this.tmpFireDir.z / arLen;
+      const arz = -this.tmpFireDir.x / arLen;
+
+      for (let bi = -1; bi <= 1; bi++) {
+        this.tmpFireMuzzle.set(
+          v.position.x - sinH * 1.1 + arx * bi * 0.7,
+          v.position.y + 3.55 + Math.abs(bi) * 0.2,
+          v.position.z - cosH * 1.1 + arz * bi * 0.7
+        );
+        this.tmpFireSpread
+          .set(this.tmpFireDir.x + arx * bi * 0.22, this.tmpFireDir.y + 0.24, this.tmpFireDir.z + arz * bi * 0.22)
+          .normalize();
+        const droneAim = aimTargetPoint
+          ? new Vector3(aimTargetPoint.x + arx * bi * 6.5, aimTargetPoint.y, aimTargetPoint.z + arz * bi * 6.5)
+          : undefined;
+        this.ballistics.spawn({
+          origin: this.tmpFireMuzzle,
+          direction: this.tmpFireSpread,
+          speed: 58,
+          cruiseSpeed: 105,
+          gravityScale: 0,
+          damage: 170 * npcDmgScale,
+          headshotMult: 1.0,
+          team,
+          ownerId: attackerId,
+          weaponName: v.homeTeam === 'RU' ? 'LANCET FPV SALVO' : 'SWITCHBLADE FPV SALVO',
+          kind: 'fpv_drone',
+          splashRadius: 12.0,
+          splashDamage: 185 * npcDmgScale,
+          vehicleDamageMult: 2.05,
+          isPlayerOwned: isPlayer,
+          alwaysMiss: enemyMissileAlwaysMiss,
+          aimPoint: droneAim,
+          swarmPhase: (bi + 2) * 1.7,
+        });
+      }
+      this.audio.playFpvDroneLaunch(this.getWeaponAudioDist(v, isPlayer), true);
+      return true;
+    }
+
+    if (v.type === 'drone_mothership') {
+      // Full-Deck 10-Drone Mega Saturation FPV Cluster-Bomb Swarm (10 drones -> 40 cascading cluster bomblets!)
+      v.secondaryCooldown = 3.4;
+      if (aimDir) {
+        this.tmpFireDir.copyFrom(aimDir).normalize();
+      } else {
+        const cp = Math.cos(v.turretPitch);
+        this.tmpFireDir.set(Math.sin(v.turretYaw) * cp, Math.sin(v.turretPitch), Math.cos(v.turretYaw) * cp).normalize();
+      }
+      const sinY = Math.sin(v.yaw);
+      const cosY = Math.cos(v.yaw);
+      const rightX = cosY;
+      const rightZ = -sinY;
+      const arLen = Math.hypot(this.tmpFireDir.z, -this.tmpFireDir.x) || 1;
+      const arx = this.tmpFireDir.z / arLen;
+      const arz = -this.tmpFireDir.x / arLen;
+
+      const megaCount = 10;
+      for (let si = 0; si < megaCount; si++) {
+        const frac = (si / (megaCount - 1)) * 2 - 1;
+        const deckOffX = -1.2 + frac * 3.4;
+        const deckOffZ = -2.0 + (si % 3) * 4.2;
+        this.tmpFireMuzzle.set(
+          v.position.x + sinY * deckOffZ + rightX * deckOffX,
+          v.position.y + 4.75 + (si % 3) * 0.35,
+          v.position.z + cosY * deckOffZ + rightZ * deckOffX
+        );
+        this.tmpFireSpread
+          .set(
+            this.tmpFireDir.x + arx * frac * 0.38,
+            Math.max(0.22, this.tmpFireDir.y + 0.32 + (si % 3) * 0.06),
+            this.tmpFireDir.z + arz * frac * 0.38
+          )
+          .normalize();
+        const droneAim = aimTargetPoint
+          ? new Vector3(
+              aimTargetPoint.x + arx * frac * 18.0 + (Math.random() - 0.5) * 6,
+              aimTargetPoint.y,
+              aimTargetPoint.z + arz * frac * 18.0 + (Math.random() - 0.5) * 6
+            )
+          : undefined;
+        this.ballistics.spawn({
+          origin: this.tmpFireMuzzle,
+          direction: this.tmpFireSpread,
+          speed: 52 + (si % 4) * 5,
+          cruiseSpeed: 94 + (si % 4) * 7,
+          gravityScale: 0,
+          damage: 140 * npcDmgScale,
+          headshotMult: 1.0,
+          team,
+          ownerId: attackerId,
+          weaponName: v.homeTeam === 'RU' ? 'ORLAN MEGA CLUSTER SWARM' : 'MOTHERSHIP CLUSTER SWARM',
+          kind: 'fpv_drone',
+          splashRadius: 11.5,
+          splashDamage: 160 * npcDmgScale,
+          vehicleDamageMult: 1.85,
+          isPlayerOwned: isPlayer,
+          alwaysMiss: enemyMissileAlwaysMiss,
+          clusterCount: 4,
+          clusterRadius: 9.0,
+          clusterDamage: 125 * npcDmgScale,
+          aimPoint: droneAim,
+          swarmPhase: si * 0.9,
+        });
+      }
+      this.audio.playFpvDroneLaunch(this.getWeaponAudioDist(v, isPlayer), true);
       return true;
     }
 
@@ -3633,8 +4226,8 @@ export class VehicleSystem {
 
     const surface = this.terrain.getSurfaceTypeAt(v.position.x, v.position.z);
 
-    // Humvee / GAZ Tigr Turbo Boost with smooth drain & recharge
-    const wantsBoost = v.type === 'jeep' && boost && Math.abs(throttle) > 0.1 && !v.inDeepWater;
+    // Humvee / GAZ Tigr / Drone Carrier Turbo Boost with smooth drain & recharge
+    const wantsBoost = (v.type === 'jeep' || v.type === 'drone_carrier') && boost && Math.abs(throttle) > 0.1 && !v.inDeepWater;
     if (wantsBoost && v.boostEnergy > 0.05) {
       v.isBoosting = true;
       v.boostEnergy = Math.max(0, v.boostEnergy - 0.38 * dt);
@@ -3644,9 +4237,27 @@ export class VehicleSystem {
     }
 
     const waterSpeedMult = depth > 1.15 ? 0.34 : depth > 0.35 ? 0.68 : 1.0;
-    // 2x land vehicle speed & acceleration across Tanks and Humvees/Jeeps (with turbo boost up to ~245 km/h!)
-    const maxSpeed = (v.type === 'tank' ? 31.0 : v.isBoosting ? 68.0 : 52.0) * waterSpeedMult;
-    const accel = (v.type === 'tank' ? 27.0 : v.isBoosting ? 60.0 : 45.0) * (depth > 1.15 ? 0.55 : 1.0);
+    // 2x land vehicle speed & acceleration across Tanks, Drone Carriers, and Humvees/Jeeps!
+    const maxSpeed =
+      (v.type === 'tank'
+        ? 31.0
+        : v.type === 'drone_carrier'
+        ? v.isBoosting
+          ? 58.0
+          : 44.0
+        : v.isBoosting
+        ? 68.0
+        : 52.0) * waterSpeedMult;
+    const accel =
+      (v.type === 'tank'
+        ? 27.0
+        : v.type === 'drone_carrier'
+        ? v.isBoosting
+          ? 48.0
+          : 36.0
+        : v.isBoosting
+        ? 60.0
+        : 45.0) * (depth > 1.15 ? 0.55 : 1.0);
 
     const preYaw = v.yaw;
     const preSinY = Math.sin(preYaw);
@@ -3880,7 +4491,7 @@ export class VehicleSystem {
 
       const oPrevX = o.position.x;
       const oPrevZ = o.position.z;
-      const oIsGround = o.type === 'tank' || o.type === 'jeep';
+      const oIsGround = o.type === 'tank' || o.type === 'jeep' || o.type === 'drone_carrier';
 
       v.position.x = Math.max(-borderLimit, Math.min(borderLimit, v.position.x + nx * pen * wV));
       v.position.z = Math.max(-borderLimit, Math.min(borderLimit, v.position.z + nz * pen * wV));
@@ -5427,7 +6038,7 @@ export class VehicleSystem {
         if (!v.root.rotationQuaternion) v.root.rotationQuaternion = new Quaternion();
         Quaternion.RotationYawPitchRollToRef(v.yaw, v.pitch, v.roll, v.root.rotationQuaternion);
       } else {
-        const isGround = v.type === 'tank' || v.type === 'jeep';
+        const isGround = v.type === 'tank' || v.type === 'jeep' || v.type === 'drone_carrier';
         v.root.position.set(
           v.position.x,
           v.position.y + (isGround ? v.suspOffset : 0),
@@ -5509,7 +6120,7 @@ export class VehicleSystem {
     if (v.root.isEnabled() !== showRoot) {
       v.root.setEnabled(showRoot);
     }
-    const detailDist = v.type === 'warship' ? 165 : isNavalVehicle(v.type) ? 130 : 14;
+    const detailDist = v.type === 'warship' || v.type === 'drone_mothership' ? 165 : isNavalVehicle(v.type) ? 130 : 14;
     const showDetails = showRoot && (isPlayer3P || distSq < detailDist * detailDist);
     if (v.lastShowDetails !== showDetails) {
       v.lastShowDetails = showDetails;

@@ -1,6 +1,15 @@
 export type Team = 'US' | 'RU';
 export type ClassId = 'assault' | 'engineer' | 'support' | 'recon';
-export type VehicleType = 'tank' | 'jeep' | 'helicopter' | 'jet' | 'patrol_boat' | 'warship' | 'submarine';
+export type VehicleType =
+  | 'tank'
+  | 'jeep'
+  | 'drone_carrier'
+  | 'helicopter'
+  | 'jet'
+  | 'patrol_boat'
+  | 'warship'
+  | 'drone_mothership'
+  | 'submarine';
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type GamePhase = 'LOADING' | 'MENU' | 'DEPLOY' | 'PLAYING' | 'PAUSED' | 'GAMEOVER';
 export type MapId = 'iron_archipelago' | 'frostbite_fjord' | 'crimson_canyon';
@@ -69,6 +78,7 @@ export interface MapDef {
       pier: { x: number; z: number; rotY: number };
       patrolBoat: { x: number; z: number; yaw: number };
       warship: { x: number; z: number; yaw: number };
+      droneMothership: { x: number; z: number; yaw: number };
       submarine: { x: number; z: number; yaw: number };
     }
   >;
@@ -82,7 +92,7 @@ export interface MapDef {
 }
 
 export function isNavalVehicle(type: VehicleType): boolean {
-  return type === 'patrol_boat' || type === 'warship' || type === 'submarine';
+  return type === 'patrol_boat' || type === 'warship' || type === 'drone_mothership' || type === 'submarine';
 }
 
 export function isAirVehicle(type: VehicleType): boolean {
@@ -342,12 +352,14 @@ export const MAPS: Record<MapId, MapDef> = {
         pier: { x: -512, z: -664, rotY: 0.08 },
         patrolBoat: { x: -468, z: -684, yaw: 0.68 },
         warship: { x: -420, z: -724, yaw: 0.62 },
+        droneMothership: { x: -365, z: -750, yaw: 0.58 },
         submarine: { x: -486, z: -604, yaw: 0.34 },
       },
       RU: {
         pier: { x: 512, z: 654, rotY: 0.08 },
         patrolBoat: { x: 468, z: 674, yaw: -2.44 },
         warship: { x: 420, z: 714, yaw: -2.52 },
+        droneMothership: { x: 365, z: 740, yaw: -2.56 },
         submarine: { x: 486, z: 594, yaw: -2.80 },
       },
     },
@@ -472,12 +484,14 @@ export const MAPS: Record<MapId, MapDef> = {
         pier: { x: -572, z: -60, rotY: 0.72 },
         patrolBoat: { x: -545, z: -130, yaw: 1.55 },
         warship: { x: -535, z: -200, yaw: 1.48 },
+        droneMothership: { x: -525, z: -265, yaw: 1.42 },
         submarine: { x: -495, z: 165, yaw: 1.72 },
       },
       RU: {
         pier: { x: 572, z: 60, rotY: 0.72 },
         patrolBoat: { x: 545, z: 130, yaw: -1.58 },
         warship: { x: 535, z: 200, yaw: -1.66 },
+        droneMothership: { x: 525, z: 265, yaw: -1.72 },
         submarine: { x: 495, z: -165, yaw: -1.42 },
       },
     },
@@ -600,12 +614,14 @@ export const MAPS: Record<MapId, MapDef> = {
         pier: { x: -30, z: -560, rotY: Math.PI * 0.5 },
         patrolBoat: { x: -24, z: -508, yaw: 0.05 },
         warship: { x: -56, z: -450, yaw: 0.02 },
+        droneMothership: { x: 95, z: -435, yaw: -0.14 },
         submarine: { x: 44, z: -475, yaw: -0.08 },
       },
       RU: {
         pier: { x: 30, z: 560, rotY: Math.PI * 0.5 },
         patrolBoat: { x: 24, z: 508, yaw: Math.PI + 0.05 },
         warship: { x: 56, z: 450, yaw: Math.PI + 0.02 },
+        droneMothership: { x: -95, z: 435, yaw: Math.PI - 0.14 },
         submarine: { x: -44, z: 475, yaw: Math.PI - 0.08 },
       },
     },
@@ -704,6 +720,7 @@ export const NAVAL_BERTHS: Record<
     pier: { x: number; z: number; rotY: number };
     patrolBoat: { x: number; z: number; yaw: number };
     warship: { x: number; z: number; yaw: number };
+    droneMothership: { x: number; z: number; yaw: number };
     submarine: { x: number; z: number; yaw: number };
   }
 > = {
@@ -711,12 +728,14 @@ export const NAVAL_BERTHS: Record<
     pier: { ...MAPS.iron_archipelago.navalBerths.US.pier },
     patrolBoat: { ...MAPS.iron_archipelago.navalBerths.US.patrolBoat },
     warship: { ...MAPS.iron_archipelago.navalBerths.US.warship },
+    droneMothership: { ...MAPS.iron_archipelago.navalBerths.US.droneMothership },
     submarine: { ...MAPS.iron_archipelago.navalBerths.US.submarine },
   },
   RU: {
     pier: { ...MAPS.iron_archipelago.navalBerths.RU.pier },
     patrolBoat: { ...MAPS.iron_archipelago.navalBerths.RU.patrolBoat },
     warship: { ...MAPS.iron_archipelago.navalBerths.RU.warship },
+    droneMothership: { ...MAPS.iron_archipelago.navalBerths.RU.droneMothership },
     submarine: { ...MAPS.iron_archipelago.navalBerths.RU.submarine },
   },
 };
@@ -751,12 +770,14 @@ export function setActiveMap(mapId: MapId): MapDef {
     pier: { ...def.navalBerths.US.pier },
     patrolBoat: { ...def.navalBerths.US.patrolBoat },
     warship: { ...def.navalBerths.US.warship },
+    droneMothership: { ...def.navalBerths.US.droneMothership },
     submarine: { ...def.navalBerths.US.submarine },
   };
   NAVAL_BERTHS.RU = {
     pier: { ...def.navalBerths.RU.pier },
     patrolBoat: { ...def.navalBerths.RU.patrolBoat },
     warship: { ...def.navalBerths.RU.warship },
+    droneMothership: { ...def.navalBerths.RU.droneMothership },
     submarine: { ...def.navalBerths.RU.submarine },
   };
 

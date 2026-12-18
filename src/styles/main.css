@@ -5208,19 +5208,40 @@ input[type="range"]:focus-visible,
     height: min(420px, 62vh);
   }
   .deploy-command-col {
-    gap: 5px;
+    gap: 4px;
     justify-content: flex-start;
   }
   .class-card {
-    padding: 7px 10px;
+    padding: 5px 9px;
   }
-  .deploy-loadout-bar,
-  .deploy-veh-bar {
+  .class-cards {
+    gap: 6px;
+  }
+  #deploy-loadout-bar {
+    padding: 5px 10px;
+    gap: 4px;
+  }
+  .dlb-btn {
+    padding: 2px 7px;
+    font-size: 9px;
+  }
+  .deploy-veh-panel {
     padding: 6px 10px;
-    gap: 5px;
+    gap: 4px;
+  }
+  .deploy-veh-bar {
+    gap: 4px;
+  }
+  .veh-deploy-btn {
+    padding: 3px 7px;
+    font-size: 9.5px;
+    gap: 4px;
   }
   .deploy-cta-row {
-    padding: 7px 12px;
+    padding: 5px 12px;
+  }
+  .btn-deploy-bf {
+    padding: 6px 26px;
   }
 }
 

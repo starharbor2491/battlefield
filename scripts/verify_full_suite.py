@@ -146,19 +146,31 @@ def run_p2p_check(browser, url: str, console_errors: list, page_errors: list, ht
             f"Rival coords drifted: hostSees={h_rem['pos']} guestSees={g_rem['pos']}"
         )
 
-        # Vehicle entry sync across P2P
-        assert guest.evaluate("() => window.__BF_DEBUG.enterVehicleByType('tank', false, 'RU')")
+        # Verify full 1.0x PvP infantry damage sync (not 0.1x singleplayer armor!)
+        g_hp_before = guest.evaluate("() => window.__BF_DEBUG.getPlayerState().hp")
+        assert host.evaluate("() => window.__BF_DEBUG.sendP2PHit(30, null, 'M416')")
+        for _ in range(10):
+            host.evaluate("() => window.__BF_DEBUG.advanceSim(0.05)")
+            guest.evaluate("() => window.__BF_DEBUG.advanceSim(0.05)")
+            time.sleep(0.02)
+        g_hp_after = guest.evaluate("() => window.__BF_DEBUG.getPlayerState().hp")
+        pvp_dmg_delta = round(g_hp_before - g_hp_after, 1)
+        assert pvp_dmg_delta >= 25.0, f"P2P PvP damage scaled down or dropped: {g_hp_before} -> {g_hp_after}"
+
+        # Vehicle entry sync across P2P (including new Drone Carrier!)
+        assert guest.evaluate("() => window.__BF_DEBUG.enterVehicleByType('drone_carrier', false, 'RU')")
         for _ in range(14):
             guest.evaluate("() => window.__BF_DEBUG.advanceSim(0.08)")
             host.evaluate("() => window.__BF_DEBUG.advanceSim(0.08)")
             time.sleep(0.02)
         h_rem_veh = host.evaluate("() => window.__BF_DEBUG.getRemotePlayerState().vehicleId")
-        assert h_rem_veh and "tank" in h_rem_veh, f"Guest tank entry not synced to Host: {h_rem_veh}"
+        assert h_rem_veh and "drone" in h_rem_veh, f"Guest drone_carrier entry not synced to Host: {h_rem_veh}"
 
         return {
             "roomCode": room_code,
             "hostTransport": host_st["transport"],
             "guestTransport": guest_st["transport"],
+            "pvpInfantryDmgDelta": pvp_dmg_delta,
             "syncedRivalVeh": h_rem_veh,
         }
     finally:
@@ -452,13 +464,15 @@ def main() -> None:
             us_jets = sum(1 for v in all_vehs if v["alive"] and v["type"] == "jet" and v["homeTeam"] == "US")
             ru_jets = sum(1 for v in all_vehs if v["alive"] and v["type"] == "jet" and v["homeTeam"] == "RU")
             live_helis = sum(1 for v in all_vehs if v["alive"] and v["type"] == "helicopter")
-            live_naval = sum(1 for v in all_vehs if v["alive"] and v["type"] in ("patrol_boat", "warship", "submarine"))
+            live_naval = sum(
+                1 for v in all_vehs if v["alive"] and v["type"] in ("patrol_boat", "warship", "drone_mothership", "submarine")
+            )
             assert jeep_still and jeep_still["alive"], f"Driven jeep was deleted during pad respawn: {jeep_still}"
             assert pad_stats["extraClonesAlive"] >= 1, f"5s pad respawn did not spawn extra vehicle: {pad_stats}"
             assert domain["groundRatio"] >= 0.65, f"Enemies not majority ground: {domain}"
             assert (us_jets + ru_jets) <= 3, f"Total live jet cap (>3) violated: US={us_jets} RU={ru_jets}"
             assert live_helis <= 3, f"Total live heli cap (>3) violated: {live_helis}"
-            assert live_naval <= 6, f"Total live naval cap (>6) violated: {live_naval}"
+            assert live_naval <= 8, f"Total live naval cap (>8) violated: {live_naval}"
             report["pillars"]["vehicles_roadkill_caps"] = {
                 "roadkillDelta": rk_after_kills - rk_before_kills,
                 "padStats": pad_stats,
@@ -519,9 +533,9 @@ def main() -> None:
             }
             print("[7/10] 500 m/s missiles, enemy always-miss & space/low-G physics PASSED", flush=True)
 
-            # PILLAR 7: Naval Waterline Floatation & Submarine Diving
+            # PILLAR 7: Naval Waterline Floatation, Submarine Diving, Drone Carrier FPVs & Mothership Cluster Swarms
             naval_pos = {}
-            for vtype in ("patrol_boat", "warship", "submarine"):
+            for vtype in ("patrol_boat", "warship", "drone_mothership", "submarine"):
                 assert page.evaluate(f"() => window.__BF_DEBUG.enterVehicleByType('{vtype}', false, 'US')")
                 step(page, 0.16, 0.04)
                 pos = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); return window.__BF_DEBUG.getVehicles().find(v => v.id === s.inVehicleId).pos; }")
@@ -531,8 +545,43 @@ def main() -> None:
             step(page, 0.16, 0.04)
             sub_dived = page.evaluate("() => window.__BF_DEBUG.getPlayerState().subDepth")
             assert sub_dived >= 8.0, f"Submarine failed to dive: subDepth={sub_dived}"
-            report["pillars"]["naval_and_sub"] = {"surfacePos": naval_pos, "subDivedDepth": sub_dived}
-            print("[8/10] Naval waterline floatation & submarine diving PASSED", flush=True)
+
+            # Drone Carrier: enters cleanly, fires single FPV drone (LMB) and 3-drone FPV salvo (RMB)
+            assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('drone_carrier', false, 'US')")
+            step(page, 0.08, 0.04)
+            dc_pos = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); return window.__BF_DEBUG.getVehicles().find(v => v.id === s.inVehicleId).pos; }")
+            assert page.evaluate(f"() => window.__BF_DEBUG.fireCurrentVehicle(false, {dc_pos[0] + 45}, {dc_pos[1]}, {dc_pos[2] + 45})")
+            dc_fpv_1 = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "fpv_drone"])
+            assert dc_fpv_1 >= 1, f"Drone Carrier LMB did not launch FPV drone: {dc_fpv_1}"
+            assert page.evaluate(f"() => window.__BF_DEBUG.fireCurrentVehicle(true, {dc_pos[0] + 55}, {dc_pos[1]}, {dc_pos[2] + 55})")
+            dc_fpv_salvo = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "fpv_drone"])
+            assert dc_fpv_salvo >= 3, f"Drone Carrier RMB did not launch 3-drone FPV salvo: {dc_fpv_salvo}"
+
+            # Drone Mothership: fires 6-drone FPV swarm that explodes into cluster-bomb submunitions!
+            assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('drone_mothership', false, 'US')")
+            step(page, 0.08, 0.04)
+            ms_pos = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); return window.__BF_DEBUG.getVehicles().find(v => v.id === s.inVehicleId).pos; }")
+            assert page.evaluate(f"() => window.__BF_DEBUG.fireCurrentVehicle(false, {ms_pos[0] + 55}, 0.0, {ms_pos[2] + 55})")
+            ms_fpv_swarm = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "fpv_drone"])
+            assert ms_fpv_swarm >= 6, f"Drone Mothership LMB did not launch 6-drone FPV swarm: {ms_fpv_swarm}"
+            max_cluster_bomblets = 0
+            for _ in range(36):
+                step(page, 0.08, 0.04)
+                bomblets = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "cluster_bomblet"])
+                if bomblets > max_cluster_bomblets:
+                    max_cluster_bomblets = bomblets
+                if max_cluster_bomblets >= 6:
+                    break
+            assert max_cluster_bomblets >= 6, f"Drone Mothership FPV swarm did not detonate into cluster bomblets: max={max_cluster_bomblets}"
+
+            report["pillars"]["naval_and_sub"] = {
+                "surfacePos": naval_pos,
+                "subDivedDepth": sub_dived,
+                "droneCarrierFpvCount": dc_fpv_salvo,
+                "mothershipSwarmCount": ms_fpv_swarm,
+                "maxClusterBomblets": max_cluster_bomblets,
+            }
+            print("[8/10] Naval floatation, sub dive, Drone Carrier FPVs & Mothership Cluster Swarms PASSED", flush=True)
 
             # PILLAR 8: Jupiter 2011 / The Keis Full Encounter Loop
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('jet', false, 'US')")

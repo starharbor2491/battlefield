@@ -37,12 +37,22 @@ export type {
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ICE_SERVERS: RTCIceServer[] = [
-  { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
-  { urls: ['stun:stun.cloudflare.com:3478'] },
+  {
+    urls: [
+      'stun:stun.l.google.com:19302',
+      'stun:stun1.l.google.com:19302',
+      'stun:stun2.l.google.com:19302',
+      'stun:stun3.l.google.com:19302',
+      'stun:stun4.l.google.com:19302',
+    ],
+  },
+  { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.stunprotocol.org:3478'] },
 ];
 const MQTT_BROKERS = [
-  'wss://broker.emqx.io:8884/mqtt',
+  'wss://broker.emqx.io:8084/mqtt',
+  'wss://mqtt.eclipseprojects.io:443/mqtt',
   'wss://broker.hivemq.com:8884/mqtt',
+  'wss://test.mosquitto.org:8081/mqtt',
 ];
 
 function encodeUtf8(str: string): Uint8Array {
@@ -105,25 +115,45 @@ async function decompressCode(code: string): Promise<{ prefix: string; text: str
 }
 
 /**
- * Tiny zero-dependency MQTT 3.1.1 over WebSocket client for serverless public-broker WebRTC signaling
- * (used strictly on public non-localhost domains when players enter a 6-character room code!).
+ * Zero-dependency MQTT 3.1.1 over WebSocket client for serverless public-broker WebRTC signaling
+ * (waits for SUBACK before declaring ready so initial offer/hello frames are never dropped pre-subscription).
  */
 class MiniMqttSignaler {
   private ws: WebSocket | null = null;
   private rxBuf: Uint8Array = new Uint8Array(0);
   private pingTimer: number | null = null;
+  private connectTimer: number | null = null;
+  private subackTimer: number | null = null;
   private packetId = 1;
   private closed = false;
+  private failedNotified = false;
   public connected = false;
+  public subscribed = false;
 
   constructor(
-    private brokerUrl: string,
+    public readonly brokerUrl: string,
     private topic: string,
     private clientId: string,
-    private onMessage: (text: string) => void,
-    private onReady: () => void,
-    private onFail: () => void
+    private onMessage: (text: string, client: MiniMqttSignaler) => void,
+    private onReady: (client: MiniMqttSignaler) => void,
+    private onFail: (client: MiniMqttSignaler) => void
   ) {}
+
+  private notifyFailOnce(): void {
+    if (this.failedNotified) return;
+    this.failedNotified = true;
+    this.onFail(this);
+  }
+
+  private markSubscribed(): void {
+    if (this.subscribed || this.closed) return;
+    if (this.subackTimer !== null) {
+      window.clearTimeout(this.subackTimer);
+      this.subackTimer = null;
+    }
+    this.subscribed = true;
+    this.onReady(this);
+  }
 
   public connect(): void {
     try {
@@ -131,12 +161,12 @@ class MiniMqttSignaler {
       ws.binaryType = 'arraybuffer';
       this.ws = ws;
 
-      const connectTimeout = window.setTimeout(() => {
-        if (!this.connected && !this.closed) {
+      this.connectTimer = window.setTimeout(() => {
+        if (!this.subscribed && !this.closed) {
           this.close();
-          this.onFail();
+          this.notifyFailOnce();
         }
-      }, 4500);
+      }, 5500);
 
       ws.onopen = () => {
         if (this.closed) return;
@@ -147,36 +177,50 @@ class MiniMqttSignaler {
         if (this.closed) return;
         const chunk = new Uint8Array(ev.data as ArrayBuffer);
         if (this.rxBuf.length + chunk.length > MQTT_MAX_RX_BUFFER_BYTES) {
-          window.clearTimeout(connectTimeout);
           this.close();
-          this.onFail();
+          this.notifyFailOnce();
           return;
         }
         const merged = new Uint8Array(this.rxBuf.length + chunk.length);
         merged.set(this.rxBuf, 0);
         merged.set(chunk, this.rxBuf.length);
         this.rxBuf = merged;
-        this.parsePackets(connectTimeout);
+        this.parsePackets();
       };
 
       ws.onerror = () => {
-        window.clearTimeout(connectTimeout);
-        if (!this.closed && !this.connected) {
+        if (!this.closed && !this.subscribed) {
           this.close();
-          this.onFail();
+          this.notifyFailOnce();
         }
       };
 
       ws.onclose = () => {
-        window.clearTimeout(connectTimeout);
+        const wasSubscribed = this.subscribed;
+        this.clearTimers();
         this.connected = false;
-        if (this.pingTimer !== null) {
-          window.clearInterval(this.pingTimer);
-          this.pingTimer = null;
+        this.subscribed = false;
+        if (!this.closed && !wasSubscribed) {
+          this.notifyFailOnce();
         }
       };
     } catch {
-      this.onFail();
+      this.notifyFailOnce();
+    }
+  }
+
+  private clearTimers(): void {
+    if (this.connectTimer !== null) {
+      window.clearTimeout(this.connectTimer);
+      this.connectTimer = null;
+    }
+    if (this.subackTimer !== null) {
+      window.clearTimeout(this.subackTimer);
+      this.subackTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      window.clearInterval(this.pingTimer);
+      this.pingTimer = null;
     }
   }
 
@@ -213,7 +257,7 @@ class MiniMqttSignaler {
   }
 
   public publish(text: string): void {
-    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.connected) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.connected || !this.subscribed) return;
     const topicBytes = this.encodeMqttStr(this.topic);
     const msgBytes = encodeUtf8(text);
     const rem = this.encodeVarInt(topicBytes.length + msgBytes.length);
@@ -230,19 +274,21 @@ class MiniMqttSignaler {
     }
   }
 
-  private parsePackets(connectTimeout: number): void {
+  private parsePackets(): void {
     const parsed = parseMqttFrames(this.rxBuf);
     this.rxBuf = parsed.rest;
     if (parsed.protocolError) {
-      window.clearTimeout(connectTimeout);
       this.close();
-      this.onFail();
+      this.notifyFailOnce();
       return;
     }
     for (const { pktType, hdr, body } of parsed.packets) {
       if (pktType === 2) {
         // CONNACK
-        window.clearTimeout(connectTimeout);
+        if (this.connectTimer !== null) {
+          window.clearTimeout(this.connectTimer);
+          this.connectTimer = null;
+        }
         if (body.length >= 2 && body[1] === 0) {
           this.connected = true;
           this.ws?.send(this.buildSubscribePacket());
@@ -251,12 +297,16 @@ class MiniMqttSignaler {
               this.ws.send(new Uint8Array([0xc0, 0x00]));
             }
           }, 25000);
-          this.onReady();
+          // Wait for SUBACK (pktType === 9) before signaling ready; safety fallback after 1.1s
+          this.subackTimer = window.setTimeout(() => this.markSubscribed(), 1100);
         } else {
           this.close();
-          this.onFail();
+          this.notifyFailOnce();
           return;
         }
+      } else if (pktType === 9) {
+        // SUBACK: topic subscription is now live on the broker!
+        this.markSubscribed();
       } else if (pktType === 3) {
         // PUBLISH
         if (body.length >= 2) {
@@ -264,7 +314,7 @@ class MiniMqttSignaler {
           const qos = (hdr >> 1) & 0x03;
           const payloadStart = 2 + tLen + (qos > 0 ? 2 : 0);
           if (payloadStart <= body.length) {
-            this.onMessage(decodeUtf8(body.subarray(payloadStart)));
+            this.onMessage(decodeUtf8(body.subarray(payloadStart)), this);
           }
         }
       }
@@ -274,10 +324,8 @@ class MiniMqttSignaler {
   public close(): void {
     this.closed = true;
     this.connected = false;
-    if (this.pingTimer !== null) {
-      window.clearInterval(this.pingTimer);
-      this.pingTimer = null;
-    }
+    this.subscribed = false;
+    this.clearTimers();
     if (this.ws) {
       try {
         this.ws.close();
@@ -305,7 +353,8 @@ export interface P2PStatusSnapshot {
 /**
  * Native WebRTC Peer-to-Peer 1v1 Multiplayer Manager:
  * - Establishes REAL RTCPeerConnection + dual RTCDataChannels (`bf_1v1_fast` unreliable 30Hz + `bf_1v1_rel` reliable ordered)
- * - Short 6-char room code signaling via same-origin BroadcastChannel + zero-dependency MQTT-over-WSS multi-broker signaling
+ * - Short 6-char room code signaling via same-origin BroadcastChannel + parallel multi-broker WSS MQTT (ports 443/8084/8884/8081)
+ * - SUBACK-gated signaling + automatic offer/answer/ICE replay (eliminates missed-packet handshakes)
  * - Automatic symmetric-NAT MQTT relay fallback if strict firewalls block direct ICE on public internet
  * - Manual serverless Offer/Answer code tab (`BF1-...` / `BF2-...`) for zero-server offline / LAN / firewall play!
  */
@@ -322,12 +371,25 @@ export class P2PManager {
   private fastDc: RTCDataChannel | null = null;
   private relDc: RTCDataChannel | null = null;
   private bc: BroadcastChannel | null = null;
-  private mqtt: MiniMqttSignaler | null = null;
+  private mqttClients: MiniMqttSignaler[] = [];
+  private preferredMqtt: MiniMqttSignaler | null = null;
+  private failedBrokerCount = 0;
   private pendingIce: RTCIceCandidateInit[] = [];
+  private localIceCandidates: RTCIceCandidateInit[] = [];
+  private localOffer: RTCSessionDescriptionInit | null = null;
+  private localAnswer: RTCSessionDescriptionInit | null = null;
+  private remotePeerId: string | null = null;
+  private creatingOffer = false;
+  private creatingAnswer = false;
+  private lastOfferPushAt = 0;
+  private lastAnswerPushAt = 0;
+  private msgSeq = 0;
+  private seenFrameIds = new Set<string>();
   private helloTimer: number | null = null;
   private pingTimer: number | null = null;
   private fallbackTimer: number | null = null;
-  private offerSent = false;
+  private signalingCloseTimer: number | null = null;
+  private disconnectGraceTimer: number | null = null;
   private remotePeerSeen = false;
 
   public onStatusChange?: (snap: P2PStatusSnapshot) => void;
@@ -375,6 +437,13 @@ export class P2PManager {
     return this.state === 'connected' && this.transport !== 'none';
   }
 
+  private hasLiveMqtt(): boolean {
+    for (let i = 0; i < this.mqttClients.length; i++) {
+      if (this.mqttClients[i].subscribed) return true;
+    }
+    return false;
+  }
+
   private emitStatus(state: P2PConnState, statusText: string): void {
     this.state = state;
     this.statusText = statusText;
@@ -386,14 +455,28 @@ export class P2PManager {
     return host !== '127.0.0.1' && host !== 'localhost' && host !== '::1' && host !== '';
   }
 
+  private nextMid(): string {
+    return `${this.peerId.slice(3, 8)}_${++this.msgSeq}`;
+  }
+
+  private rememberFrameId(mid: string | undefined): boolean {
+    if (!mid) return true;
+    if (this.seenFrameIds.has(mid)) return false;
+    if (this.seenFrameIds.size >= 512) {
+      const oldest = this.seenFrameIds.values().next().value;
+      if (oldest !== undefined) this.seenFrameIds.delete(oldest);
+    }
+    this.seenFrameIds.add(mid);
+    return true;
+  }
+
   /** Creates a new 6-character P2P room as HOST (Team US) and listens for a Guest rival! */
   public hostRoom(customCode?: string): string {
     this.disconnect(false);
     const code = customCode ? P2PManager.sanitizeRoomCode(customCode) : P2PManager.generateRoomCode();
     this.role = 'host';
     this.roomCode = code;
-    this.offerSent = false;
-    this.remotePeerSeen = false;
+    this.resetHandshakeCaches();
     this.setupPeerConnection(true);
     this.openSignaling(code);
     this.emitStatus('waiting', `ROOM ${code} OPEN — WAITING FOR RIVAL...`);
@@ -410,13 +493,12 @@ export class P2PManager {
     this.disconnect(false);
     this.role = 'guest';
     this.roomCode = code;
-    this.offerSent = false;
-    this.remotePeerSeen = false;
+    this.resetHandshakeCaches();
     this.setupPeerConnection(false);
     this.openSignaling(code);
     this.emitStatus('connecting', `LOCATING ROOM ${code}...`);
 
-    // Periodically announce guest presence until host responds with WebRTC SDP offer!
+    // Periodically announce guest presence until host completes WebRTC handshake!
     const sendHello = () => {
       if (this.state === 'connected' || this.role !== 'guest') return;
       this.sendSignal({ sig: 'hello', from: this.peerId, role: 'guest' });
@@ -424,7 +506,7 @@ export class P2PManager {
     sendHello();
     this.helloTimer = window.setInterval(sendHello, 950);
 
-    // Symmetric-NAT fallback: if MQTT is live & WebRTC ICE fails after 8s, seamlessly promote to MQTT relay!
+    // Symmetric-NAT fallback: if MQTT is live & WebRTC ICE fails after 5.5s, seamlessly promote to MQTT relay!
     this.armRelayFallback();
     return true;
   }
@@ -434,13 +516,14 @@ export class P2PManager {
     this.disconnect(false);
     this.role = 'host';
     this.roomCode = 'DIRECT';
+    this.resetHandshakeCaches();
     this.setupPeerConnection(true);
     this.emitStatus('creating', 'GATHERING P2P ICE CANDIDATES...');
 
     const pc = this.pc!;
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
-    await this.waitForIceGathering(pc, 2200);
+    await this.waitForIceGathering(pc, 3200);
     const fullDesc = pc.localDescription!;
     const code = await compressCode('BF1', JSON.stringify({ type: fullDesc.type, sdp: fullDesc.sdp }));
     this.emitStatus('waiting', 'OFFER READY — SEND BF1 CODE TO RIVAL & PASTE THEIR BF2 ANSWER');
@@ -452,6 +535,7 @@ export class P2PManager {
     this.disconnect(false);
     this.role = 'guest';
     this.roomCode = 'DIRECT';
+    this.resetHandshakeCaches();
     this.setupPeerConnection(false);
     this.emitStatus('connecting', 'DECODING OFFER & GENERATING ANSWER...');
 
@@ -463,7 +547,7 @@ export class P2PManager {
     await pc.setRemoteDescription(offerDesc);
     const answer = await pc.createAnswer();
     await pc.setLocalDescription(answer);
-    await this.waitForIceGathering(pc, 2200);
+    await this.waitForIceGathering(pc, 3200);
     const fullAns = pc.localDescription!;
     const ansCode = await compressCode('BF2', JSON.stringify({ type: fullAns.type, sdp: fullAns.sdp }));
     this.emitStatus('waiting', 'ANSWER READY — SEND BF2 CODE BACK TO HOST TO LINK');
@@ -486,45 +570,130 @@ export class P2PManager {
     if (pc.iceGatheringState === 'complete') return Promise.resolve();
     return new Promise<void>((resolve) => {
       let done = false;
+      let srflxGraceTimer: number | null = null;
       const finish = () => {
         if (done) return;
         done = true;
         pc.removeEventListener('icegatheringstatechange', onState);
+        pc.removeEventListener('icecandidate', onCand);
         window.clearTimeout(timer);
+        if (srflxGraceTimer !== null) window.clearTimeout(srflxGraceTimer);
         resolve();
       };
       const onState = () => {
         if (pc.iceGatheringState === 'complete') finish();
       };
+      const onCand = (ev: RTCPeerConnectionIceEvent) => {
+        if (!ev.candidate) {
+          finish();
+          return;
+        }
+        if (ev.candidate.candidate.includes('typ srflx') && srflxGraceTimer === null) {
+          srflxGraceTimer = window.setTimeout(finish, 450);
+        }
+      };
       const timer = window.setTimeout(finish, timeoutMs);
       pc.addEventListener('icegatheringstatechange', onState);
+      pc.addEventListener('icecandidate', onCand);
     });
   }
 
-  private setupPeerConnection(isHost: boolean): void {
+  private resetHandshakeCaches(): void {
     this.pendingIce = [];
+    this.localIceCandidates = [];
+    this.localOffer = null;
+    this.localAnswer = null;
+    this.remotePeerId = null;
+    this.creatingOffer = false;
+    this.creatingAnswer = false;
+    this.lastOfferPushAt = 0;
+    this.lastAnswerPushAt = 0;
+    this.remotePeerSeen = false;
+    this.seenFrameIds.clear();
+  }
+
+  private closePeerConnectionOnly(): void {
+    if (this.fastDc) {
+      try {
+        this.fastDc.close();
+      } catch {
+        // ignore
+      }
+      this.fastDc = null;
+    }
+    if (this.relDc) {
+      try {
+        this.relDc.close();
+      } catch {
+        // ignore
+      }
+      this.relDc = null;
+    }
+    if (this.pc) {
+      try {
+        this.pc.close();
+      } catch {
+        // ignore
+      }
+      this.pc = null;
+    }
+  }
+
+  private setupPeerConnection(isHost: boolean): void {
+    this.closePeerConnectionOnly();
+    this.pendingIce = [];
+    this.localIceCandidates = [];
+    this.localOffer = null;
+    this.localAnswer = null;
     const pc = new RTCPeerConnection({ iceServers: this.shouldUsePublicMqtt() ? ICE_SERVERS : [] });
     this.pc = pc;
 
     pc.onicecandidate = (ev) => {
       if (ev.candidate && this.roomCode && this.roomCode !== 'DIRECT') {
+        const candJson = ev.candidate.toJSON();
+        if (this.localIceCandidates.length < 48) {
+          this.localIceCandidates.push(candJson);
+        }
         this.sendSignal({
           sig: 'ice',
           from: this.peerId,
           role: this.role,
-          candidate: ev.candidate.toJSON(),
+          candidate: candJson,
         });
       }
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      const ice = pc.iceConnectionState;
+      if (ice === 'failed' && this.state !== 'connected') {
+        this.tryPromoteToRelay();
+      } else if (ice === 'connected' || ice === 'completed') {
+        this.clearDisconnectGrace();
+      }
+    };
+
     pc.onconnectionstatechange = () => {
-      if (!this.pc) return;
+      if (this.pc !== pc) return;
       const st = pc.connectionState;
       if (st === 'connected') {
+        this.clearDisconnectGrace();
         this.onWebRtcEstablished();
-      } else if (st === 'failed' || st === 'disconnected' || st === 'closed') {
+      } else if (st === 'disconnected') {
+        // Transient Wi-Fi/NAT hiccup: allow 5s for ICE recovery before terminating the duel!
+        if (this.transport === 'webrtc' && this.disconnectGraceTimer === null) {
+          this.disconnectGraceTimer = window.setTimeout(() => {
+            this.disconnectGraceTimer = null;
+            if (this.pc === pc && pc.connectionState !== 'connected' && this.transport === 'webrtc') {
+              this.handlePeerLost();
+            }
+          }, 5000);
+        }
+      } else if (st === 'failed' || st === 'closed') {
         if (this.transport === 'webrtc') {
           this.handlePeerLost();
+        } else if (st === 'failed' && this.state !== 'connected') {
+          this.tryPromoteToRelay();
         }
       }
     };
@@ -539,6 +708,13 @@ export class P2PManager {
         const ch = ev.channel;
         this.bindDataChannel(ch, ch.label === 'bf_1v1_rel');
       };
+    }
+  }
+
+  private clearDisconnectGrace(): void {
+    if (this.disconnectGraceTimer !== null) {
+      window.clearTimeout(this.disconnectGraceTimer);
+      this.disconnectGraceTimer = null;
     }
   }
 
@@ -569,104 +745,202 @@ export class P2PManager {
     };
   }
 
+  private closeSignalingBackends(): void {
+    if (this.signalingCloseTimer !== null) {
+      window.clearTimeout(this.signalingCloseTimer);
+      this.signalingCloseTimer = null;
+    }
+    if (this.bc) {
+      try {
+        this.bc.close();
+      } catch {
+        // ignore
+      }
+      this.bc = null;
+    }
+    for (let i = 0; i < this.mqttClients.length; i++) {
+      this.mqttClients[i].close();
+    }
+    this.mqttClients = [];
+    this.preferredMqtt = null;
+  }
+
   private onWebRtcEstablished(): void {
     if (this.transport === 'webrtc' && this.state === 'connected') return;
     if (this.relDc?.readyState !== 'open') return;
     this.transport = 'webrtc';
     this.stopSignalingTimers();
-    // Close external MQTT broker once direct WebRTC DataChannel is established!
-    if (this.mqtt) {
-      this.mqtt.close();
-      this.mqtt = null;
-    }
-    if (this.bc) {
-      this.bc.close();
-      this.bc = null;
-    }
     this.startPingLoop();
     this.emitStatus('connected', `P2P DIRECT LINKED • ROOM ${this.roomCode}`);
     this.onPeerConnected?.();
+
+    // Keep signaling channels open briefly (4s or until first pong) so any trailing remote ICE / recovery clears!
+    if (this.signalingCloseTimer !== null) window.clearTimeout(this.signalingCloseTimer);
+    this.signalingCloseTimer = window.setTimeout(() => {
+      this.signalingCloseTimer = null;
+      if (this.transport === 'webrtc') {
+        this.closeSignalingBackends();
+      }
+    }, 4000);
+  }
+
+  private tryPromoteToRelay(): boolean {
+    if (this.state === 'connected' || !this.remotePeerSeen || !this.hasLiveMqtt()) return false;
+    this.transport = 'relay';
+    this.stopSignalingTimers();
+    this.startPingLoop();
+    this.emitStatus('connected', `P2P RELAY LINKED • ROOM ${this.roomCode}`);
+    this.onPeerConnected?.();
+    // Immediately notify peer over relay so both sides promote symmetrically
+    this.send({ type: 'ping', t: performance.now() }, false);
+    return true;
   }
 
   private armRelayFallback(): void {
     if (this.fallbackTimer !== null) window.clearTimeout(this.fallbackTimer);
     this.fallbackTimer = window.setTimeout(() => {
-      if (this.state !== 'connected' && this.remotePeerSeen && this.mqtt?.connected) {
-        this.transport = 'relay';
-        this.stopSignalingTimers();
-        this.startPingLoop();
-        this.emitStatus('connected', `P2P RELAY LINKED • ROOM ${this.roomCode}`);
-        this.onPeerConnected?.();
-      }
-    }, 8000);
+      this.fallbackTimer = null;
+      this.tryPromoteToRelay();
+    }, 5500);
   }
 
   private openSignaling(code: string): void {
+    this.closeSignalingBackends();
+    this.failedBrokerCount = 0;
+
     // 1. Same-origin BroadcastChannel (zero-latency real WebRTC signaling between browser tabs/contexts!)
     if (typeof BroadcastChannel !== 'undefined') {
       const bc = new BroadcastChannel(`bf_1v1_sig_${code}`);
       bc.onmessage = (ev) => {
         const frame = parseSignalFrame(ev.data);
-        if (frame) void this.handleSignalFrame(frame);
+        if (frame) void this.handleSignalFrame(frame, null);
       };
       this.bc = bc;
     }
 
-    // 2. Public MQTT-over-WSS multi-broker signaling (enabled automatically on github.io / public internet domains!)
+    // 2. Parallel Multi-Broker Public MQTT-over-WSS signaling (enabled on public non-localhost domains!)
     if (this.shouldUsePublicMqtt()) {
       const topic = `bf-iron-horizon/v1/1v1/${code}`;
-      const tryBroker = (idx: number) => {
-        if (idx >= MQTT_BROKERS.length || this.role === 'none' || this.transport === 'webrtc') return;
+      for (let idx = 0; idx < MQTT_BROKERS.length; idx++) {
+        const brokerUrl = MQTT_BROKERS[idx];
         const client = new MiniMqttSignaler(
-          MQTT_BROKERS[idx],
+          brokerUrl,
           topic,
           `${this.peerId}_${idx}`,
-          (txt) => {
+          (txt, srcClient) => {
             try {
               const frame = parseSignalFrame(JSON.parse(txt));
-              if (frame) void this.handleSignalFrame(frame);
+              if (frame) void this.handleSignalFrame(frame, srcClient);
             } catch {
               // ignore non-JSON
             }
           },
-          () => {
-            // Re-announce presence as soon as broker subscribes
+          (readyClient) => {
+            if (this.role === 'none' || this.transport === 'webrtc') {
+              readyClient.close();
+              return;
+            }
+            // As soon as SUBACK confirms our subscription on this broker, immediately announce / replay!
             if (this.role === 'guest' && this.state !== 'connected') {
               this.sendSignal({ sig: 'hello', from: this.peerId, role: 'guest' });
+            } else if (this.role === 'host' && this.localOffer && this.state !== 'connected') {
+              this.replayHostOfferAndIce(true);
             }
           },
           () => {
-            if (this.mqtt === client) {
-              this.mqtt = null;
-              tryBroker(idx + 1);
+            this.failedBrokerCount++;
+            if (
+              this.failedBrokerCount >= MQTT_BROKERS.length &&
+              !this.hasLiveMqtt() &&
+              this.state !== 'connected' &&
+              this.role !== 'none'
+            ) {
+              this.emitStatus(
+                'waiting',
+                `ROOM ${this.roomCode} — SIGNAL BROKERS BLOCKED; USE DIRECT CODE (BF1/BF2) TAB`
+              );
             }
           }
         );
-        this.mqtt = client;
+        this.mqttClients.push(client);
         client.connect();
-      };
-      tryBroker(0);
+      }
     }
   }
 
-  private sendSignal(frame: SignalFrame): void {
+  private sendSignal(frame: SignalFrame, preferWinningBrokerOnly = false): void {
+    const tagged: SignalFrame = frame.mid ? frame : { ...frame, mid: this.nextMid() };
     try {
-      this.bc?.postMessage(frame);
+      this.bc?.postMessage(tagged);
     } catch {
       // ignore
     }
-    if (this.mqtt?.connected) {
-      this.mqtt.publish(JSON.stringify(frame));
+    const serialized = JSON.stringify(tagged);
+    if (preferWinningBrokerOnly && this.preferredMqtt?.subscribed) {
+      this.preferredMqtt.publish(serialized);
+      return;
+    }
+    for (let i = 0; i < this.mqttClients.length; i++) {
+      const c = this.mqttClients[i];
+      if (c.subscribed) c.publish(serialized);
     }
   }
 
-  private async handleSignalFrame(frame: SignalFrame): Promise<void> {
+  private replayHostOfferAndIce(force = false): void {
+    if (!this.localOffer || this.role !== 'host' || this.transport === 'webrtc') return;
+    const now = performance.now();
+    if (!force && now - this.lastOfferPushAt < 950) return;
+    this.lastOfferPushAt = now;
+    this.sendSignal({
+      sig: 'offer',
+      from: this.peerId,
+      role: 'host',
+      sdp: this.localOffer,
+    });
+    for (let i = 0; i < this.localIceCandidates.length; i++) {
+      this.sendSignal({
+        sig: 'ice',
+        from: this.peerId,
+        role: 'host',
+        candidate: this.localIceCandidates[i],
+      });
+    }
+  }
+
+  private replayGuestAnswerAndIce(force = false): void {
+    if (!this.localAnswer || this.role !== 'guest' || this.transport === 'webrtc') return;
+    const now = performance.now();
+    if (!force && now - this.lastAnswerPushAt < 950) return;
+    this.lastAnswerPushAt = now;
+    this.sendSignal({
+      sig: 'answer',
+      from: this.peerId,
+      role: 'guest',
+      sdp: this.localAnswer,
+    });
+    for (let i = 0; i < this.localIceCandidates.length; i++) {
+      this.sendSignal({
+        sig: 'ice',
+        from: this.peerId,
+        role: 'guest',
+        candidate: this.localIceCandidates[i],
+      });
+    }
+  }
+
+  private async handleSignalFrame(frame: SignalFrame, srcBroker: MiniMqttSignaler | null): Promise<void> {
     if (!frame || frame.from === this.peerId) return;
+    if (!this.rememberFrameId(frame.mid)) return;
+
+    if (srcBroker && srcBroker.subscribed) {
+      this.preferredMqtt = srcBroker;
+    }
 
     if (frame.sig === 'relay' && frame.payload) {
+      this.remotePeerSeen = true;
       if (this.transport === 'relay') {
         this.handleIncomingGameMsg(frame.payload);
-      } else if (this.state !== 'connected' && this.mqtt?.connected) {
+      } else if (this.state !== 'connected' && this.hasLiveMqtt()) {
         this.transport = 'relay';
         this.stopSignalingTimers();
         this.startPingLoop();
@@ -677,38 +951,66 @@ export class P2PManager {
       return;
     }
 
+    if (this.transport === 'webrtc') return;
+
     const pc = this.pc;
     if (!pc) return;
     this.remotePeerSeen = true;
 
     try {
-      if (frame.sig === 'hello' && this.role === 'host' && !this.offerSent) {
-        this.offerSent = true;
-        this.emitStatus('connecting', `RIVAL FOUND — NEGOTIATING WEBRTC P2P...`);
+      if (frame.sig === 'hello' && this.role === 'host') {
+        // If a brand-new guest arrives after an incomplete handshake with another peer, reset PC cleanly!
+        if (this.remotePeerId && this.remotePeerId !== frame.from) {
+          this.setupPeerConnection(true);
+        }
+        this.remotePeerId = frame.from;
         this.armRelayFallback();
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        const ld = pc.localDescription!;
-        this.sendSignal({
-          sig: 'offer',
-          from: this.peerId,
-          role: 'host',
-          sdp: { type: ld.type, sdp: ld.sdp },
-        });
+
+        if (this.localOffer) {
+          // Guest missed initial offer/ICE or just finished SUBACK — replay cleanly!
+          this.replayHostOfferAndIce(false);
+          return;
+        }
+        if (this.creatingOffer) return;
+        this.creatingOffer = true;
+        try {
+          const activePc = this.pc;
+          if (!activePc || activePc.signalingState !== 'stable') return;
+          this.emitStatus('connecting', `RIVAL FOUND — NEGOTIATING WEBRTC P2P...`);
+          const offer = await activePc.createOffer();
+          if (this.pc !== activePc) return;
+          await activePc.setLocalDescription(offer);
+          const ld = activePc.localDescription;
+          if (!ld) return;
+          this.localOffer = { type: ld.type, sdp: ld.sdp };
+          this.replayHostOfferAndIce(true);
+        } finally {
+          this.creatingOffer = false;
+        }
       } else if (frame.sig === 'offer' && frame.sdp && this.role === 'guest') {
-        if (pc.signalingState !== 'stable') return;
-        this.emitStatus('connecting', `HOST FOUND — LINKING WEBRTC P2P...`);
-        await pc.setRemoteDescription(frame.sdp);
-        await this.flushPendingIce();
-        const answer = await pc.createAnswer();
-        await pc.setLocalDescription(answer);
-        const ld = pc.localDescription!;
-        this.sendSignal({
-          sig: 'answer',
-          from: this.peerId,
-          role: 'guest',
-          sdp: { type: ld.type, sdp: ld.sdp },
-        });
+        this.remotePeerId = frame.from;
+        if (this.localAnswer) {
+          // Host missed our answer — replay answer + cached ICE!
+          this.replayGuestAnswerAndIce(false);
+          return;
+        }
+        if (this.creatingAnswer || pc.signalingState !== 'stable') return;
+        this.creatingAnswer = true;
+        try {
+          this.emitStatus('connecting', `HOST FOUND — LINKING WEBRTC P2P...`);
+          await pc.setRemoteDescription(frame.sdp);
+          if (this.pc !== pc) return;
+          await this.flushPendingIce();
+          const answer = await pc.createAnswer();
+          if (this.pc !== pc) return;
+          await pc.setLocalDescription(answer);
+          const ld = pc.localDescription;
+          if (!ld) return;
+          this.localAnswer = { type: ld.type, sdp: ld.sdp };
+          this.replayGuestAnswerAndIce(true);
+        } finally {
+          this.creatingAnswer = false;
+        }
       } else if (frame.sig === 'answer' && frame.sdp && this.role === 'host') {
         if (pc.signalingState !== 'have-local-offer') return;
         await pc.setRemoteDescription(frame.sdp);
@@ -754,6 +1056,10 @@ export class P2PManager {
     }
     if (msg.type === 'pong') {
       this.rttMs = Math.max(1, Math.round(performance.now() - msg.t));
+      // Once WebRTC bidirectional ping/pong succeeds, we can safely close signaling brokers early
+      if (this.transport === 'webrtc' && this.signalingCloseTimer !== null) {
+        this.closeSignalingBackends();
+      }
       this.onStatusChange?.(this.getStatus());
       return;
     }
@@ -777,8 +1083,8 @@ export class P2PManager {
           // ignore transient buffer pressure on unreliable channel
         }
       }
-    } else if (this.transport === 'relay' && this.mqtt?.connected) {
-      this.sendSignal({ sig: 'relay', from: this.peerId, role: this.role, payload: msg });
+    } else if (this.transport === 'relay' && this.hasLiveMqtt()) {
+      this.sendSignal({ sig: 'relay', from: this.peerId, role: this.role, payload: msg }, true);
     }
   }
 
@@ -796,6 +1102,7 @@ export class P2PManager {
   private handlePeerLost(): void {
     if (this.state === 'disconnected' || this.state === 'idle') return;
     this.stopSignalingTimers();
+    this.clearDisconnectGrace();
     if (this.pingTimer !== null) {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
@@ -810,49 +1117,14 @@ export class P2PManager {
       this.send({ type: 'leave' }, true);
     }
     this.stopSignalingTimers();
+    this.clearDisconnectGrace();
     if (this.pingTimer !== null) {
       window.clearInterval(this.pingTimer);
       this.pingTimer = null;
     }
-    if (this.fastDc) {
-      try {
-        this.fastDc.close();
-      } catch {
-        // ignore
-      }
-      this.fastDc = null;
-    }
-    if (this.relDc) {
-      try {
-        this.relDc.close();
-      } catch {
-        // ignore
-      }
-      this.relDc = null;
-    }
-    if (this.pc) {
-      try {
-        this.pc.close();
-      } catch {
-        // ignore
-      }
-      this.pc = null;
-    }
-    if (this.bc) {
-      try {
-        this.bc.close();
-      } catch {
-        // ignore
-      }
-      this.bc = null;
-    }
-    if (this.mqtt) {
-      this.mqtt.close();
-      this.mqtt = null;
-    }
-    this.pendingIce = [];
-    this.offerSent = false;
-    this.remotePeerSeen = false;
+    this.closePeerConnectionOnly();
+    this.closeSignalingBackends();
+    this.resetHandshakeCaches();
     this.role = 'none';
     this.roomCode = '';
     this.transport = 'none';
