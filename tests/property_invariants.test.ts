@@ -484,14 +484,14 @@ test('Property: UTG-style direct FPV drone kinematics preserve pitch/bank/speed 
   assert.ok(turnSt.yaw > 1.5, `Expected positive yaw on right turn, got ${turnSt.yaw}`);
   assert.ok(turnSt.pitch > 0.4, `Expected climb pitch on negative mouse dmy, got ${turnSt.pitch}`);
   assert.ok(turnSt.roll < -0.1, `Expected negative right-bank roll, got ${turnSt.roll}`);
-  assert.ok(turnSt.speed > 44, `Expected W throttle to approach MAX_SPEED, got ${turnSt.speed}`);
+  assert.ok(turnSt.speed > 150, `Expected W throttle to approach MAX_SPEED (185 m/s), got ${turnSt.speed}`);
 
-  // Neutral throttle relaxation back toward DEFAULT_SPEED (32 m/s)
-  for (let i = 0; i < 120; i++) {
+  // Neutral throttle relaxation back toward DEFAULT_SPEED (105 m/s)
+  for (let i = 0; i < 160; i++) {
     stepPlayerFpvKinematics(turnSt, { dmx: 0, dmy: 0, keyTurn: 0, up: false, down: false, invY: 1 }, 0.025);
   }
   assert.ok(
-    Math.abs(turnSt.speed - FPV_DRONE_LIMITS.DEFAULT_SPEED) < 0.6,
+    Math.abs(turnSt.speed - FPV_DRONE_LIMITS.DEFAULT_SPEED) < 1.2,
     `Expected neutral speed to relax to ${FPV_DRONE_LIMITS.DEFAULT_SPEED}, got ${turnSt.speed}`
   );
   assert.ok(Math.abs(turnSt.roll) < 0.02, `Expected wings to level after stopping turn, got ${turnSt.roll}`);

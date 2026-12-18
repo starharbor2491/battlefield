@@ -2434,9 +2434,9 @@ export class HUDController {
     this.setToggle(e.aimLockBanner, 'in-optic', tankOpticOn);
     if (showAimLock) {
       const aimHint = fpvDroneOn
-        ? 'CLICK TO LOCK AIM  •  [MOUSE] STEER  •  [W/S] SPEED  •  [A/D] YAW  •  [LMB/SPACE] DETONATE  •  [RMB/E] ABORT'
+        ? 'CLICK TO LOCK AIM  •  [MOUSE] STEER  •  [W/S] SPEED  •  [C] 3P/1P  •  [ALT] 360°  •  [LMB/SPACE] DETONATE  •  [RMB/E] ABORT'
         : v?.type === 'drone_carrier'
-        ? 'CLICK TO LOCK AIM  •  [LMB] PILOT FPV  •  [RMB] 3X FPV SALVO  •  [C] 1P/3P  •  [T] FLIR'
+        ? 'CLICK TO LOCK AIM  •  [LMB] PILOT FPV  •  [RMB] PILOT 3X SWARM  •  [C] 1P/3P  •  [T] FLIR'
         : v?.type === 'tank'
         ? 'CLICK SCREEN TO LOCK AIM  •  [C] 1P/3P  •  [T] FLIR  •  [ALT] 360°  •  [SCROLL] ZOOM'
         : v?.type === 'jet'
@@ -2446,7 +2446,7 @@ export class HUDController {
         : v?.type === 'submarine'
         ? 'CLICK TO LOCK AIM  •  [SHIFT/CTRL] ASCEND/DIVE  •  [C] PERISCOPE  •  [LMB] TORP  •  [RMB] VLS'
         : v?.type === 'drone_mothership'
-        ? 'CLICK TO LOCK AIM  •  [LMB] PILOT CLUSTER SWARM  •  [RMB] 10X MEGA SWARM  •  [C] 1P FCS  •  [T] FLIR'
+        ? 'CLICK TO LOCK AIM  •  [LMB] PILOT 6X SWARM  •  [RMB] PILOT 10X MEGA  •  [C] 1P FCS  •  [T] FLIR'
         : v?.type === 'warship'
         ? `CLICK TO LOCK AIM  •  [LMB] ${v.homeTeam === 'RU' ? '100MM' : '127MM'}  •  [RMB] CIWS  •  [C] 1P FCS  •  [T] FLIR  •  [ALT] 360°`
         : v?.type === 'patrol_boat'
@@ -2718,8 +2718,8 @@ export class HUDController {
       if (isDroneCarrier) {
         this.setText(e.tankOpticTitle, isRuVeh ? 'TYPHOON FPV // DRONE FCS' : 'M-SHORAD FPV // DRONE FCS');
         this.setText(e.tankOpticShellLbl, 'FPV KAMIKAZE DRONE');
-        this.setText(e.tankOpticCoaxLbl, '3X FPV SALVO');
-        this.setText(e.tankOpticCtrlHint, '[LMB] PILOT FPV • [RMB] 3X SALVO');
+        this.setText(e.tankOpticCoaxLbl, '3X FPV SWARM');
+        this.setText(e.tankOpticCtrlHint, '[LMB] PILOT FPV • [RMB] PILOT 3X');
       } else {
         this.setText(e.tankOpticTitle, isRuVeh ? 'T-90AM // FCS' : 'M1A2 ABRAMS // FCS');
         this.setText(e.tankOpticShellLbl, `${shellCal} APFSDS-T`);
@@ -2803,10 +2803,10 @@ export class HUDController {
       if (this.lastTankLmbCal !== shellCal) {
         this.lastTankLmbCal = shellCal;
         e.tank3pLmbHint.innerHTML = `<b>LMB</b> ${shellCal}`;
-        e.tank3pRmbHint.innerHTML = isDroneCarrier ? '<b>RMB</b> 3X SALVO' : '<b>RMB</b> COAX';
+        e.tank3pRmbHint.innerHTML = isDroneCarrier ? '<b>RMB</b> PILOT 3X' : '<b>RMB</b> COAX';
       }
       this.setText(e.tank3pShellLbl, isDroneCarrier ? 'FPV KAMIKAZE DRONE' : `${shellCal} APFSDS-T`);
-      this.setText(e.tank3pCoaxLbl, isDroneCarrier ? '3X FPV SALVO' : '7.62 COAX');
+      this.setText(e.tank3pCoaxLbl, isDroneCarrier ? '3X FPV SWARM' : '7.62 COAX');
 
       const ringOff = ((1 - reloadFrac) * 175.93).toFixed(1);
       if (ringOff !== this.lastTank3pRingOff) {
@@ -2971,7 +2971,7 @@ export class HUDController {
             '<span><b>WASD</b> HELM</span><span><b>SHIFT/CTRL</b> DIVE</span><span><b>LMB</b> TORP</span><span><b>RMB</b> VLS</span><span><b>C</b> SCOPE</span><span><b>T</b> FLIR</span><span><b>X</b> DECOY</span><span><b>E</b> EXIT</span>';
         } else if (isMothership) {
           e.navalCtrlBar.innerHTML =
-            '<span><b>WASD</b> HELM</span><span><b>LMB</b> PILOT SWARM</span><span><b>RMB</b> 10X MEGA SWARM</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>';
+            '<span><b>WASD</b> HELM</span><span><b>LMB</b> PILOT 6X</span><span><b>RMB</b> PILOT 10X MEGA</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>';
         } else {
           e.navalCtrlBar.innerHTML = `<span><b>WASD</b> HELM</span><span><b>LMB</b> ${isRu ? '100MM' : '127MM'}</span><span><b>RMB</b> CIWS</span><span><b>C</b> 1P/3P</span><span><b>T</b> FLIR</span><span><b>ALT</b> 360°</span><span><b>SCROLL</b> ZOOM</span><span><b>X</b> SMOKE</span><span><b>E</b> EXIT</span>`;
         }
@@ -3210,27 +3210,31 @@ export class HUDController {
         }
       } else if (t) {
         const totalDrones = t.wingmenAlive + 1;
-        this.setText(
-          e.fpvLinkTag,
-          t.isClusterSwarm
+        const linkLabel =
+          t.isClusterSwarm && totalDrones >= 7
+            ? `MEGA CLUSTER SWARM (${totalDrones}X) // LIVE LINK`
+            : t.isClusterSwarm
             ? `FPV CLUSTER SWARM (${totalDrones}X) // LIVE LINK`
-            : 'FPV KAMIKAZE // LIVE LINK'
-        );
+            : totalDrones > 1
+            ? `${totalDrones}X FPV STRIKE FORMATION // LIVE LINK`
+            : 'FPV KAMIKAZE // LIVE LINK';
+        this.setText(e.fpvLinkTag, linkLabel);
+        const camTag = player.fpvThirdPerson ? '3P CHASE [C]' : '1P FPV [C]';
         this.setText(
           e.fpvModePill,
           player.isFreeLooking
-            ? '360° FREE-LOOK [ALT]'
+            ? '360° ORBIT [ALT]'
             : t.phase === 'launch'
             ? 'LAUNCHING // CLIMB'
-            : t.isClusterSwarm
-            ? `SWARM LEAD (${totalDrones}X) — [LMB] DETONATE`
-            : 'LIVE FPV — [LMB] DETONATE'
+            : totalDrones > 1
+            ? `${camTag} • SWARM (${totalDrones}X) — [LMB] DETONATE`
+            : `${camTag} — [LMB] DETONATE`
         );
         this.setText(e.fpvSpd, `${Math.round(t.speedKmh)} KM/H`);
         this.setText(e.fpvAlt, `${Math.max(0, Math.round(t.altM))} M`);
         const rngM = Math.round(Vector3.Distance(v.position, t.pos));
         this.setText(e.fpvRng, `${rngM} M`);
-        if (t.isClusterSwarm) {
+        if (t.isClusterSwarm || t.wingmenAlive > 0) {
           this.setText(e.fpvExtraLbl, 'SWARM');
           this.setText(e.fpvExtraVal, `${totalDrones} ACTIVE`);
         } else {

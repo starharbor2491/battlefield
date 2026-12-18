@@ -691,9 +691,9 @@ export class NavalMeshBuilder {
   }
 
   private buildVesselFromGLB(
-    modelKey: 'boat_patrol' | 'warship' | 'submarine',
+    modelKey: 'boat_patrol' | 'warship' | 'drone_mothership' | 'submarine',
     id: string,
-    type: 'patrol_boat' | 'warship' | 'submarine',
+    type: 'patrol_boat' | 'warship' | 'drone_mothership' | 'submarine',
     homeTeam: Team,
     root: TransformNode,
     navalWakeMat: Material
@@ -701,7 +701,8 @@ export class NavalMeshBuilder {
     const inst = this.assets.instantiate(modelKey, `${id}_glb`, true);
     if (!inst) return null;
 
-    const targetLength = type === 'warship' ? 32.0 : type === 'submarine' ? 24.0 : 12.6;
+    const targetLength =
+      type === 'drone_mothership' ? 35.0 : type === 'warship' ? 32.0 : type === 'submarine' ? 24.0 : 12.6;
     const norm = this.assets.normalizeTransform(inst.root, {
       targetLength,
       rotY: VERIFIED_MODEL_ROTY[modelKey] ?? 0,
@@ -709,13 +710,15 @@ export class NavalMeshBuilder {
     });
     inst.root.parent = root;
 
-    // Position waterline draft cleanly at keel/chine depth so patrol boats, warships & surfaced subs float proudly above ocean swells!
+    // Position waterline draft cleanly at keel/chine depth so patrol boats, warships, carriers & surfaced subs float proudly above ocean swells!
     // (Avoid using raw beamVerts.maxY, which hits patrol boat bridge rails & submarine sail diving planes and sinks the hull underwater!)
     const halfBeam = norm.size.x * 0.5;
     const halfLen = norm.size.z * 0.5;
     const draftOffset =
       type === 'submarine'
         ? -Math.min(2.15, norm.size.y * 0.22)
+        : type === 'drone_mothership'
+        ? -Math.min(1.05, norm.size.y * 0.14)
         : type === 'warship'
         ? -Math.min(1.10, norm.size.y * 0.11)
         : -Math.min(0.58, norm.size.y * 0.11);
@@ -737,17 +740,33 @@ export class NavalMeshBuilder {
         : new Color3(0.72, 0.76, 0.82);
 
     let hullIdx = 0;
+    const mothershipTex = type === 'drone_mothership' ? this.getNavalHullTexture(homeTeam) : null;
     for (const m of inst.meshes) {
       if (m.getTotalVertices() === 0) continue;
+      const origName = m.name.toLowerCase();
       m.name = `${id}_glb_hull_${hullIdx++}`;
       m.receiveShadows = true;
       m.isPickable = true;
       if (m.material instanceof PBRMaterial) {
         const pm = m.material;
         const base = pm.albedoColor ?? Color3.White();
-        pm.albedoColor = new Color3(base.r * teamTint.r, base.g * teamTint.g, base.b * teamTint.b);
-        pm.metallic = Math.min(pm.metallic ?? 0.28, 0.44);
-        pm.roughness = Math.max(pm.roughness ?? 0.54, 0.44);
+        if (type === 'drone_mothership' && !pm.albedoTexture) {
+          if (origName.includes('mark')) {
+            pm.albedoColor = new Color3(0.88, 0.84, 0.68);
+            pm.metallic = 0.08;
+            pm.roughness = 0.72;
+          } else {
+            if (mothershipTex) pm.albedoTexture = mothershipTex;
+            pm.albedoColor =
+              homeTeam === 'US' ? new Color3(0.46, 0.50, 0.55) : new Color3(0.32, 0.37, 0.44);
+            pm.metallic = 0.24;
+            pm.roughness = 0.68;
+          }
+        } else {
+          pm.albedoColor = new Color3(base.r * teamTint.r, base.g * teamTint.g, base.b * teamTint.b);
+          pm.metallic = Math.min(pm.metallic ?? 0.28, 0.44);
+          pm.roughness = Math.max(pm.roughness ?? 0.54, 0.44);
+        }
         pm.environmentIntensity = 0.88;
         pm.backFaceCulling = false;
         if (type === 'submarine') {
@@ -781,7 +800,7 @@ export class NavalMeshBuilder {
     );
     const mastTop = this.sampleAssetVertices(
       inst.root,
-      (x, y) => Math.abs(x) < halfBeam * 0.45 && y > norm.size.y * 0.84
+      (x, y) => (type === 'drone_mothership' || Math.abs(x) < halfBeam * 0.45) && y > norm.size.y * 0.84
     );
     const sailTop = this.sampleAssetVertices(
       inst.root,
@@ -826,7 +845,7 @@ export class NavalMeshBuilder {
       rMerged.parent = radarNode;
       savedMaterials.set(rMerged, accentMat);
       allMeshes.push(rMerged);
-    } else if (type === 'warship') {
+    } else if (type === 'warship' || type === 'drone_mothership') {
       const radY = mastTop.count > 0 ? mastTop.maxY + draftOffset + 0.02 : norm.size.y + draftOffset;
       radarNode = new TransformNode(`${id}_radar_mast`, this.scene);
       radarNode.position.set(mastTop.avgX, radY, mastTop.avgZ);
@@ -862,7 +881,9 @@ export class NavalMeshBuilder {
 
     const wakeMesh = MeshBuilder.CreateGround(
       `${id}_wake`,
-      type === 'warship'
+      type === 'drone_mothership'
+        ? { width: 14.5, height: 30.0 }
+        : type === 'warship'
         ? { width: 13.0, height: 28.0 }
         : type === 'submarine'
         ? { width: 6.8, height: 18.0 }
@@ -872,7 +893,13 @@ export class NavalMeshBuilder {
     wakeMesh.position.set(
       0,
       0.10,
-      type === 'warship' ? -halfLen - 9.5 : type === 'submarine' ? -halfLen - 6.8 : -halfLen - 5.2
+      type === 'drone_mothership'
+        ? -halfLen - 10.5
+        : type === 'warship'
+        ? -halfLen - 9.5
+        : type === 'submarine'
+        ? -halfLen - 6.8
+        : -halfLen - 5.2
     );
     wakeMesh.material = navalWakeMat;
     wakeMesh.parent = root;
@@ -897,13 +924,17 @@ export class NavalMeshBuilder {
     root: TransformNode,
     navalWakeMat: Material
   ): NavalBuildResult {
-    if (type !== 'drone_mothership') {
-      const modelKey =
-        type === 'patrol_boat' ? 'boat_patrol' : type === 'warship' ? 'warship' : 'submarine';
-      if (this.assets.has(modelKey)) {
-        const glbResult = this.buildVesselFromGLB(modelKey, id, type, homeTeam, root, navalWakeMat);
-        if (glbResult) return glbResult;
-      }
+    const modelKey =
+      type === 'patrol_boat'
+        ? 'boat_patrol'
+        : type === 'warship'
+        ? 'warship'
+        : type === 'drone_mothership'
+        ? 'drone_mothership'
+        : 'submarine';
+    if (this.assets.has(modelKey)) {
+      const glbResult = this.buildVesselFromGLB(modelKey, id, type, homeTeam, root, navalWakeMat);
+      if (glbResult) return glbResult;
     }
 
     const savedMaterials = new Map<AbstractMesh, Material | null>();

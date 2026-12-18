@@ -212,13 +212,15 @@ export class PlayerController {
 
   // UTG-style direct player FPV drone steering & post-detonation hold-cam state
   public isFpvDroneActive = false;
+  public fpvThirdPerson = true;
   public fpvHoldCamTimer = 0;
   public fpvHoldCamIsCluster = false;
   public fpvDroneTelemetry: PlayerFpvTelemetry | null = null;
+  private fpvChaseDist = 1.0;
   private fpvMouseDx = 0;
   private fpvMouseDy = 0;
-  private fpvFreeLookYaw = 0;
-  private fpvFreeLookPitch = 0;
+  public fpvFreeLookYaw = 0;
+  public fpvFreeLookPitch = 0;
   private fpvLaunchGraceTimer = 0;
   private fpvDetonateQueued = false;
   private fpvAbortQueued = false;
@@ -226,7 +228,6 @@ export class PlayerController {
   private readonly fpvHoldPos = new Vector3();
   private readonly fpvHoldLookAt = new Vector3();
   private readonly tmpFpvQuat = new Quaternion();
-  private readonly tmpFpvFreeQuat = new Quaternion();
   private readonly tmpFpvInput: PlayerFpvControlInput = {
     dmx: 0,
     dmy: 0,
@@ -489,12 +490,35 @@ export class PlayerController {
     if (!t) return;
     this.isFpvDroneActive = true;
     this.fpvDroneTelemetry = t;
-    this.fpvLaunchGraceTimer = 0.55;
+    this.fpvLaunchGraceTimer = FPV_DRONE_LIMITS.LAUNCH_PHASE_SEC;
     this.fpvMouseDx = 0;
     this.fpvMouseDy = 0;
     this.fpvFreeLookYaw = 0;
     this.fpvFreeLookPitch = 0;
+    this.ballistics.setPlayerFpvMeshVisible(this.fpvThirdPerson || this.isFreeLooking);
     this.syncCameraTransformImmediate();
+  }
+
+  /** Toggles between 3P 360° Chase Camera (real quadcopter visible) and 1P Nose FPV Goggles. */
+  public setFpvThirdPerson(on: boolean): void {
+    this.fpvThirdPerson = on;
+    if (this.isFpvDroneActive) {
+      this.ballistics.setPlayerFpvMeshVisible(this.fpvThirdPerson || this.isFreeLooking);
+      this.syncCameraTransformImmediate();
+    }
+  }
+
+  /** Sets 360° FPV free-look orbit angles directly for deterministic verification & camera staging. */
+  public setFpvFreeLook(yaw: number, pitch: number, active: boolean): void {
+    if (active) this.keys.add('AltLeft');
+    else this.keys.delete('AltLeft');
+    this.isFreeLooking = active;
+    this.fpvFreeLookYaw = wrapAnglePi(yaw);
+    this.fpvFreeLookPitch = Math.max(-1.42, Math.min(1.42, pitch));
+    if (this.isFpvDroneActive) {
+      this.ballistics.setPlayerFpvMeshVisible(this.fpvThirdPerson || this.isFreeLooking);
+      this.syncCameraTransformImmediate();
+    }
   }
 
   /** Injects synthetic mouse/throttle/detonate/abort input into active player FPV drone for deterministic testing. */
@@ -606,6 +630,14 @@ export class PlayerController {
     if (Math.abs(clamped) < 0.01) return;
     const zoomMul = Math.exp(-clamped * 0.0022);
 
+    if (this.isFpvDroneActive) {
+      if (this.fpvThirdPerson || this.isFreeLooking) {
+        const distMul = Math.exp(clamped * 0.0018);
+        this.fpvChaseDist = Math.max(0.55, Math.min(2.2, this.fpvChaseDist * distMul));
+      }
+      return;
+    }
+
     if (!this.currentVehicle) {
       const def = this.getActiveWeapon();
       if (this.isAds && def.isScoped) {
@@ -662,11 +694,9 @@ export class PlayerController {
         e.preventDefault();
       }
 
-      // Engage UTG-style 360° Alt Free-Look Orbit around any vehicle (or inside FPV drone goggles!) without disturbing attitude!
+      // Engage UTG-style 360° Alt Free-Look Orbit around any vehicle or FPV drone without disturbing attitude!
       if ((e.code === 'AltLeft' || e.code === 'AltRight') && this.currentVehicle && !this.isFreeLooking) {
         if (this.isFpvDroneActive) {
-          this.fpvFreeLookYaw = 0;
-          this.fpvFreeLookPitch = 0;
           this.fpvMouseDx = 0;
           this.fpvMouseDy = 0;
         } else {
@@ -682,10 +712,10 @@ export class PlayerController {
 
       // Keyboard zoom fallback (= / ] zoom in, - / [ zoom out) for players without a scroll wheel
       if (e.code === 'Equal' || e.code === 'BracketRight') {
-        if (!this.isFpvDroneActive && this.fpvHoldCamTimer <= 0) this.adjustScrollZoom(-110);
+        if (this.fpvHoldCamTimer <= 0) this.adjustScrollZoom(-110);
         return;
       } else if (e.code === 'Minus' || e.code === 'BracketLeft') {
-        if (!this.isFpvDroneActive && this.fpvHoldCamTimer <= 0) this.adjustScrollZoom(110);
+        if (this.fpvHoldCamTimer <= 0) this.adjustScrollZoom(110);
         return;
       }
 
@@ -693,7 +723,9 @@ export class PlayerController {
       if (e.repeat) return;
 
       if (this.isFpvDroneActive || this.fpvHoldCamTimer > 0) {
-        if (e.code === 'KeyE') {
+        if (e.code === 'KeyC' && this.isFpvDroneActive) {
+          this.setFpvThirdPerson(!this.fpvThirdPerson);
+        } else if (e.code === 'KeyE') {
           this.fpvAbortQueued = true;
         } else if (e.code === 'Space') {
           this.fpvDetonateQueued = true;
@@ -2627,6 +2659,14 @@ export class PlayerController {
       if (liveFpv) {
         this.isFpvDroneActive = true;
         this.fpvLaunchGraceTimer = Math.max(0, this.fpvLaunchGraceTimer - dt);
+        this.ballistics.setPlayerFpvMeshVisible(this.fpvThirdPerson || this.isFreeLooking);
+        if (!this.isFreeLooking) {
+          const rec = 1 - Math.exp(-9.0 * dt);
+          this.fpvFreeLookYaw *= 1 - rec;
+          this.fpvFreeLookPitch *= 1 - rec;
+          if (Math.abs(this.fpvFreeLookYaw) < 0.001) this.fpvFreeLookYaw = 0;
+          if (Math.abs(this.fpvFreeLookPitch) < 0.001) this.fpvFreeLookPitch = 0;
+        }
         const keyTurn =
           (this.keys.has('KeyD') || this.keys.has('ArrowRight') ? 1 : 0) -
           (this.keys.has('KeyA') || this.keys.has('ArrowLeft') ? 1 : 0);
@@ -2872,6 +2912,12 @@ export class PlayerController {
           if (firedSec) {
             this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
             this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, true);
+            if (
+              (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
+              this.ballistics.hasActivePlayerFpvDrone()
+            ) {
+              this.activatePlayerFpvLink();
+            }
           }
         }
       }
@@ -3342,9 +3388,35 @@ export class PlayerController {
         return;
       }
 
-      // 2) UTG Live Direct-Steered FPV Drone Nose Camera (95° wide goggle lens + responsive bank roll + Alt 360° free-look!)
+      // 2) Live Direct-Steered FPV Drone Camera: 3P 360° Chase/Orbit (real quadcopter + swarm visible!) OR 1P Nose FPV Goggles [C]
       if (this.isFpvDroneActive && this.fpvDroneTelemetry) {
         const t = this.fpvDroneTelemetry;
+        const speedRatio = Math.min(1, t.speedMps / FPV_DRONE_LIMITS.MAX_SPEED);
+        if (this.fpvThirdPerson || this.isFreeLooking) {
+          (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+          this.camera.upVector.set(0, 1, 0);
+          const camYaw = t.yaw + this.fpvFreeLookYaw;
+          const camPitchUp = Math.max(-1.38, Math.min(1.38, t.pitch - this.fpvFreeLookPitch));
+          const cP = Math.cos(camPitchUp);
+          const fx = Math.sin(camYaw) * cP;
+          const fy = Math.sin(camPitchUp);
+          const fz = Math.cos(camYaw) * cP;
+          const chaseDist = 3.05 * this.fpvChaseDist;
+          const cx = t.pos.x - fx * chaseDist + shakeX * 0.16;
+          const cz = t.pos.z - fz * chaseDist;
+          const floorY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(cx, cz)) + 0.85;
+          const cy = Math.max(floorY, t.pos.y - fy * chaseDist + 0.82 * this.fpvChaseDist + shakeY * 0.16);
+          this.camera.position.set(cx, cy, cz);
+          if (this.isFreeLooking) {
+            this.tmpCamTarget.set(t.pos.x, t.pos.y + 0.08, t.pos.z);
+          } else {
+            this.tmpCamTarget.set(t.pos.x + fx * 14, t.pos.y + fy * 14 + 0.12, t.pos.z + fz * 14);
+          }
+          this.camera.setTarget(this.tmpCamTarget);
+          const chaseFovRad = ((84 + speedRatio * 14) * Math.PI) / 180;
+          this.camera.fov += (chaseFovRad - this.camera.fov) * Math.min(1, dt * 14);
+          return;
+        }
         const cp = Math.cos(t.pitch);
         const fx = Math.sin(t.yaw) * cp;
         const fy = Math.sin(t.pitch);
@@ -3355,16 +3427,12 @@ export class PlayerController {
           t.pos.z + fz * 0.45
         );
         Quaternion.RotationYawPitchRollToRef(t.yaw, -t.pitch, t.roll, this.tmpFpvQuat);
-        if (this.isFreeLooking) {
-          Quaternion.RotationYawPitchRollToRef(this.fpvFreeLookYaw, this.fpvFreeLookPitch, 0, this.tmpFpvFreeQuat);
-          this.tmpFpvQuat.multiplyInPlace(this.tmpFpvFreeQuat);
-        }
         if (!this.camera.rotationQuaternion) {
           this.camera.rotationQuaternion = this.tmpFpvQuat.clone();
         } else {
           this.camera.rotationQuaternion.copyFrom(this.tmpFpvQuat);
         }
-        const fpvFovRad = (95 * Math.PI) / 180;
+        const fpvFovRad = ((94 + speedRatio * 12) * Math.PI) / 180;
         this.camera.fov += (fpvFovRad - this.camera.fov) * Math.min(1, dt * 16);
         return;
       }

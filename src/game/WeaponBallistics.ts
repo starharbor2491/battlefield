@@ -10,7 +10,7 @@ import {
   TransformNode,
   Vector3,
 } from './babylon';
-import { AssetManager } from './AssetManager';
+import { AssetManager, VERIFIED_MODEL_ROTY } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
   FPV_DRONE_LIMITS,
@@ -904,50 +904,64 @@ export class WeaponBallistics {
     }
 
     if (kind === 'fpv_drone') {
-      // Tactical Kamikaze FPV Quadcopter (carbon-fiber X-frame, 4 spinning rotor discs, underslung PG-7V warhead, glowing armed LED!)
-      const body = MeshBuilder.CreateBox(`fpv_body_${seq}`, { width: 0.26, height: 0.12, depth: 0.40 }, this.scene);
-      body.position.set(0, 0.04, 0);
-      const armA = MeshBuilder.CreateBox(`fpv_armA_${seq}`, { width: 1.08, height: 0.04, depth: 0.065 }, this.scene);
-      armA.rotation.y = Math.PI * 0.25;
-      armA.position.y = 0.05;
-      const armB = MeshBuilder.CreateBox(`fpv_armB_${seq}`, { width: 1.08, height: 0.04, depth: 0.065 }, this.scene);
-      armB.rotation.y = -Math.PI * 0.25;
-      armB.position.y = 0.05;
-      const camPod = MeshBuilder.CreateBox(`fpv_cam_${seq}`, { width: 0.12, height: 0.10, depth: 0.12 }, this.scene);
-      camPod.position.set(0, 0.11, 0.22);
-      const frameParts: Mesh[] = [body, armA, armB, camPod];
-      const rotorParts: Mesh[] = [];
-      const motorOffsets: [number, number][] = [
-        [-0.38, 0.38],
-        [0.38, 0.38],
-        [-0.38, -0.38],
-        [0.38, -0.38],
-      ];
-      for (let r = 0; r < motorOffsets.length; r++) {
-        const [mx, mz] = motorOffsets[r];
-        const bell = MeshBuilder.CreateCylinder(`fpv_mot_${seq}_${r}`, { diameter: 0.08, height: 0.09, tessellation: 8 }, this.scene);
-        bell.position.set(mx, 0.09, mz);
-        frameParts.push(bell);
-        const disc = MeshBuilder.CreateCylinder(`fpv_rot_${seq}_${r}`, { diameter: 0.42, height: 0.012, tessellation: 12 }, this.scene);
-        disc.position.set(mx, 0.145, mz);
-        rotorParts.push(disc);
+      // Real 3D S9 Quadcopter GLB + underslung PG-7V warhead & armed tactical LED beacon (graceful procedural fallback)
+      const dInst = this.assets.instantiate('fpv_drone', `pool_fpv_glb_${seq}`, false);
+      if (dInst) {
+        this.assets.normalizeTransform(dInst.root, {
+          targetLength: 1.28,
+          rotY: VERIFIED_MODEL_ROTY.fpv_drone ?? 0,
+          groundAtZero: false,
+        });
+        dInst.root.parent = pivot;
+        for (const dm of dInst.meshes) {
+          dm.isPickable = false;
+          dm.alwaysSelectAsActiveMesh = true;
+        }
+      } else {
+        const body = MeshBuilder.CreateBox(`fpv_body_${seq}`, { width: 0.26, height: 0.12, depth: 0.40 }, this.scene);
+        body.position.set(0, 0.04, 0);
+        const armA = MeshBuilder.CreateBox(`fpv_armA_${seq}`, { width: 1.08, height: 0.04, depth: 0.065 }, this.scene);
+        armA.rotation.y = Math.PI * 0.25;
+        armA.position.y = 0.05;
+        const armB = MeshBuilder.CreateBox(`fpv_armB_${seq}`, { width: 1.08, height: 0.04, depth: 0.065 }, this.scene);
+        armB.rotation.y = -Math.PI * 0.25;
+        armB.position.y = 0.05;
+        const camPod = MeshBuilder.CreateBox(`fpv_cam_${seq}`, { width: 0.12, height: 0.10, depth: 0.12 }, this.scene);
+        camPod.position.set(0, 0.11, 0.22);
+        const frameParts: Mesh[] = [body, armA, armB, camPod];
+        const rotorParts: Mesh[] = [];
+        const motorOffsets: [number, number][] = [
+          [-0.38, 0.38],
+          [0.38, 0.38],
+          [-0.38, -0.38],
+          [0.38, -0.38],
+        ];
+        for (let r = 0; r < motorOffsets.length; r++) {
+          const [mx, mz] = motorOffsets[r];
+          const bell = MeshBuilder.CreateCylinder(`fpv_mot_${seq}_${r}`, { diameter: 0.08, height: 0.09, tessellation: 8 }, this.scene);
+          bell.position.set(mx, 0.09, mz);
+          frameParts.push(bell);
+          const disc = MeshBuilder.CreateCylinder(`fpv_rot_${seq}_${r}`, { diameter: 0.42, height: 0.012, tessellation: 12 }, this.scene);
+          disc.position.set(mx, 0.145, mz);
+          rotorParts.push(disc);
+        }
+        this.createMergedPart(`pool_fpv_frame_${seq}`, frameParts, this.fpvFrameMat, pivot);
+        this.createMergedPart(`pool_fpv_rotors_${seq}`, rotorParts, this.fpvRotorMat, pivot);
       }
-      this.createMergedPart(`pool_fpv_frame_${seq}`, frameParts, this.fpvFrameMat, pivot);
-      this.createMergedPart(`pool_fpv_rotors_${seq}`, rotorParts, this.fpvRotorMat, pivot);
 
-      // Underslung HEAT/HE warhead strapped beneath quadcopter belly pointing +Z
+      // Compact HEAT/HE warhead strapped flush beneath quadcopter belly pointing +Z
       const warhead = MeshBuilder.CreateCylinder(
         `fpv_wh_${seq}`,
-        { diameterTop: 0.04, diameterBottom: 0.16, height: 0.56, tessellation: 10 },
+        { diameterTop: 0.036, diameterBottom: 0.12, height: 0.40, tessellation: 10 },
         this.scene
       );
       warhead.rotation.x = Math.PI * 0.5;
-      warhead.position.set(0, -0.09, 0.12);
+      warhead.position.set(0, -0.055, 0.04);
       this.createMergedPart(`pool_fpv_warhead_${seq}`, [warhead], this.ordnanceOliveMat, pivot);
 
-      // High-visibility armed crimson-orange FPV LED beacon + compact rear ion glow
-      const led = MeshBuilder.CreateSphere(`fpv_led_${seq}`, { diameter: 0.14, segments: 6 }, this.scene);
-      led.position.set(0, 0.12, -0.18);
+      // Sleek armed crimson-orange FPV LED beacon tucked flush on rear spine
+      const led = MeshBuilder.CreateSphere(`fpv_led_${seq}`, { diameter: 0.068, segments: 6 }, this.scene);
+      led.position.set(0, 0.038, -0.15);
       this.createMergedPart(`pool_fpv_led_${seq}`, [led], this.fpvLedMat, pivot);
       return pivot;
     }
@@ -1139,6 +1153,16 @@ export class WeaponBallistics {
     return false;
   }
 
+  /** Shows/hides the player's real 3D FPV quadcopter mesh (visible in 3P 360° Chase & Alt Orbit, hidden in 1P Nose Goggles). */
+  public setPlayerFpvMeshVisible(visible: boolean): void {
+    for (let i = 0; i < this.activeCount; i++) {
+      const p = this.pool[i];
+      if (p.playerControlled && p.mesh) {
+        if (p.mesh.isEnabled() !== visible) p.mesh.setEnabled(visible);
+      }
+    }
+  }
+
   /** Zero-GC live telemetry for the active player-steered FPV drone (or null if none linked). */
   public getPlayerFpvTelemetry(): PlayerFpvTelemetry | null {
     let lead: ActiveProjectile | null = null;
@@ -1160,7 +1184,7 @@ export class WeaponBallistics {
     t.speedKmh = Math.round(lead.fpvSpeed * 3.6);
     t.altM = Math.max(0, Math.round(lead.pos.y - groundY));
     t.phase = lead.fpvPhase;
-    t.isClusterSwarm = lead.clusterCount > 0 || wingmen > 0;
+    t.isClusterSwarm = lead.clusterCount > 0;
     t.wingmenAlive = wingmen;
     t.batterySec = Math.max(0, lead.maxAge - lead.age);
     t.maxBatterySec = lead.maxAge;
@@ -1199,7 +1223,7 @@ export class WeaponBallistics {
     this.fpvInput = null;
   }
 
-  /** Releases Mothership formation wingmen into a cascading cluster dive onto `impactPos`! */
+  /** Releases Mothership & Carrier formation wingmen into a high-speed cascading dive onto `impactPos`! */
   private releaseFormationWingmenToPoint(impactPos: Vector3): void {
     let idx = 0;
     for (let i = 0; i < this.activeCount; i++) {
@@ -1217,7 +1241,7 @@ export class WeaponBallistics {
       const ay = Math.max(surfY, impactPos.y - 1.5 - (k % 2) * 1.2);
       w.hasAimPoint = true;
       w.aimPoint.set(ax, ay, az);
-      w.cruiseSpeed = 108;
+      w.cruiseSpeed = 220;
       w.maxAge = Math.min(w.maxAge, w.age + 4.5);
     }
   }
@@ -1340,24 +1364,24 @@ export class WeaponBallistics {
     noEntityDamage = false,
     isDeath = false
   ): void {
-    const scale = fxScaleOverride ?? (isDeath ? Math.max(2.8, radius / 6.0) : Math.min(1.35, Math.max(0.55, radius / 12.0)));
+    const scale = fxScaleOverride ?? (isDeath ? Math.max(2.8, radius / 6.0) : Math.min(2.75, Math.max(1.05, radius / 6.0)));
     const groundY = this.terrain.getGroundHeightOnly(center.x, center.z);
     const inOpenWater =
       isWaterSurface ||
       (center.y <= this.terrain.waterLevel + 1.1 && this.terrain.waterLevel - groundY > 0.8);
 
     if (inOpenWater) {
-      // Open-water explosive impact: frothy white water geyser (compact on damage hits, massive towering geyser on naval deaths!)
-      const geyserScale = isDeath ? Math.min(5.2, Math.max(2.6, radius / 4.0)) : Math.min(2.2, Math.max(0.85, radius / 6.5));
+      // Open-water explosive impact: bold frothy geyser & blast fireball on projectile hits, massive towering plume on naval deaths!
+      const geyserScale = isDeath ? Math.min(5.2, Math.max(2.6, radius / 4.0)) : Math.min(3.5, Math.max(1.35, radius / 4.2));
       this.tmpBlastOrigin.set(center.x, this.terrain.waterLevel, center.z);
       this.vfx.spawnWaterSplash(this.tmpBlastOrigin, geyserScale);
-      if (isDeath || scale >= 0.95 || radius >= 9.0) {
-        this.vfx.spawnExplosion(center, isDeath ? Math.min(4.2, scale) : Math.min(1.4, scale * 0.82), true, isDeath);
+      if (isDeath || scale >= 0.95 || radius >= 7.0) {
+        this.vfx.spawnExplosion(center, isDeath ? Math.min(4.2, scale) : Math.min(2.5, scale * 0.92), true, isDeath);
       }
     } else {
       this.vfx.spawnExplosion(center, scale, false, isDeath);
       if (center.y - groundY < Math.max(14, radius * 0.9)) {
-        this.terrain.addBlastScorch(center.x, center.z, radius * (isDeath ? 0.92 : 0.48));
+        this.terrain.addBlastScorch(center.x, center.z, radius * (isDeath ? 0.92 : 0.62));
       }
     }
 
@@ -1865,14 +1889,14 @@ export class WeaponBallistics {
           const dyS = slotY - p.pos.y;
           const dzS = slotZ - p.pos.z;
           const distS = Math.hypot(dxS, dyS, dzS);
-          const pullGain = Math.min(6.5, 2.8 + distS * 0.14);
+          const pullGain = Math.min(12.5, 4.5 + distS * 0.28);
           p.vel.set(
             fpvLead.vel.x + dxS * pullGain,
             fpvLead.vel.y + dyS * pullGain,
             fpvLead.vel.z + dzS * pullGain
           );
           const vSpd = p.vel.length();
-          if (vSpd > 78) p.vel.scaleInPlace(78 / vSpd);
+          if (vSpd > 260) p.vel.scaleInPlace(260 / vSpd);
         }
       } else if (p.kind === 'fpv_drone') {
         // Agile Kamikaze FPV Quadcopter: rapid climb-off-rail, dynamic swarm weave, target acquisition & terminal dive!
@@ -1950,8 +1974,8 @@ export class WeaponBallistics {
         }
 
         if (p.fpvPhase !== 'fall') {
-          const cruise = Math.max(72, p.cruiseSpeed);
-          const curSpd = Math.min(cruise, Math.max(p.vel.length(), 42) + 85 * dt);
+          const cruise = Math.max(155, p.cruiseSpeed);
+          const curSpd = Math.min(cruise, Math.max(p.vel.length(), 78) + 165 * dt);
           const hasTarget = Boolean(lockedVeh || lockedSoldier || p.hasAimPoint);
           if (p.age > 0.14 && hasTarget && !p.alwaysMiss) {
             const tx = lockedVeh ? lockedVeh.position.x : lockedSoldier ? lockedSoldier.position.x : p.aimPoint.x;
@@ -1966,7 +1990,7 @@ export class WeaponBallistics {
             const dzT = tz - p.pos.z;
             const dist = Math.hypot(dxT, dyT, dzT);
 
-            if (!lockedVeh && !lockedSoldier && p.hasAimPoint && dist <= Math.max(4.2, curSpd * dt * 1.25)) {
+            if (!lockedVeh && !lockedSoldier && p.hasAimPoint && dist <= Math.max(5.5, curSpd * dt * 1.4)) {
               p.manualDetonate = true;
             }
 
@@ -2090,19 +2114,25 @@ export class WeaponBallistics {
       const velSq = p.vel.lengthSquared();
       if (p.mesh) {
         p.mesh.position.copyFrom(p.pos);
+        if (p.kind === 'fpv_drone' && p.playerControlled) {
+          if (!p.mesh.rotationQuaternion) p.mesh.rotationQuaternion = Quaternion.Identity();
+          Quaternion.RotationYawPitchRollToRef(p.fpvYaw, -p.fpvPitch, p.fpvRoll, p.mesh.rotationQuaternion);
+        }
         if (velSq > 0.04) {
           const invLen = 1 / Math.sqrt(velSq);
           const dx = p.vel.x * invLen;
           const dy = p.vel.y * invLen;
           const dz = p.vel.z * invLen;
-          // Subtle realistic ballistic spin stabilization on rockets, missiles & APFSDS shells; dynamic banking on FPV drones!
-          if (p.kind === 'rocket' || p.kind === 'missile' || p.kind === 'tank_shell') {
-            p.spinAngle += dt * (p.kind === 'tank_shell' ? 14 : 5.5);
-          } else if (p.kind === 'fpv_drone') {
-            p.spinAngle = Math.sin(p.age * 6.8 + p.swarmPhase) * 0.34;
+          if (!(p.kind === 'fpv_drone' && p.playerControlled)) {
+            // Subtle realistic ballistic spin stabilization on rockets, missiles & APFSDS shells; dynamic banking on FPV drones!
+            if (p.kind === 'rocket' || p.kind === 'missile' || p.kind === 'tank_shell') {
+              p.spinAngle += dt * (p.kind === 'tank_shell' ? 14 : 5.5);
+            } else if (p.kind === 'fpv_drone') {
+              p.spinAngle = Math.sin(p.age * 6.8 + p.swarmPhase) * 0.34;
+            }
+            if (!p.mesh.rotationQuaternion) p.mesh.rotationQuaternion = Quaternion.Identity();
+            this.orientQuatAlongDir(dx, dy, dz, p.spinAngle, p.mesh.rotationQuaternion);
           }
-          if (!p.mesh.rotationQuaternion) p.mesh.rotationQuaternion = Quaternion.Identity();
-          this.orientQuatAlongDir(dx, dy, dz, p.spinAngle, p.mesh.rotationQuaternion);
 
           // Continuous zero-GC exhaust contrails, FPV wisps, cluster trails & foaming torpedo wakes!
           if (
@@ -2485,7 +2515,7 @@ export class WeaponBallistics {
             vehicles,
             playerPos,
             onShake,
-            isClusterSub ? 0.68 : undefined,
+            isClusterSub ? 1.22 : undefined,
             false,
             bestCat === 'water',
             onPlayerSuppressed,

@@ -546,7 +546,7 @@ def main() -> None:
             sub_dived = page.evaluate("() => window.__BF_DEBUG.getPlayerState().subDepth")
             assert sub_dived >= 8.0, f"Submarine failed to dive: subDepth={sub_dived}"
 
-            # Drone Carrier: LMB enters UTG-style direct FPV drone steering, steers with mouse+W, airburst detonates into hold-cam, and RMB fires 3-drone salvo
+            # Drone Carrier: LMB enters UTG-style direct FPV steering (3P 360° Chase + 1P Goggles toggle, high speed!), RMB pilots 3x FPV Strike Formation!
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('drone_carrier', false, 'US')")
             step(page, 0.08, 0.04)
             dc_pos = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); return window.__BF_DEBUG.getVehicles().find(v => v.id === s.inVehicleId).pos; }")
@@ -554,9 +554,22 @@ def main() -> None:
             step(page, 0.04, 0.04)
             fpv_init = page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone()")
             assert fpv_init["active"] and fpv_init["telemetry"] is not None, f"Drone Carrier LMB did not enter direct FPV mode: {fpv_init}"
+            assert fpv_init["thirdPerson"] is True, f"Expected FPV camera to default to 3P 360° Chase: {fpv_init}"
             assert not page.evaluate("() => document.getElementById('fpv-drone-hud').classList.contains('hidden')"), "FPV HUD not visible after launch"
-            # Advance past 0.55s vertical launch into direct flight, then steer right + climb + throttle up
-            step(page, 0.65, 0.04)
+            # Verify [C] 3P <-> 1P toggle & 360° free-look orbit!
+            page.keyboard.press("KeyC")
+            step(page, 0.04, 0.04)
+            assert page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone().thirdPerson") is False, "KeyC did not toggle FPV to 1P Goggles"
+            page.keyboard.press("KeyC")
+            step(page, 0.04, 0.04)
+            assert page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone().thirdPerson") is True, "KeyC did not toggle FPV back to 3P Chase"
+            page.evaluate("() => window.__BF_DEBUG.setFpvFreeLook(2.4, 0.2, true)")
+            step(page, 0.04, 0.04)
+            fpv_orbit = page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone()")
+            assert fpv_orbit["freeLooking"] and abs(fpv_orbit["freeLookYaw"] - 2.4) < 0.05, f"360° FPV orbit failed: {fpv_orbit}"
+            page.evaluate("() => window.__BF_DEBUG.setFpvFreeLook(0, 0, false)")
+            # Advance past 0.28s vertical launch into high-speed direct flight, then steer right + climb + throttle up
+            step(page, 0.36, 0.04)
             fpv_pre = page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone()")
             assert fpv_pre["telemetry"] and fpv_pre["telemetry"]["phase"] == "fly", f"FPV drone did not transition to fly phase: {fpv_pre}"
             page.keyboard.down("KeyW")
@@ -570,7 +583,7 @@ def main() -> None:
             pitch_delta = fpv_steered["telemetry"]["pitch"] - fpv_pre["telemetry"]["pitch"]
             assert yaw_delta > 0.25, f"FPV direct mouse yaw steer did not turn right: delta={yaw_delta}"
             assert pitch_delta > 0.05, f"FPV direct mouse pitch steer did not climb: delta={pitch_delta}"
-            assert fpv_steered["telemetry"]["speedMps"] > 34.0, f"FPV W throttle did not boost speed above cruise: {fpv_steered['telemetry']}"
+            assert fpv_steered["telemetry"]["speedMps"] > 115.0, f"FPV W throttle did not hit high speed (>115 m/s): {fpv_steered['telemetry']}"
             assert fpv_steered["telemetry"]["roll"] < -0.05, f"FPV drone did not bank right into turn: roll={fpv_steered['telemetry']['roll']}"
             # Manual airburst detonation -> UTG 1.75s post-impact hold-cam -> RMB skip cleanly returns to carrier
             page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, true, false)")
@@ -583,25 +596,32 @@ def main() -> None:
             fpv_after_skip = page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone()")
             assert not fpv_after_skip["active"] and fpv_after_skip["holdCamTimer"] == 0, f"FPV hold-cam did not exit cleanly: {fpv_after_skip}"
             assert page.evaluate("() => document.getElementById('fpv-drone-hud').classList.contains('hidden')"), "FPV HUD did not hide after returning to carrier"
+            # Drone Carrier RMB: Directly piloted 3x FPV Strike Formation!
             assert page.evaluate(f"() => window.__BF_DEBUG.fireCurrentVehicle(true, {dc_pos[0] + 55}, {dc_pos[1]}, {dc_pos[2] + 55})")
             dc_fpv_salvo = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "fpv_drone"])
-            assert dc_fpv_salvo >= 3, f"Drone Carrier RMB did not launch 3-drone FPV salvo: {dc_fpv_salvo}"
+            dc_3x_state = page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone()")
+            assert dc_fpv_salvo >= 3, f"Drone Carrier RMB did not launch 3-drone FPV formation: {dc_fpv_salvo}"
+            assert dc_3x_state["active"] and dc_3x_state["telemetry"]["wingmenAlive"] == 2, (
+                f"Drone Carrier RMB did not activate piloted 3x formation: {dc_3x_state}"
+            )
+            page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, false, true)")
+            step(page, 0.08, 0.04)
 
-            # Drone Mothership: LMB launches directly steered Lead Cluster FPV + 5 V-formation wingmen that detonate into cluster bomblets!
+            # Drone Mothership: RMB launches directly steered 10x Mega Cluster Swarm (Lead + 9 wingmen) that detonates into cascading cluster bomblets!
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('drone_mothership', false, 'US')")
             step(page, 0.08, 0.04)
             ms_pos = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); return window.__BF_DEBUG.getVehicles().find(v => v.id === s.inVehicleId).pos; }")
-            assert page.evaluate(f"() => window.__BF_DEBUG.fireCurrentVehicle(false, {ms_pos[0] + 55}, 4.0, {ms_pos[2] + 55})")
+            assert page.evaluate(f"() => window.__BF_DEBUG.fireCurrentVehicle(true, {ms_pos[0] + 55}, 4.0, {ms_pos[2] + 55})")
             ms_fpv_swarm = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "fpv_drone"])
             ms_fpv_state = page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone()")
-            assert ms_fpv_swarm >= 6, f"Drone Mothership LMB did not launch 6-drone FPV swarm: {ms_fpv_swarm}"
-            assert ms_fpv_state["active"] and ms_fpv_state["telemetry"]["isClusterSwarm"] and ms_fpv_state["telemetry"]["wingmenAlive"] == 5, (
-                f"Mothership LMB did not activate 6x player-steered cluster swarm: {ms_fpv_state}"
+            assert ms_fpv_swarm >= 10, f"Drone Mothership RMB did not launch 10-drone Mega Swarm: {ms_fpv_swarm}"
+            assert ms_fpv_state["active"] and ms_fpv_state["telemetry"]["isClusterSwarm"] and ms_fpv_state["telemetry"]["wingmenAlive"] == 9, (
+                f"Mothership RMB did not activate 10x player-steered Mega Cluster Swarm: {ms_fpv_state}"
             )
-            step(page, 0.65, 0.04)
+            step(page, 0.40, 0.04)
             page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(45, -12, false, false)")
             step(page, 0.12, 0.04)
-            # Manual airburst detonation triggers lead cluster bomblets + releases all 5 wingmen to dive & burst!
+            # Manual airburst detonation triggers lead cluster bomblets + releases all 9 wingmen to dive & burst!
             page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, true, false)")
             max_cluster_bomblets = 0
             for _ in range(30):
@@ -609,9 +629,9 @@ def main() -> None:
                 bomblets = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "cluster_bomblet"])
                 if bomblets > max_cluster_bomblets:
                     max_cluster_bomblets = bomblets
-                if max_cluster_bomblets >= 6:
+                if max_cluster_bomblets >= 10:
                     break
-            assert max_cluster_bomblets >= 6, f"Drone Mothership FPV swarm did not detonate into cluster bomblets: max={max_cluster_bomblets}"
+            assert max_cluster_bomblets >= 10, f"Drone Mothership 10x Mega Swarm did not detonate into >=10 cluster bomblets: max={max_cluster_bomblets}"
             page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, false, true)")
             step(page, 0.08, 0.04)
 
@@ -620,11 +640,12 @@ def main() -> None:
                 "subDivedDepth": sub_dived,
                 "droneCarrierFpvYawDelta": round(yaw_delta, 3),
                 "droneCarrierFpvSpeedMps": fpv_steered["telemetry"]["speedMps"],
-                "droneCarrierFpvCount": dc_fpv_salvo,
-                "mothershipSwarmCount": ms_fpv_swarm,
+                "droneCarrier3xWingmen": dc_3x_state["telemetry"]["wingmenAlive"],
+                "mothershipMegaSwarmCount": ms_fpv_swarm,
+                "mothershipMegaWingmen": ms_fpv_state["telemetry"]["wingmenAlive"],
                 "maxClusterBomblets": max_cluster_bomblets,
             }
-            print("[8/10] Naval floatation, sub dive, Direct UTG FPV Steering & Mothership Cluster Swarms PASSED", flush=True)
+            print("[8/10] Naval floatation, sub dive, Fast 360° FPV, Piloted 3x & 10x Mega Swarms PASSED", flush=True)
 
             # PILLAR 8: Jupiter 2011 / The Keis Full Encounter Loop
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('jet', false, 'US')")

@@ -3407,7 +3407,6 @@ export class BattlefieldGame {
           : this.vehicles.fireVehiclePrimary(v, 'player', this.player.stats.team, true, dir, target);
         if (
           fired &&
-          !secondary &&
           (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
           this.ballistics.hasActivePlayerFpvDrone()
         ) {
@@ -3419,6 +3418,10 @@ export class BattlefieldGame {
         const t = this.ballistics.getPlayerFpvTelemetry();
         return {
           active: this.player.isFpvDroneActive,
+          thirdPerson: this.player.fpvThirdPerson,
+          freeLooking: this.player.isFreeLooking,
+          freeLookYaw: Number(this.player.fpvFreeLookYaw.toFixed(4)),
+          freeLookPitch: Number(this.player.fpvFreeLookPitch.toFixed(4)),
           holdCamTimer: Number(this.player.fpvHoldCamTimer.toFixed(3)),
           holdCamIsCluster: this.player.fpvHoldCamIsCluster,
           telemetry: t
@@ -3443,6 +3446,12 @@ export class BattlefieldGame {
       },
       steerFpvDrone: (dmx: number, dmy: number, detonate = false, abort = false) => {
         this.player.injectFpvSteerInput(dmx, dmy, detonate, abort);
+      },
+      setFpvThirdPerson: (on: boolean) => {
+        this.player.setFpvThirdPerson(on);
+      },
+      setFpvFreeLook: (yaw: number, pitch: number, active: boolean) => {
+        this.player.setFpvFreeLook(yaw, pitch, active);
       },
       hitCurrentVehicleViaHitTarget: (dmg: number) => {
         const cv = this.player.currentVehicle;
