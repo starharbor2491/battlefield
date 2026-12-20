@@ -2789,6 +2789,45 @@ export class BattlefieldGame {
           cloneCounter: p.cloneCounter,
           pos: [Number(p.spawnPos.x.toFixed(1)), Number(p.spawnPos.y.toFixed(1)), Number(p.spawnPos.z.toFixed(1))],
         })),
+      getVehicleBounds: () =>
+        this.vehicles.vehicles
+          .filter((v) => v.alive)
+          .map((v) => {
+            this.assets.forceUpdateHierarchy(v.root);
+            let minX = Infinity;
+            let minY = Infinity;
+            let minZ = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            let maxZ = -Infinity;
+            let counted = 0;
+            for (const m of v.meshes) {
+              if (!m.isEnabled(false) || m.getTotalVertices() === 0 || m === v.wakeMesh) continue;
+              if (v.afterburnerMesh && m.parent === v.afterburnerMesh) continue;
+              const bb = m.getBoundingInfo().boundingBox;
+              if (bb.minimumWorld.x < minX) minX = bb.minimumWorld.x;
+              if (bb.minimumWorld.y < minY) minY = bb.minimumWorld.y;
+              if (bb.minimumWorld.z < minZ) minZ = bb.minimumWorld.z;
+              if (bb.maximumWorld.x > maxX) maxX = bb.maximumWorld.x;
+              if (bb.maximumWorld.y > maxY) maxY = bb.maximumWorld.y;
+              if (bb.maximumWorld.z > maxZ) maxZ = bb.maximumWorld.z;
+              counted++;
+            }
+            const dx = counted > 0 ? maxX - minX : 0;
+            const dy = counted > 0 ? maxY - minY : 0;
+            const dz = counted > 0 ? maxZ - minZ : 0;
+            return {
+              id: v.id,
+              padId: v.padId,
+              type: v.type,
+              isExtraClone: v.isExtraClone,
+              countedMeshes: counted,
+              size: [Number(dx.toFixed(2)), Number(dy.toFixed(2)), Number(dz.toFixed(2))],
+              maxDim: Number(Math.max(dx, dy, dz).toFixed(2)),
+              minY: counted > 0 ? Number(minY.toFixed(2)) : 0,
+              posY: Number(v.position.y.toFixed(2)),
+            };
+          }),
       getMapAudit: () => {
         const activeColliders = this.destruction.colliders.filter((c) => c.active);
         const activeCylinders = this.destruction.cylinders.filter((c) => c.active);

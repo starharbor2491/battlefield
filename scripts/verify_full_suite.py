@@ -473,6 +473,29 @@ def main() -> None:
             )
             assert jeep_still and jeep_still["alive"], f"Driven jeep was deleted during pad respawn: {jeep_still}"
             assert pad_stats["extraClonesAlive"] >= 1, f"5s pad respawn did not spawn extra vehicle: {pad_stats}"
+            veh_bounds = page.evaluate("() => window.__BF_DEBUG.getVehicleBounds()")
+            max_allowed_by_type = {
+                "jeep": 8.5,
+                "tank": 13.0,
+                "drone_carrier": 12.0,
+                "icbm_carrier": 19.5,
+                "helicopter": 21.0,
+                "jet": 21.0,
+                "patrol_boat": 19.0,
+                "submarine": 32.0,
+                "warship": 42.0,
+                "drone_mothership": 46.0,
+            }
+            tmpl_by_pad = {b["padId"]: b for b in veh_bounds if not b["isExtraClone"]}
+            for b in veh_bounds:
+                cap = max_allowed_by_type.get(b["type"], 46.0)
+                assert b["countedMeshes"] > 0 and b["maxDim"] > 1.0, f"Empty/zero-bound vehicle {b['id']}: {b}"
+                assert b["maxDim"] <= cap, f"Oversized vehicle/clone {b['id']} ({b['type']}): size={b['size']} maxDim={b['maxDim']} > {cap}"
+                if b["isExtraClone"] and b["padId"] in tmpl_by_pad:
+                    tb = tmpl_by_pad[b["padId"]]
+                    if tb["maxDim"] > 0.5:
+                        ratio = b["maxDim"] / tb["maxDim"]
+                        assert 0.72 <= ratio <= 1.38, f"Clone {b['id']} scale mismatch vs template {tb['id']}: clone={b['size']} tmpl={tb['size']}"
             assert domain["groundRatio"] >= 0.65, f"Enemies not majority ground: {domain}"
             assert (us_jets + ru_jets) <= 3, f"Total live jet cap (>3) violated: US={us_jets} RU={ru_jets}"
             assert live_helis <= 3, f"Total live heli cap (>3) violated: {live_helis}"
@@ -480,13 +503,14 @@ def main() -> None:
             report["pillars"]["vehicles_roadkill_caps"] = {
                 "roadkillDelta": rk_after_kills - rk_before_kills,
                 "padStats": pad_stats,
+                "maxCloneDim": max((b["maxDim"] for b in veh_bounds if b["isExtraClone"]), default=0),
                 "domain": domain,
                 "jets": {"US": us_jets, "RU": ru_jets, "total": us_jets + ru_jets},
                 "helis": live_helis,
                 "naval": live_naval,
                 "botSummary": rk_alive,
             }
-            print("[6/10] Jeep roadkill/driving, 5s pad respawn & ground-heavy domain caps PASSED", flush=True)
+            print("[6/10] Jeep roadkill/driving, 5s pad respawn, clone bounds & ground-heavy domain caps PASSED", flush=True)
 
             # PILLAR 6: Enemy Plane/Missile Always-Miss + 500 m/s Guaranteed Player Missiles + High-Altitude Physics
             # Run enemy-jet ordnance check first (while RU jet is alive), then blow up the flaring RU jet with our 500 m/s missile

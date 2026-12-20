@@ -4,9 +4,11 @@ import {
   Color3,
   Constants,
   DynamicTexture,
+  InstancedMesh,
   Material,
   Mesh,
   MeshBuilder,
+  Node,
   PBRMaterial,
   Quaternion,
   Scene,
@@ -2598,16 +2600,38 @@ export class VehicleSystem {
     const cloneId = `${pad.padId}_r${pad.cloneCounter}`;
 
     const root = new TransformNode(`veh_master_${cloneId}`, this.scene);
-      const nodeMap = new Map<unknown, TransformNode>();
+      const nodeMap = new Map<Node, TransformNode>();
       nodeMap.set(t.root, root);
+
+      // Recursively clones any intermediate GLB / normalizeTransform ancestor TransformNodes between a mesh and t.root,
+      // preserving exact local position, rotation / rotationQuaternion, and scaling (critical for centimeter-scale Sketchfab GLBs!).
+      const ensureClonedParent = (src: Node | null): TransformNode => {
+        if (!src || src === t.root) return root;
+        const existing = nodeMap.get(src);
+        if (existing) return existing;
+        const parentClone = ensureClonedParent(src.parent);
+        const anc = new TransformNode(`${cloneId}_anc_${nodeMap.size}`, this.scene);
+        if (src instanceof TransformNode) {
+          anc.position.copyFrom(src.position);
+          if (src.rotationQuaternion) {
+            anc.rotationQuaternion = src.rotationQuaternion.clone();
+          } else {
+            anc.rotation.copyFrom(src.rotation);
+          }
+          anc.scaling.copyFrom(src.scaling);
+        }
+        anc.parent = parentClone;
+        nodeMap.set(src, anc);
+        return anc;
+      };
 
       const cloneSubNode = (src: TransformNode | null, suffix: string, fixedY?: number): TransformNode | null => {
         if (!src) return null;
         const n = new TransformNode(`${cloneId}_${suffix}`, this.scene);
         n.position.set(src.position.x, fixedY ?? src.position.y, src.position.z);
         n.rotation.set(0, 0, 0);
-        n.scaling.set(1, 1, 1);
-        n.parent = root;
+        n.scaling.copyFrom(src.scaling);
+        n.parent = ensureClonedParent(src.parent);
         nodeMap.set(src, n);
         return n;
       };
@@ -2646,8 +2670,28 @@ export class VehicleSystem {
 
       for (let i = 0; i < t.meshes.length; i++) {
         const m = t.meshes[i];
+        const parentNode = ensureClonedParent(m.parent);
+        if (m instanceof InstancedMesh) {
+          const instClone = m.sourceMesh.createInstance(`${cloneId}_im_${i}`);
+          instClone.parent = parentNode;
+          instClone.position.copyFrom(m.position);
+          if (m.rotationQuaternion) {
+            instClone.rotationQuaternion = m.rotationQuaternion.clone();
+          } else {
+            instClone.rotation.copyFrom(m.rotation);
+          }
+          instClone.scaling.copyFrom(m.scaling);
+          instClone.isPickable = m.isPickable;
+          instClone.receiveShadows = m.receiveShadows;
+          instClone.alwaysSelectAsActiveMesh = false;
+          instClone.setEnabled(true);
+          if (!nodeMap.has(m)) nodeMap.set(m, instClone);
+          if (detailSet.has(m)) detailMeshes.push(instClone);
+          if (wheelSet.has(m)) wheelMeshes.push(instClone);
+          allMeshes.push(instClone);
+          continue;
+        }
         if (!(m instanceof Mesh)) continue;
-        const parentNode = (m.parent && nodeMap.get(m.parent)) || root;
         const cloned = m.clone(`${cloneId}_m_${i}`, parentNode, true);
         if (!cloned) continue;
         cloned.isPickable = m.isPickable;
@@ -2668,6 +2712,7 @@ export class VehicleSystem {
           wakeMesh = cloned;
           cloned.scaling.set(1, 1, 1);
         }
+        if (!nodeMap.has(m) && m !== t.wakeMesh) nodeMap.set(m, cloned);
         if (detailSet.has(m)) detailMeshes.push(cloned);
         if (wheelSet.has(m)) wheelMeshes.push(cloned);
         allMeshes.push(cloned);
@@ -2683,10 +2728,7 @@ export class VehicleSystem {
       root.position.copyFrom(pad.spawnPos);
       root.rotation.set(0, pad.spawnYaw, 0);
       root.setEnabled(true);
-      root.computeWorldMatrix(true);
-      for (let i = 0; i < allMeshes.length; i++) {
-        allMeshes[i].computeWorldMatrix(true);
-      }
+      this.assets.forceUpdateHierarchy(root);
 
       const cloneVeh: VehicleInstance = {
       id: cloneId,
