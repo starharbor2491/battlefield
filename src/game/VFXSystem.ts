@@ -1107,27 +1107,31 @@ export class VFXSystem {
     }
   }
 
+  public flushPendingVolumetric(): void {
+    this.volumetric.flushPending();
+  }
+
   /**
    * Zero-GC Frostbite Multi-Stage Armored & Mega-Catastrophe Explosion:
-   * - Damage hits (isDeath = false): compact, crisp, fast-reading HE blast (~5-11m) that never blinds the player!
-   * - Vehicle/Structure deaths (isDeath = true): colossal towering inferno (45-85m) lingering 15-22s with 4 staggered ammo cook-offs!
+   * - Light/medium ordnance (scale 0.6–2.4): punchy crisp HE blast with lingering smoke drift
+   * - FPV drones (3.8–4.4), Vehicle deaths, and Strategic ICBMs (6.2): colossal towering inferno + Mach shockwave + cook-offs!
    */
   public spawnExplosion(pos: Vector3, scale = 1.0, isWaterSurface = false, isDeath = false): void {
     const s = isDeath
-      ? Math.max(2.8, scale * 1.28)
-      : Math.max(0.55, Math.min(1.55, scale));
+      ? Math.max(2.8, Math.min(6.4, scale * 1.28))
+      : Math.max(0.55, Math.min(6.4, scale));
     const groundY = isWaterSurface
       ? pos.y
       : this.lastGroundQuery
       ? this.lastGroundQuery(pos.x, pos.z)
       : pos.y;
     const isAirburst = !isWaterSurface && pos.y - groundY > 7.5;
-    const isMega = isDeath && !isWaterSurface && !isAirburst;
+    const isMega = (isDeath || s >= 2.85) && !isWaterSurface && !isAirburst;
     const fxY = isAirburst ? pos.y : groundY;
 
     // 1. Primary 1-draw-call normal-mapped pyroclastic fireball / dirt ejecta / black diesel smoke / water geyser + molten crater!
-    this.volumetric.spawn(pos, s, isWaterSurface, groundY, isDeath);
-    this.onBlastFlash?.(pos, isDeath ? Math.max(2.6, s) : s * 0.72);
+    this.volumetric.spawn(pos, s, isWaterSurface, groundY, isDeath || s >= 2.85);
+    this.onBlastFlash?.(pos, isMega ? Math.max(2.6, s) : s * 0.78);
 
     // 2. Crisp water surface ring on water impacts
     if (isWaterSurface && (isDeath || s >= 0.85)) {

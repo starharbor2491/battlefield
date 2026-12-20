@@ -32,6 +32,7 @@ import {
 import { ColliderBox, CylinderCollider, DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
+import { VoxelMaterialId } from './VoxelDestructionSystem';
 
 export interface AmbientF15 {
   root: TransformNode;
@@ -495,6 +496,7 @@ export class WorldBuilder {
       t = mark('sectors', t);
       this.buildAirfieldD();
       this.buildMainHQs();
+      this.buildVoxelDestructibleStructures();
       this.buildBiomeLandmarks();
       this.flushBatchedCompounds();
       t = mark('hqLandmarksFlush', t);
@@ -2194,6 +2196,121 @@ export class WorldBuilder {
     this.buildDesertOasisVillageE();
     this.buildDesertPipelineYardF();
     this.buildDesertQuarryFortressG();
+  }
+
+  /**
+   * Builds real 3D voxel-destructible bunkers, masonry guardhouses, watchtowers, and breachable perimeter walls
+   * across Objectives A–G and forward HQ staging zones on all 3 maps (1 GPU draw call!).
+   */
+  private buildVoxelDestructibleStructures(): void {
+    const isArctic = ACTIVE_MAP.id === 'frostbite_fjord';
+    const isDesert = ACTIVE_MAP.id === 'crimson_canyon';
+    const mainWallMat: VoxelMaterialId = isArctic ? 5 : isDesert ? 3 : 2;
+    const bunkerMat: VoxelMaterialId = isArctic ? 5 : isDesert ? 3 : 1;
+    const wallFortMat: VoxelMaterialId = isArctic ? 1 : 6;
+    const roofMat: VoxelMaterialId = 4;
+
+    const findClearSpot = (
+      cx: number,
+      cz: number,
+      minR: number,
+      maxR: number,
+      halfW: number,
+      halfD: number,
+      rotY: number,
+      seedAngle: number
+    ): { x: number; y: number; z: number } | null => {
+      for (let attempt = 0; attempt < 24; attempt++) {
+        const ang = seedAngle + attempt * 0.52;
+        const rad = minR + ((attempt % 4) / 3) * (maxR - minR);
+        const px = cx + Math.cos(ang) * rad;
+        const pz = cz + Math.sin(ang) * rad;
+        const gy = this.terrain.getGroundHeightOnly(px, pz);
+        if (gy < this.terrain.waterLevel + 1.35) continue;
+        // Ensure reasonably flat footprint so voxel base sits grounded without floating corners
+        const h1 = this.terrain.getGroundHeightOnly(px + halfW, pz + halfD);
+        const h2 = this.terrain.getGroundHeightOnly(px - halfW, pz - halfD);
+        const h3 = this.terrain.getGroundHeightOnly(px + halfW, pz - halfD);
+        const h4 = this.terrain.getGroundHeightOnly(px - halfW, pz + halfD);
+        const minH = Math.min(gy, h1, h2, h3, h4);
+        const maxH = Math.max(gy, h1, h2, h3, h4);
+        if (maxH - minH > 1.55) continue;
+        if (!this.destruction.isOBBClear(px, minH, pz, 5.2, halfW + 1.4, halfD + 1.4, rotY, true)) continue;
+        // Sink base slightly (0.35m) into ground so sloped edges never show an air gap
+        return { x: px, y: minH - 0.35, z: pz };
+      }
+      return null;
+    };
+
+    // Place a breachable Voxel Guardhouse/Bunker + Fortification Wall at each Objective A-G
+    for (let oi = 0; oi < OBJECTIVES.length; oi++) {
+      const obj = OBJECTIVES[oi];
+      const rotY = (oi * 0.67 + 0.25) % (Math.PI * 2);
+      const isAirfield = obj.id === 'D';
+      const minR = isAirfield ? 34 : 18;
+      const maxR = isAirfield ? 56 : 36;
+
+      // Breachable 3D Voxel Guardhouse / Command Bunker (hollow interior, doorways, windows, collapsible roof!)
+      const bSpot = findClearSpot(obj.x, obj.z, minR, maxR, 4.0, 3.5, rotY, oi * 1.15);
+      if (bSpot) {
+        const isTower = oi % 3 === 1;
+        this.destruction.voxels.addVoxelBuilding(
+          `voxel_bunker_${obj.id}`,
+          bSpot.x,
+          bSpot.y,
+          bSpot.z,
+          rotY,
+          isTower ? 6 : 8,
+          isTower ? 6 : 5,
+          isTower ? 6 : 7,
+          0.92,
+          oi % 2 === 0 ? mainWallMat : bunkerMat,
+          roofMat,
+          true
+        );
+      }
+
+      // Crenellated Voxel Fortification Wall flanking the objective
+      const wRot = rotY + Math.PI * 0.5;
+      const wSpot = findClearSpot(obj.x, obj.z, Math.max(14, minR - 5), maxR - 6, 4.6, 1.0, wRot, oi * 1.15 + 2.4);
+      if (wSpot) {
+        this.destruction.voxels.addVoxelWall(
+          `voxel_wall_${obj.id}`,
+          wSpot.x,
+          wSpot.y,
+          wSpot.z,
+          wRot,
+          10,
+          3,
+          1,
+          0.88,
+          wallFortMat,
+          true
+        );
+      }
+    }
+
+    // Featured Voxel Breach Compound near US HQ forward perimeter (instant tactile demo right after deploy!)
+    const usHq = HQ_SPAWNS.US;
+    const hqSpot = findClearSpot(usHq.x + 28, usHq.z + 24, 14, 34, 4.2, 3.6, 0.42, 0.35);
+    if (hqSpot) {
+      this.destruction.voxels.addVoxelBuilding(
+        'voxel_hq_breach_house',
+        hqSpot.x,
+        hqSpot.y,
+        hqSpot.z,
+        0.42,
+        8,
+        5,
+        7,
+        0.92,
+        mainWallMat,
+        roofMat,
+        true
+      );
+    }
+
+    this.destruction.voxels.flushStaticBuffers();
   }
 
   /** Helper creating a weathered coated steel PBR material for specialized sector structures */

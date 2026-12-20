@@ -916,11 +916,15 @@ export class VolumetricExplosionSystem {
     return Math.floor(Math.random() * 16);
   }
 
+  private buffersDirty = false;
+  private spawnsThisFrame = 0;
+
   public spawn(pos: Vector3, scale: number, isWater: boolean, groundY: number, isDeath = false): void {
+    this.spawnsThisFrame++;
     const s = Math.max(0.45, Math.min(6.4, scale));
     const altAboveGround = pos.y - groundY;
     const isAirburst = !isWater && altAboveGround > 7.5;
-    const isCatastrophicDeath = isDeath || s >= 3.2;
+    const isCatastrophicDeath = isDeath || s >= 2.85;
 
     const archetype: ExplosionArchetype = isWater
       ? 'water_geyser'
@@ -938,27 +942,30 @@ export class VolumetricExplosionSystem {
 
     this.currentSpawnGroundY = isAirburst ? -9999 : isWater ? pos.y - 0.35 : groundY;
 
-    if (archetype === 'ordnance_he') {
-      this.spawnOrdnanceHE(pos.x, baseY, pos.z, s, leanX, leanZ);
+    // Throttle puff count gracefully when 10+ simultaneous swarm bomblets detonate in the exact same frame (zero lag spikes!)
+    const effScale = this.spawnsThisFrame > 8 ? Math.min(s, 1.5) : s;
+
+    if (archetype === 'ordnance_he' || (this.spawnsThisFrame > 8 && !isWater && !isAirburst)) {
+      this.spawnOrdnanceHE(pos.x, baseY, pos.z, effScale, leanX, leanZ);
     } else if (archetype === 'vehicle_detonation') {
-      this.spawnVehicleDetonation(pos.x, baseY, pos.z, s, leanX, leanZ);
+      this.spawnVehicleDetonation(pos.x, baseY, pos.z, effScale, leanX, leanZ);
     } else if (archetype === 'airburst') {
-      this.spawnAirburst(pos.x, baseY, pos.z, s, isCatastrophicDeath);
+      this.spawnAirburst(pos.x, baseY, pos.z, effScale, isCatastrophicDeath);
     } else {
-      this.spawnWaterGeyser(pos.x, baseY, pos.z, s, isCatastrophicDeath);
+      this.spawnWaterGeyser(pos.x, baseY, pos.z, effScale, isCatastrophicDeath);
     }
 
-    // Subtle supersonic pressure shimmer on medium/large blasts (huge Mach ring on vehicle deaths!)
-    if ((isCatastrophicDeath || s >= 1.15) && this.shocks.length > 0) {
+    // Subtle supersonic pressure shimmer on medium/large blasts (huge Mach ring on vehicle deaths, FPVs & ICBMs!)
+    if ((isCatastrophicDeath || s >= 1.15) && this.shocks.length > 0 && this.spawnsThisFrame <= 6) {
       const sw = this.shocks[this.shockCursor % this.shocks.length];
       this.shockCursor++;
       sw.active = true;
       sw.age = 0;
-      sw.maxAge = isCatastrophicDeath ? 0.42 : 0.17;
-      sw.maxRadius = Math.min(82, (isCatastrophicDeath ? 16.5 : 6.2) * s);
+      sw.maxAge = isCatastrophicDeath ? 0.48 : 0.19;
+      sw.maxRadius = Math.min(96, (isCatastrophicDeath ? 17.5 : 6.8) * s);
       sw.isWater = isWater;
       sw.isAirburst = isAirburst;
-      sw.intensity = isCatastrophicDeath ? 0.98 : 0.58;
+      sw.intensity = isCatastrophicDeath ? 0.98 : 0.62;
       sw.dome.position.set(pos.x, isAirburst ? pos.y : baseY + 0.3, pos.z);
       sw.dome.scaling.set(0.9, 0.85, 0.9);
       sw.dome.setEnabled(true);
@@ -969,7 +976,7 @@ export class VolumetricExplosionSystem {
     }
 
     // Ground-locked charred crater scorch ONLY on grounded land impacts!
-    if (!isWater && !isAirburst && altAboveGround < 6.5 && (isCatastrophicDeath || s >= 0.65)) {
+    if (!isWater && !isAirburst && altAboveGround < 6.5 && (isCatastrophicDeath || s >= 0.65) && this.spawnsThisFrame <= 6) {
       const sc = this.scorches[this.scorchCursor % this.scorches.length];
       this.scorchCursor++;
       sc.active = true;
@@ -977,7 +984,7 @@ export class VolumetricExplosionSystem {
       sc.maxAge = isCatastrophicDeath ? 48 : 24;
       sc.seed = seed;
       sc.emberPower = isCatastrophicDeath ? 1.55 : 0.85;
-      const rad = Math.min(28, (isCatastrophicDeath ? 5.6 : 1.8) * s);
+      const rad = Math.min(34, (isCatastrophicDeath ? 5.8 : 2.1) * s);
       sc.quad.position.set(pos.x, groundY + 0.08, pos.z);
       sc.quad.rotation.y = seed * 2.0;
       sc.quad.scaling.set(rad, 1, rad);
@@ -986,7 +993,7 @@ export class VolumetricExplosionSystem {
       sc.mat.setVector4('uScorchParams', this.tmpScorch);
     }
 
-    this.flushBuffersToGPU();
+    this.buffersDirty = true;
   }
 
   /**
@@ -1030,7 +1037,7 @@ export class VolumetricExplosionSystem {
       p.maxOpacity = 0.97;
       p.dissolveStart = 0.38;
     }
-    this.flushBuffersToGPU();
+    this.buffersDirty = true;
   }
 
   /** Emits a single rising oil-fire smoke puff for burning vehicle wrecks (0 extra draw calls, smooth fade-out, depth-pulled!). */
@@ -1068,14 +1075,15 @@ export class VolumetricExplosionSystem {
     p.bounceDecay = 0.55;
     p.maxOpacity = 0.92;
     p.dissolveStart = 0.24;
+    this.buffersDirty = true;
   }
 
   /**
-   * Archetype A: Compact High-Explosive Damage Impact (Grenade / RPG / Bazooka / Tank HE / Missile hit / Non-lethal crash).
-   * Tight, crisp, realistic ~5-11m dirt/soot blast (NOT blinding!) with smooth lingering smoke drift.
+   * Archetype A: High-Explosive Ordnance Impact (Grenade / RPG / Bazooka / Tank HE / Cluster Bomblets).
+   * Scales cleanly from compact 6m grenade blasts up to dramatic 18m heavy ordnance eruptions!
    */
   private spawnOrdnanceHE(cx: number, gy: number, cz: number, s: number, leanX: number, leanZ: number): void {
-    const sc = Math.min(1.18, Math.max(0.42, s * 0.58));
+    const sc = Math.min(2.25, Math.max(0.45, s * 0.74));
 
     // 1. Brief Sharp Detonation Flash Core (2 puffs, 0.18s)
     for (let i = 0; i < 2; i++) {
@@ -1707,9 +1715,17 @@ export class VolumetricExplosionSystem {
     this.quadMaster.thinInstanceBufferUpdated('aPuff3');
     this.quadMaster.thinInstanceBufferUpdated('aPuff4');
     this.lastCount = count;
+    this.buffersDirty = false;
+  }
+
+  /** Flushes any explosions spawned after vfx.update() once cleanly before rendering (eliminates mid-frame 40x re-uploads!). */
+  public flushPending(): void {
+    if (!this.buffersDirty) return;
+    this.flushBuffersToGPU(true);
   }
 
   public update(dt: number, getTerrainHeight?: (x: number, z: number) => number): void {
+    this.spawnsThisFrame = 0;
     const camPos = this.scene.activeCamera?.globalPosition ?? Vector3.Zero();
     let hasVisiblePuff = false;
 
@@ -1749,7 +1765,9 @@ export class VolumetricExplosionSystem {
       }
     }
 
-    this.flushBuffersToGPU(hasVisiblePuff);
+    if (hasVisiblePuff || this.lastCount !== 0 || this.buffersDirty) {
+      this.flushBuffersToGPU(hasVisiblePuff);
+    }
 
     for (let i = 0; i < this.shocks.length; i++) {
       const sw = this.shocks[i];

@@ -417,15 +417,14 @@ html, body {
 
 #tank-optic.flir-active {
   background:
-    repeating-linear-gradient(0deg, rgba(74, 222, 128, 0.045) 0px, rgba(74, 222, 128, 0.045) 1px, transparent 1px, transparent 3px),
-    radial-gradient(ellipse 70% 68% at 50% 50%, rgba(34, 197, 94, 0.08) 0%, rgba(8, 32, 18, 0.34) 64%, rgba(2, 10, 6, 0.95) 100%);
+    radial-gradient(ellipse 72% 70% at 50% 50%, rgba(255, 255, 255, 0.01) 0%, rgba(10, 12, 14, 0.24) 68%, rgba(2, 3, 4, 0.90) 100%);
 }
 
 #tank-optic.flir-active #tank-optic-mode {
-  color: #fde047;
+  color: #f8fafc;
   font-weight: 700;
-  background: rgba(251, 191, 36, 0.16);
-  border: 1px solid rgba(251, 191, 36, 0.52);
+  background: rgba(248, 250, 252, 0.14);
+  border: 1px solid rgba(248, 250, 252, 0.50);
   padding: 0 8px;
   border-radius: 2px;
   text-shadow: 0 0 8px rgba(251, 191, 36, 0.65);
@@ -861,8 +860,7 @@ html, body {
 
 #naval-hud.flir-active .naval-1p-optic {
   background:
-    radial-gradient(ellipse 76% 74% at 50% 48%, rgba(180, 255, 200, 0.04) 52%, rgba(4, 18, 12, 0.58) 84%, rgba(2, 8, 6, 0.94) 100%),
-    repeating-linear-gradient(180deg, rgba(74, 222, 128, 0.04) 0 1px, transparent 1px 3px);
+    radial-gradient(ellipse 76% 74% at 50% 48%, rgba(255, 255, 255, 0.01) 52%, rgba(8, 10, 12, 0.42) 84%, rgba(2, 3, 4, 0.90) 100%);
 }
 
 #naval-vessel-tag {
@@ -5172,6 +5170,153 @@ input[type="range"]:focus-visible,
   letter-spacing: 0.05em;
   color: rgba(254, 243, 199, 0.92);
   text-shadow: 0 0 8px rgba(245, 158, 11, 0.45);
+}
+
+/* Universal Military 8-14um LWIR FLIR Thermal Overlay (ALL Vehicles + FPV Drones) */
+#vehicle-flir-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 26;
+  background: radial-gradient(ellipse 74% 72% at 50% 50%, transparent 56%, rgba(0, 0, 0, 0.72) 100%);
+  font-family: var(--font-mono);
+  color: rgba(241, 245, 249, 0.92);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
+}
+
+.flir-top-bar {
+  position: absolute;
+  top: 90px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 3px 12px;
+  background: rgba(8, 10, 12, 0.78);
+  border: 1px solid rgba(226, 232, 240, 0.42);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  white-space: nowrap;
+}
+
+.flir-reticle-box {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 196px;
+  height: 136px;
+  transform: translate(-50%, -50%);
+}
+
+.flir-bracket {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-color: rgba(248, 250, 252, 0.76);
+  border-style: solid;
+  border-width: 0;
+}
+
+.flir-tl { top: 0; left: 0; border-top-width: 2px; border-left-width: 2px; }
+.flir-tr { top: 0; right: 0; border-top-width: 2px; border-right-width: 2px; }
+.flir-bl { bottom: 0; left: 0; border-bottom-width: 2px; border-left-width: 2px; }
+.flir-br { bottom: 0; right: 0; border-bottom-width: 2px; border-right-width: 2px; }
+
+.flir-bottom-bar {
+  position: absolute;
+  top: 114px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 2px 10px;
+  background: rgba(8, 10, 12, 0.74);
+  border: 1px solid rgba(226, 232, 240, 0.34);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  white-space: nowrap;
+}
+
+.flir-temp-lbl {
+  color: rgba(226, 232, 240, 0.86);
+}
+
+.flir-temp-ramp {
+  width: 92px;
+  height: 7px;
+  border: 1px solid rgba(248, 250, 252, 0.45);
+  background: linear-gradient(90deg, #0b0d10 0%, #525860 45%, #d4d8de 78%, #ffffff 100%);
+}
+
+#vehicle-flir-overlay.flir-bhot .flir-temp-ramp {
+  background: linear-gradient(90deg, #ffffff 0%, #d4d8de 28%, #525860 65%, #0b0d10 100%);
+}
+
+.flir-hint-sep {
+  opacity: 0.45;
+}
+
+/* Jupiter 2011 Odyssey 9 EVA Space Suit Helmet Visor */
+#spacesuit-visor {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 25;
+}
+
+.eva-visor-rim {
+  position: absolute;
+  inset: 0;
+  border-radius: 36px;
+  box-shadow:
+    inset 0 0 88px rgba(4, 9, 16, 0.88),
+    inset 0 0 0 10px rgba(15, 23, 36, 0.72),
+    inset 0 0 0 12px rgba(251, 146, 60, 0.24);
+}
+
+.eva-hud-bar {
+  position: absolute;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  max-width: 520px;
+  padding: 4px 10px;
+  background: rgba(6, 10, 18, 0.78);
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #fed7aa;
+}
+
+.eva-pill {
+  padding: 2px 7px;
+  background: rgba(251, 146, 60, 0.10);
+  border: 1px solid rgba(251, 146, 60, 0.28);
+}
+
+.eva-exit-pill {
+  color: #fef08a;
+  border-color: rgba(250, 204, 21, 0.42);
+}
+
+/* Cinematic Blackout Transition Veil (Space -> Odyssey 9 Interior & Escape Pod Return) */
+#jupiter-fade-overlay {
+  position: fixed;
+  inset: 0;
+  background: #000000;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 48;
 }
 
 @media (max-height: 680px), (max-width: 1100px) {

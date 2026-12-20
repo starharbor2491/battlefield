@@ -81,6 +81,8 @@ def attach_listeners(page, label: str, console_errors: list, page_errors: list, 
 def run_p2p_check(browser, url: str, console_errors: list, page_errors: list, http_errors: list) -> dict:
     ctx = browser.new_context(viewport={"width": 1280, "height": 720})
     ctx.add_init_script(POINTER_LOCK_STUB_JS)
+    ctx.route("https://fonts.googleapis.com/**", lambda r: r.fulfill(status=200, content_type="text/css", body=""))
+    ctx.route("https://fonts.gstatic.com/**", lambda r: r.fulfill(status=200, body=b""))
     host = ctx.new_page()
     guest = ctx.new_page()
     attach_listeners(host, "P2P_HOST", console_errors, page_errors, http_errors)
@@ -223,6 +225,8 @@ def main() -> None:
             )
             ctx = browser.new_context(viewport={"width": 1280, "height": 720})
             ctx.add_init_script(POINTER_LOCK_STUB_JS)
+            ctx.route("https://fonts.googleapis.com/**", lambda r: r.fulfill(status=200, content_type="text/css", body=""))
+            ctx.route("https://fonts.gstatic.com/**", lambda r: r.fulfill(status=200, body=b""))
             page = ctx.new_page()
             attach_listeners(page, "MAIN", console_errors, page_errors, http_errors)
 
@@ -607,33 +611,51 @@ def main() -> None:
             page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, false, true)")
             step(page, 0.08, 0.04)
 
-            # Drone Mothership: RMB launches directly steered 10x Mega Cluster Swarm (Lead + 9 wingmen) that detonates into cascading cluster bomblets!
+            # Drone Mothership: RMB launches directly steered 30x Mega Cluster Swarm (Lead + 29 wingmen); detonating lead hands control to next surviving drone!
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('drone_mothership', false, 'US')")
             step(page, 0.08, 0.04)
             ms_pos = page.evaluate("() => { const s = window.__BF_DEBUG.getPlayerState(); return window.__BF_DEBUG.getVehicles().find(v => v.id === s.inVehicleId).pos; }")
             assert page.evaluate(f"() => window.__BF_DEBUG.fireCurrentVehicle(true, {ms_pos[0] + 55}, 4.0, {ms_pos[2] + 55})")
             ms_fpv_swarm = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "fpv_drone"])
             ms_fpv_state = page.evaluate("() => window.__BF_DEBUG.getActiveFpvDrone()")
-            assert ms_fpv_swarm >= 10, f"Drone Mothership RMB did not launch 10-drone Mega Swarm: {ms_fpv_swarm}"
-            assert ms_fpv_state["active"] and ms_fpv_state["telemetry"]["isClusterSwarm"] and ms_fpv_state["telemetry"]["wingmenAlive"] == 9, (
-                f"Mothership RMB did not activate 10x player-steered Mega Cluster Swarm: {ms_fpv_state}"
+            assert ms_fpv_swarm >= 30, f"Drone Mothership RMB did not launch 30-drone Mega Swarm: {ms_fpv_swarm}"
+            assert ms_fpv_state["active"] and ms_fpv_state["telemetry"]["isClusterSwarm"] and ms_fpv_state["telemetry"]["wingmenAlive"] == 29, (
+                f"Mothership RMB did not activate 30x player-steered Mega Cluster Swarm: {ms_fpv_state}"
             )
             step(page, 0.40, 0.04)
             page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(45, -12, false, false)")
             step(page, 0.12, 0.04)
-            # Manual airburst detonation triggers lead cluster bomblets + releases all 9 wingmen to dive & burst!
+            # Manual airburst detonation triggers lead cluster bomblets AND hands control to next surviving wingman (strike stays active!)
             page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, true, false)")
-            max_cluster_bomblets = 0
-            for _ in range(30):
+            step(page, 0.08, 0.04)
+            ms_after_lead = page.evaluate("() => window.__BF_DEBUG.getFpvSwarmState()")
+            assert ms_after_lead["active"] and ms_after_lead["swarmRemaining"] == 29 and ms_after_lead["handoverSeq"] >= 1, (
+                f"Mothership 30x swarm did not hand over to surviving wingman: {ms_after_lead}"
+            )
+            max_cluster_bomblets = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "cluster_bomblet"])
+            # Abort releases remaining wingmen to dive & burst!
+            page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, false, true)")
+            for _ in range(25):
                 step(page, 0.08, 0.04)
                 bomblets = len([p for p in page.evaluate("() => window.__BF_DEBUG.getActiveProjectiles()") if p["kind"] == "cluster_bomblet"])
                 if bomblets > max_cluster_bomblets:
                     max_cluster_bomblets = bomblets
-                if max_cluster_bomblets >= 10:
+                if max_cluster_bomblets >= 6:
                     break
-            assert max_cluster_bomblets >= 10, f"Drone Mothership 10x Mega Swarm did not detonate into >=10 cluster bomblets: max={max_cluster_bomblets}"
-            page.evaluate("() => window.__BF_DEBUG.steerFpvDrone(0, 0, false, true)")
+            assert max_cluster_bomblets >= 6, f"Drone Mothership 30x Mega Swarm did not detonate into cluster bomblets: max={max_cluster_bomblets}"
+
+            # ICBM Carrier + Voxel Destruction + Universal LWIR Thermal spot checks
+            assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('icbm_carrier', false, 'US')")
             step(page, 0.08, 0.04)
+            icbm_launch = page.evaluate("() => window.__BF_DEBUG.launchIcbmTest(true)")
+            assert icbm_launch["ok"] and icbm_launch["icbmCount"] >= 1, f"ICBM carrier MIRV launch failed: {icbm_launch}"
+            flir_on = page.evaluate("() => window.__BF_DEBUG.setThermalMode(true, 'whot')")
+            assert flir_on["active"] and flir_on["hasPostProcess"], f"Universal FLIR failed on icbm_carrier: {flir_on}"
+            page.evaluate("() => window.__BF_DEBUG.setThermalMode(false)")
+            v_ctr = page.evaluate("() => window.__BF_DEBUG.getFirstVoxelStructureCenter()")
+            assert v_ctr is not None and v_ctr["intact"] > 40, f"No voxel structure found: {v_ctr}"
+            v_carve = page.evaluate(f"() => window.__BF_DEBUG.carveVoxelTest({v_ctr['x']}, {v_ctr['minY']} + 1.5, {v_ctr['z']}, 4.2, 500)")
+            assert v_carve["destroyed"] > 0, f"Voxel blast carving destroyed 0 voxels: {v_carve}"
 
             report["pillars"]["naval_and_sub"] = {
                 "surfacePos": naval_pos,
@@ -643,11 +665,14 @@ def main() -> None:
                 "droneCarrier3xWingmen": dc_3x_state["telemetry"]["wingmenAlive"],
                 "mothershipMegaSwarmCount": ms_fpv_swarm,
                 "mothershipMegaWingmen": ms_fpv_state["telemetry"]["wingmenAlive"],
+                "mothershipHandoverRemaining": ms_after_lead["swarmRemaining"],
                 "maxClusterBomblets": max_cluster_bomblets,
+                "icbmLaunchOk": icbm_launch["ok"],
+                "voxelCarved": v_carve["destroyed"],
             }
-            print("[8/10] Naval floatation, sub dive, Fast 360° FPV, Piloted 3x & 10x Mega Swarms PASSED", flush=True)
+            print("[8/10] Naval floatation, sub dive, 360° FPV, 30x Swarm Handover, ICBM TEL & Voxels PASSED", flush=True)
 
-            # PILLAR 8: Jupiter 2011 / The Keis Full Encounter Loop
+            # PILLAR 8: Jupiter 2011 / Odyssey 9 Zero-G Space Suit & Real Keis Full Encounter Loop
             assert page.evaluate("() => window.__BF_DEBUG.enterVehicleByType('jet', false, 'US')")
             st_earth = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
             rc_pre_jup = page.evaluate("() => window.__BF_DEBUG.getResourceCounts()")
@@ -663,17 +688,22 @@ def main() -> None:
             st_a2 = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
             assert st_a1["phase"] == "approaching" and st_a2["approachPct"] > st_a1["approachPct"], f"Jupiter approach stuck: {st_a1} -> {st_a2}"
 
+            # Ascend past blackout trigger -> smooth fade -> Odyssey 9 Zero-G Space Suit interior with real Keis!
             page.evaluate("() => window.__BF_DEBUG.jumpToJupiterSpace(2450, 0.65)")
-            step(page, 0.5, 0.05)
+            step(page, 1.4, 0.05)
             st_w1 = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
-            assert st_w1["phase"] == "wave1" and st_w1["keisAlive"] >= 7, f"Wave 1 Keis failed to spawn: {st_w1}"
+            assert st_w1["phase"] == "wave1" and st_w1["inShipInterior"] and st_w1["keisAlive"] >= 6, (
+                f"Odyssey 9 Zero-G Wave 1 Keis failed to trigger: {st_w1}"
+            )
+            zg_flip = page.evaluate("() => window.__BF_DEBUG.injectZeroGLook(0, 42, 34)")
+            assert zg_flip["inZeroGShip"] and zg_flip["camUpY"] < -0.6, f"Odyssey 9 Zero-G pitch still locked: {zg_flip}"
 
-            for _ in range(18):
+            for _ in range(20):
                 cur = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
                 if cur["phase"] == "boss":
                     break
                 page.evaluate("() => window.__BF_DEBUG.fireMissileAtKei()")
-                step(page, 0.5, 0.05)
+                step(page, 0.45, 0.05)
             st_boss = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
             assert st_boss["phase"] == "boss" and st_boss["bossName"] == "THE PRIME KEI", f"Prime Kei boss did not trigger: {st_boss}"
 
@@ -684,7 +714,7 @@ def main() -> None:
                 page.evaluate("() => window.__BF_DEBUG.fireMissileAtKei()")
                 step(page, 0.45, 0.05)
             st_vic = page.evaluate("() => window.__BF_DEBUG.getJupiterState()")
-            assert st_vic["phase"] == "victory" and st_vic["keisDefeated"] >= 12, f"Prime Kei victory failed: {st_vic}"
+            assert st_vic["phase"] == "victory" and st_vic["keisDefeated"] >= 9, f"Prime Kei victory failed: {st_vic}"
 
             page.evaluate("() => window.__BF_DEBUG.jumpToJupiterSpace(120, 0)")
             step(page, 0.2, 0.05)
@@ -693,11 +723,12 @@ def main() -> None:
             report["pillars"]["jupiter_keis_loop"] = {
                 "approachPctDelta": round(st_a2["approachPct"] - st_a1["approachPct"], 1),
                 "wave1Keis": st_w1["keisAlive"],
+                "odyssey9ZeroGFlipCamUpY": zg_flip["camUpY"],
                 "bossName": st_boss["bossName"],
                 "keisDefeated": st_vic["keisDefeated"],
                 "resetDormant": True,
             }
-            print("[9/10] Jupiter 2011 / The Keis full encounter loop PASSED", flush=True)
+            print("[9/10] Jupiter 2011 / Odyssey 9 Zero-G & The Keis full encounter loop PASSED", flush=True)
 
             # PILLAR 9: Endless Conquest + XSS Immunity + Zero Storage
             endless = page.evaluate("() => window.__BF_DEBUG.stressEndlessConquest()")

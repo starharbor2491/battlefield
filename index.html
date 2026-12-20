@@ -516,6 +516,42 @@
       <div class="jup-hud-transmission" id="jup-hud-transmission">RECOVERED AUDIO: "WE WEREN'T ALONE OUT THERE..."</div>
     </div>
 
+    <!-- Universal Military 8-14um LWIR FLIR Thermal Scope Overlay (ALL Vehicles + FPV Drones) -->
+    <div id="vehicle-flir-overlay" class="hidden">
+      <div class="flir-top-bar">
+        <span id="flir-vehicle-tag">LWIR 8-14µm // FLIR</span>
+        <span id="flir-polarity-tag">WHOT [Y]</span>
+        <span id="flir-zoom-tag">2.0X • AGC AUTO • NUC OK</span>
+      </div>
+      <div class="flir-reticle-box">
+        <span class="flir-bracket flir-tl"></span>
+        <span class="flir-bracket flir-tr"></span>
+        <span class="flir-bracket flir-bl"></span>
+        <span class="flir-bracket flir-br"></span>
+      </div>
+      <div class="flir-bottom-bar">
+        <span class="flir-temp-lbl">12°C</span>
+        <div class="flir-temp-ramp" id="flir-temp-ramp"></div>
+        <span class="flir-temp-lbl">68°C</span>
+        <span class="flir-hint-sep">|</span>
+        <span>[T] EXIT FLIR • [Y] WHOT/BHOT • [SCROLL] ZOOM</span>
+      </div>
+    </div>
+
+    <!-- Jupiter 2011 Odyssey 9 EVA Zero-G Space Suit Visor HUD -->
+    <div id="spacesuit-visor" class="hidden">
+      <div class="eva-visor-rim"></div>
+      <div class="eva-hud-bar">
+        <span class="eva-pill">EVA SUIT // ZERO-G RCS</span>
+        <span class="eva-pill" id="eva-vel-readout">VEL 0.0 M/S</span>
+        <span class="eva-pill">O2 98% • NO PITCH LOCK</span>
+        <span class="eva-pill eva-exit-pill">[WASD] THRUST • [SPACE/CTRL] UP/DN • [Q/E] ROLL • [B] ESCAPE POD</span>
+      </div>
+    </div>
+
+    <!-- Cinematic Blackout Transition Veil (Space -> Odyssey 9 Interior & Escape Pod Return) -->
+    <div id="jupiter-fade-overlay" class="hidden"></div>
+
     <!-- Center-Bottom Score Event Stack -->
     <div id="score-feed"></div>
 
@@ -1122,6 +1158,7 @@
             <button class="veh-deploy-btn" data-spawn="VEH_TANK" id="veh-btn-tank" title="Deploy directly into M1A2 Abrams Main Battle Tank at US Base">■ M1A2 <b id="veh-cnt-tank">3</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_JEEP" id="veh-btn-jeep" title="Deploy directly into M1151 Humvee Scout (.50 Cal + Turbo) at US Base">▲ HUMVEE <b id="veh-cnt-jeep">2</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_DRONE_CARRIER" id="veh-btn-drone" title="Deploy directly into M-SHORAD FPV Drone Carrier (FPV Kamikaze Drones + 3x Salvo) at US Base">❖ FPV CARRIER <b id="veh-cnt-drone">1</b></button>
+            <button class="veh-deploy-btn" data-spawn="VEH_ICBM" id="veh-btn-icbm" title="Deploy directly into Topol-M Strategic ICBM Carrier (Single Ballistic Warhead + 5x MIRV Salvo) at US Base">▲ ICBM TEL <b id="veh-cnt-icbm">1</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_HELI" id="veh-btn-heli" title="Deploy directly into AH-64D Apache Attack Helicopter at US Base">✕ APACHE <b id="veh-cnt-heli">1</b></button>
             <button class="veh-deploy-btn" data-spawn="VEH_JET" id="veh-btn-jet" title="Deploy directly into F-16C Fighting Falcon on Airfield D Runway">✈ F-16C <b id="veh-cnt-jet">1</b></button>
             <button class="veh-deploy-btn naval-btn" data-spawn="VEH_BOAT" id="veh-btn-boat" title="Deploy directly into RCB-90 Fast Patrol Boat at US Pier"><svg class="leg-svg" viewBox="0 0 12 12"><polygon points="6,1 10.5,10 6,7.8 1.5,10"/></svg> BOAT <b id="veh-cnt-boat">1</b></button>

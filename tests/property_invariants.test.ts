@@ -6,15 +6,20 @@ import {
   computeVehicleEntryHp,
   COYOTE_TIME_SEC,
   evaluateGroundRoadkill,
+  findUnsupportedVoxelIndices,
   FPV_DRONE_LIMITS,
+  isVerticalIntervalOverlap,
   JUMP_BUFFER_SEC,
   PLAYER_INCOMING_DAMAGE_SCALE,
   PLAYER_MISSILE_SPEED_MPS,
+  quatRotateVec3ToRef,
   segmentIntersectsAABBSlab,
   shouldEnemyOrdnanceMiss,
   shouldPlayerMissileSnapHit,
   stepCoyoteJump,
   stepPlayerFpvKinematics,
+  stepPlayerFpvQuaternion,
+  stepZeroGSuitKinematics,
   VEHICLE_EXIT_INVULN_SEC,
   VEHICLE_TOGGLE_COOLDOWN_SEC,
 } from '../src/game/CombatInvariants.ts';
@@ -496,4 +501,166 @@ test('Property: UTG-style direct FPV drone kinematics preserve pitch/bank/speed 
   );
   assert.ok(Math.abs(turnSt.roll) < 0.02, `Expected wings to level after stopping turn, got ${turnSt.roll}`);
 });
+
+test('Property: ICBM carrier roadkill obeys lethal heavy-armor threshold, friendly nudge, and self-exit grace', () => {
+  const slow = evaluateGroundRoadkill('icbm_carrier', 4.9, false, false);
+  assert.equal(slow.kind, 'ignore');
+
+  const hit = evaluateGroundRoadkill('icbm_carrier', 5.2, false, false);
+  assert.equal(hit.kind, 'hit');
+  if (hit.kind === 'hit') {
+    assert.equal(hit.lethal, true, 'Heavy ICBM TEL moving >= 5 m/s must be lethal on enemy impact');
+    assert.equal(hit.damage, 165);
+  }
+
+  const friendly = evaluateGroundRoadkill('icbm_carrier', 18.0, true, false);
+  assert.equal(friendly.kind, 'friendly_nudge');
+
+  const selfGrace = evaluateGroundRoadkill('icbm_carrier', 18.0, false, true);
+  assert.equal(selfGrace.kind, 'ignore');
+});
+
+test('Property: Finite vertical hitbox intervals reject overhead/underneath misses and honor exact margin & NaN guards', () => {
+  const rng = mulberry32(0x1f2e3d4c);
+  // High-flying aircraft above a ground vehicle or flag must NEVER overlap vertically
+  assert.equal(isVerticalIntervalOverlap(0, 4.5, 85, 88, 0.4), false);
+  assert.equal(isVerticalIntervalOverlap(-30, -24, 0, 2.2, 0.5), false);
+  // Exact touch and margin overlap
+  assert.equal(isVerticalIntervalOverlap(10, 14, 14.3, 18, 0.35), true);
+  assert.equal(isVerticalIntervalOverlap(10, 14, 14.4, 18, 0.35), false);
+  // Non-finite inputs must always reject safely
+  assert.equal(isVerticalIntervalOverlap(NaN, 5, 0, 5, 1), false);
+  assert.equal(isVerticalIntervalOverlap(0, Infinity, 0, 5, 1), false);
+
+  for (let i = 0; i < 600; i++) {
+    const a0 = (rng() - 0.5) * 200;
+    const a1 = a0 + rng() * 12;
+    const b0 = (rng() - 0.5) * 200;
+    const b1 = b0 + rng() * 12;
+    const margin = rng() * 2;
+    const actual = isVerticalIntervalOverlap(a0, a1, b0, b1, margin);
+    const expected = a1 + margin >= b0 && a0 - margin <= b1;
+    assert.equal(actual, expected);
+    // Strict symmetry
+    assert.equal(isVerticalIntervalOverlap(b0, b1, a0, a1, margin), actual);
+  }
+});
+
+test('Property: Unrestricted 3D quaternion FPV drone continuously loops past ±90° through inverted and back upright', () => {
+  const st = { qx: 0, qy: 0, qz: 0, qw: 1, speed: FPV_DRONE_LIMITS.DEFAULT_SPEED, bankRoll: 0 };
+  const up = { x: 0, y: 1, z: 0 };
+  const fwd = { x: 0, y: 0, z: 1 };
+  let minUpY = 1;
+  let reachedInverted = false;
+  let sawDownwardNose = false;
+  let sawUpwardNoseAfterInverted = false;
+
+  // Continuous downward pitch mouse input (dmy > 0) for full 360° vertical loop!
+  // Each step rotates by dmy * 0.0024 = 0.096 rad (~5.5 deg) -> ~66 steps for 360 deg.
+  for (let i = 0; i < 66; i++) {
+    stepPlayerFpvQuaternion(st, { dmx: 0, dmy: 40, keyTurn: 0, up: true, down: false, invY: 1 }, 0.016);
+    const norm = Math.hypot(st.qx, st.qy, st.qz, st.qw);
+    assert.ok(Math.abs(norm - 1) < 1e-6, `Quaternion must stay unit length, got ${norm}`);
+    const q = { x: st.qx, y: st.qy, z: st.qz, w: st.qw };
+    quatRotateVec3ToRef(q, 0, 1, 0, up);
+    quatRotateVec3ToRef(q, 0, 0, 1, fwd);
+    if (up.y < minUpY) minUpY = up.y;
+    if (fwd.y < -0.9) sawDownwardNose = true;
+    if (up.y < -0.9) reachedInverted = true;
+    if (reachedInverted && fwd.y > 0.9) sawUpwardNoseAfterInverted = true;
+  }
+
+  assert.equal(sawDownwardNose, true, 'Continuous dmy > 0 must pitch nose straight down');
+  assert.equal(reachedInverted, true, `Must smoothly pass -90° into inverted flight (minUpY=${minUpY})`);
+  assert.equal(sawUpwardNoseAfterInverted, true, 'Must continue smoothly out of inverted into looking up');
+  assert.ok(up.y > 0.85, `Full 360° vertical loop must return near upright, got up.y=${up.y}`);
+});
+
+test('Property: Odyssey 9 Zero-G suit 6-DOF kinematics allow unrestricted flips, Q/E roll, and strict chamber bounds', () => {
+  const bounds = { minX: -12, maxX: 12, minY: 4195, maxY: 4208, minZ: -16, maxZ: 16 };
+  const st = { px: 0, py: 4200, pz: 0, vx: 0, vy: 0, vz: 0, qx: 0, qy: 0, qz: 0, qw: 1 };
+  const up = { x: 0, y: 1, z: 0 };
+  const right = { x: 1, y: 0, z: 0 };
+
+  // 1. Pitch continuously past -90° into full inverted upside-down view
+  for (let i = 0; i < 34; i++) {
+    stepZeroGSuitKinematics(
+      st,
+      { dmx: 0, dmy: 40, invY: 1, moveFwd: 0, moveRight: 0, moveUp: 0, rollInput: 0, boost: false },
+      bounds,
+      0.016
+    );
+  }
+  quatRotateVec3ToRef({ x: st.qx, y: st.qy, z: st.qz, w: st.qw }, 0, 1, 0, up);
+  assert.ok(up.y < -0.8, `Zero-G camera must flip fully upside-down with no pitch clamp, got up.y=${up.y}`);
+
+  // 2. Roll via Q/E rotates local right vector cleanly
+  const prevRightY = quatRotateVec3ToRef({ x: st.qx, y: st.qy, z: st.qz, w: st.qw }, 1, 0, 0, right).y;
+  for (let i = 0; i < 20; i++) {
+    stepZeroGSuitKinematics(
+      st,
+      { dmx: 0, dmy: 0, invY: 1, moveFwd: 1, moveRight: 0.5, moveUp: 1, rollInput: 1, boost: true },
+      bounds,
+      0.02
+    );
+  }
+  const rolledRightY = quatRotateVec3ToRef({ x: st.qx, y: st.qy, z: st.qz, w: st.qw }, 1, 0, 0, right).y;
+  assert.ok(Math.abs(rolledRightY - prevRightY) > 0.3, 'Q/E roll must visibly tilt local right axis');
+
+  // 3. Random extreme thrust & mouse inputs never escape ZeroGChamberBounds or produce NaN
+  const rng = mulberry32(0x2011ca7e);
+  for (let i = 0; i < 500; i++) {
+    stepZeroGSuitKinematics(
+      st,
+      {
+        dmx: (rng() - 0.5) * 90,
+        dmy: (rng() - 0.5) * 90,
+        invY: 1,
+        moveFwd: rng() * 2 - 1,
+        moveRight: rng() * 2 - 1,
+        moveUp: rng() * 2 - 1,
+        rollInput: rng() * 2 - 1,
+        boost: rng() > 0.5,
+      },
+      bounds,
+      0.025
+    );
+    assert.ok(Number.isFinite(st.px) && st.px >= bounds.minX - 1e-6 && st.px <= bounds.maxX + 1e-6);
+    assert.ok(Number.isFinite(st.py) && st.py >= bounds.minY - 1e-6 && st.py <= bounds.maxY + 1e-6);
+    assert.ok(Number.isFinite(st.pz) && st.pz >= bounds.minZ - 1e-6 && st.pz <= bounds.maxZ + 1e-6);
+  }
+});
+
+test('Property: Voxel structural integrity BFS detects floating roof collapse accurately', () => {
+  // Build a 5x4x5 hollow building: 4 corner pillars up to y=2 + full solid roof slab at y=3
+  const nx = 5, ny = 4, nz = 5;
+  const cells = new Uint8Array(nx * ny * nz);
+  const idx = (x: number, y: number, z: number) => y * nx * nz + z * nx + x;
+  const corners: [number, number][] = [[0, 0], [4, 0], [0, 4], [4, 4]];
+
+  for (const [cx, cz] of corners) {
+    for (let y = 0; y < 3; y++) cells[idx(cx, y, cz)] = 1;
+  }
+  for (let z = 0; z < nz; z++) {
+    for (let x = 0; x < nx; x++) cells[idx(x, 3, z)] = 4;
+  }
+
+  // Intact building: zero unsupported voxels
+  assert.deepEqual(findUnsupportedVoxelIndices(cells, nx, ny, nz), []);
+
+  // Sever 3 of 4 corner pillars at ground layer y=0: remaining 1 pillar still anchors the entire roof + 3 hanging stubs!
+  cells[idx(0, 0, 0)] = 0;
+  cells[idx(4, 0, 0)] = 0;
+  cells[idx(0, 0, 4)] = 0;
+  assert.deepEqual(findUnsupportedVoxelIndices(cells, nx, ny, nz), []);
+
+  // Sever the 4th and final ground-layer pillar at (4, 0, 4): entire roof (25) + upper pillar stubs (8) must collapse!
+  cells[idx(4, 0, 4)] = 0;
+  const detached = findUnsupportedVoxelIndices(cells, nx, ny, nz);
+  assert.equal(detached.length, 25 + 8, `Expected 33 detached floating voxels, got ${detached.length}`);
+  for (const d of detached) {
+    assert.ok(d >= nx * nz, 'No ground-layer voxel should ever be marked unsupported');
+  }
+});
+
 

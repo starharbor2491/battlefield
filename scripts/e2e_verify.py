@@ -110,6 +110,8 @@ def main() -> None:
             )
             ctx = browser.new_context(viewport={"width": 1280, "height": 720})
             ctx.add_init_script(POINTER_LOCK_STUB_JS)
+            ctx.route("https://fonts.googleapis.com/**", lambda r: r.fulfill(status=200, content_type="text/css", body=""))
+            ctx.route("https://fonts.gstatic.com/**", lambda r: r.fulfill(status=200, body=b""))
             page = ctx.new_page()
             cdp = ctx.new_cdp_session(page)
 

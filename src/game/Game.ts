@@ -5,11 +5,13 @@ import {
   ColorCurves,
   DefaultRenderingPipeline,
   DirectionalLight,
+  Effect,
   Engine,
   FreeCamera,
   HDRCubeTexture,
   HemisphericLight,
   ImageProcessingConfiguration,
+  PostProcess,
   Scene,
   SceneInstrumentation,
   ShadowGenerator,
@@ -108,6 +110,9 @@ export class BattlefieldGame {
   private globalShadowCasters: AbstractMesh[] = [];
   private localShadowCasters: AbstractMesh[] = [];
   private pipeline: DefaultRenderingPipeline | null = null;
+  private flirPostProcess: PostProcess | null = null;
+  private flirPostProcessAttached = false;
+  private flirShaderRegistered = false;
   private instrumentation!: SceneInstrumentation;
   private elapsedSec = 0;
   private duelElapsedSec = 0;
@@ -433,7 +438,7 @@ export class BattlefieldGame {
     const sysT0 = performance.now();
     this.conquest = new ConquestMode(this.scene, this.terrain, this.world.shadowCasters, this.destruction);
     this.ballistics = new WeaponBallistics(this.scene, this.assets, this.terrain, this.destruction, this.vfx, this.audio);
-    this.jupiterEgg = new JupiterKeisEasterEgg(this.scene, this.ballistics, this.vfx, this.audio);
+    this.jupiterEgg = new JupiterKeisEasterEgg(this.scene, this.assets, this.ballistics, this.vfx, this.audio);
     this.jupiterEgg.setCallbacks(
       (keiName, isBoss, attackerId, weaponName, scoreBonus) => {
         if (attackerId === 'player') {
@@ -456,6 +461,15 @@ export class BattlefieldGame {
           this.hud.showHitmarker(isBoss, false);
           this.audio.playHitmarker(isBoss, false);
         }
+      },
+      (spawnPos, bounds) => {
+        this.syncThermalPostFX(false);
+        this.syncUnderwaterPostFX(false);
+        this.player.enterZeroGShip(spawnPos, bounds);
+      },
+      (returnPos) => {
+        this.player.exitZeroGShip(returnPos);
+        this.hud.showCenterBanner('ESCAPE POD DEPLOYED', 'RETURNING TO EARTH AIRSPACE — PARACHUTE OPEN', true, true);
       }
     );
 
@@ -507,6 +521,7 @@ export class BattlefieldGame {
     );
     this.player.canAcceptInput = () => this.phase === 'PLAYING';
     this.player.resolveMeleeTargets = () => this.buildCombatTargets().allSoldiers;
+    this.player.onRequestExitZeroGShip = () => this.jupiterEgg?.requestExitShip();
     this.vehicles.onPlayerShake = this.onPlayerShakeCb;
     this.vehicles.onPlayerRoadkill = (_vehName, killed) => {
       this.hud.showHitmarker(false, killed);
@@ -1102,6 +1117,7 @@ export class BattlefieldGame {
 
       this.ballistics.reset();
       this.jupiterEgg?.reset();
+      this.terrain.setJupiterSkyShadow(0, 0, 0.3, 1);
       this.vfx.reset();
       this.destruction.clearWorld();
       this.world.dispose();
@@ -1440,40 +1456,138 @@ export class BattlefieldGame {
     }
   }
 
+  private ensureFlirShaderRegistered(): void {
+    if (this.flirShaderRegistered) return;
+    this.flirShaderRegistered = true;
+    Effect.ShadersStore['flirLwirFragmentShader'] = `
+      precision highp float;
+      varying vec2 vUV;
+      uniform sampler2D textureSampler;
+      uniform float uPolarity;
+      uniform float uTime;
+      uniform vec2 uTexelSize;
+
+      float hash21(vec2 p) {
+        p = fract(p * vec2(123.34, 456.21));
+        p += dot(p, p + 45.32);
+        return fract(p.x * p.y);
+      }
+
+      float thermalLuma(vec3 c) {
+        return dot(c, vec3(0.299, 0.587, 0.114));
+      }
+
+      void main(void) {
+        vec3 baseCol = texture2D(textureSampler, vUV).rgb;
+        float lum = thermalLuma(baseCol);
+
+        // 5-tap LWIR optical thermal bloom halo + Digital Detail Enhancement (DDE) edge sharpening!
+        vec2 o = uTexelSize * 2.2;
+        float n1 = thermalLuma(texture2D(textureSampler, vUV + vec2(o.x, o.y)).rgb);
+        float n2 = thermalLuma(texture2D(textureSampler, vUV + vec2(-o.x, o.y)).rgb);
+        float n3 = thermalLuma(texture2D(textureSampler, vUV + vec2(o.x, -o.y)).rgb);
+        float n4 = thermalLuma(texture2D(textureSampler, vUV + vec2(-o.x, -o.y)).rgb);
+        float avgN = 0.25 * (n1 + n2 + n3 + n4);
+        float dde = (lum - avgN) * 0.55;
+        float hotHalo =
+          max(0.0, n1 - 0.62) +
+          max(0.0, n2 - 0.62) +
+          max(0.0, n3 - 0.62) +
+          max(0.0, n4 - 0.62);
+
+        // Authentic 8-14um military AGC radiometric curve:
+        // Cold sky/water stays dark matte charcoal (~0.10-0.22), terrain/buildings/trees show crisp mid-gray thermal relief (~0.24-0.58),
+        // and hot engines/barrels/infantry/explosions slam blazing 0.90-1.00 white-hot!
+        float ir = clamp(0.08 + pow(max(0.0, lum), 0.72) * 0.92 + dde + hotHalo * 0.36, 0.0, 1.0);
+        ir = smoothstep(0.02, 0.97, ir);
+
+        // Subtle VOx microbolometer FPA read noise & faint row readout fixed-pattern texture
+        vec2 sensorPx = floor(vUV / max(uTexelSize, vec2(0.0002)));
+        float grain = (hash21(sensorPx + fract(uTime * 19.3) * 71.0) - 0.5) * 0.024;
+        float rowFpn = (hash21(vec2(sensorPx.y, 17.0)) - 0.5) * 0.010;
+        float scanLine = sin(vUV.y * 540.0) * 0.005;
+        ir = clamp(ir + grain + rowFpn + scanLine, 0.0, 1.0);
+
+        // White-Hot (WHOT, uPolarity=0) vs Black-Hot (BHOT, uPolarity=1) polarity switch
+        float outVal = mix(ir, 1.0 - ir, uPolarity);
+
+        // Subtle Germanium objective lens cold-shield peripheral falloff
+        vec2 centered = (vUV - 0.5) * vec2(1.14, 1.0);
+        float r2 = dot(centered, centered);
+        float coldShield = 1.0 - smoothstep(0.28, 0.78, r2) * 0.16;
+        outVal *= coldShield;
+
+        // Authentic neutral monochrome cooled-IR phosphor gray (ZERO artificial green tint!)
+        vec3 mono = vec3(outVal * 0.99, outVal * 0.995, outVal);
+        gl_FragColor = vec4(mono, 1.0);
+      }
+    `;
+  }
+
   /**
-   * True White-Hot BF4 FLIR Thermal Imaging (Tank Gunner Optic, Warship Aegis FCS & Submarine Periscope):
+   * Authentic Military 8–14 µm LWIR FLIR Thermal Imaging (enabled across ALL 10 vehicle classes + FPV drones!):
    */
   private syncThermalPostFX(active: boolean): void {
     if (active === this.lastThermalState) return;
     this.lastThermalState = active;
     this.terrain?.setThermalMode(active);
+    this.destruction?.setThermalMode(active);
     this.ai?.setThermalMode(active);
     this.vehicles?.setThermalMode(active);
     this.vfx?.setThermalMode(active);
 
     if (active) {
-      this.sunLight.intensity = 0.78;
-      this.hemiLight.intensity = 0.38;
-      this.scene.environmentIntensity = 0.28;
-      this.scene.fogColor.set(0.08, 0.10, 0.09);
-      this.scene.fogDensity = 0.0014;
+      this.ensureFlirShaderRegistered();
+      this.sunLight.intensity = 0.88;
+      this.hemiLight.intensity = 0.66;
+      this.scene.environmentIntensity = 0.46;
+      this.scene.fogColor.set(0.14, 0.14, 0.14);
+      this.scene.fogDensity = 0.00065;
       this.updatePostProcessIP((ip) => {
-        ip.exposure = 0.96;
-        ip.contrast = 1.62;
+        ip.exposure = 1.06;
+        ip.contrast = 1.18;
         const curves = ip.colorCurves;
         if (curves) {
           curves.globalSaturation = -100;
-          curves.highlightsHue = 135;
-          curves.highlightsDensity = 5;
-          curves.shadowsHue = 148;
-          curves.shadowsDensity = 8;
+          curves.highlightsDensity = 0;
+          curves.shadowsDensity = 0;
         }
       });
-    } else if (this.lastUnderwaterState) {
-      this.lastUnderwaterState = false;
-      this.syncUnderwaterPostFX(true);
+      if (!this.flirPostProcess) {
+        this.flirPostProcess = new PostProcess(
+          'flir_lwir_postprocess',
+          'flirLwir',
+          ['uPolarity', 'uTime', 'uTexelSize'],
+          null,
+          1.0,
+          null,
+          undefined,
+          this.engine,
+          true
+        );
+        this.flirPostProcess.onApply = (effect) => {
+          effect.setFloat('uPolarity', this.player?.thermalPolarity === 'bhot' ? 1.0 : 0.0);
+          effect.setFloat('uTime', this.elapsedSec);
+          const w = Math.max(1, this.engine.getRenderWidth());
+          const h = Math.max(1, this.engine.getRenderHeight());
+          effect.setFloat2('uTexelSize', 1 / w, 1 / h);
+        };
+      }
+      if (!this.flirPostProcessAttached) {
+        this.camera.attachPostProcess(this.flirPostProcess);
+        this.flirPostProcessAttached = true;
+      }
     } else {
-      this.applyDaylightAtmosphere();
+      if (this.flirPostProcess && this.flirPostProcessAttached) {
+        this.camera.detachPostProcess(this.flirPostProcess);
+        this.flirPostProcessAttached = false;
+      }
+      if (this.lastUnderwaterState) {
+        this.lastUnderwaterState = false;
+        this.syncUnderwaterPostFX(true);
+      } else {
+        this.applyDaylightAtmosphere();
+      }
     }
   }
 
@@ -1558,6 +1672,7 @@ export class BattlefieldGame {
     if (spawnId === 'VEH_TANK') deployVehType = 'tank';
     else if (spawnId === 'VEH_JEEP') deployVehType = 'jeep';
     else if (spawnId === 'VEH_DRONE_CARRIER') deployVehType = 'drone_carrier';
+    else if (spawnId === 'VEH_ICBM') deployVehType = 'icbm_carrier';
     else if (spawnId === 'VEH_HELI') deployVehType = 'helicopter';
     else if (spawnId === 'VEH_JET') deployVehType = 'jet';
     else if (spawnId === 'VEH_BOAT') deployVehType = 'patrol_boat';
@@ -1729,6 +1844,7 @@ export class BattlefieldGame {
     this.syncUnderwaterPostFX(false);
     this.ballistics.reset();
     this.jupiterEgg?.reset();
+    this.terrain.setJupiterSkyShadow(0, 0, 0.3, 1);
     this.vfx.reset();
     this.conquest.reset();
     this.destruction.reset();
@@ -2095,7 +2211,13 @@ export class BattlefieldGame {
         this.player.update(dt, vehTargets);
       }
 
-      const activeHeadingYaw = this.player.currentVehicle ? this.player.currentVehicle.yaw : this.player.yaw;
+      const camFwd = this.camera.getForwardRay(1).direction;
+      const activeHeadingYaw =
+        Math.hypot(camFwd.x, camFwd.z) > 0.05
+          ? Math.atan2(camFwd.x, camFwd.z)
+          : this.player.currentVehicle
+          ? this.player.currentVehicle.yaw
+          : this.player.yaw;
       this.jupiterEgg?.update(
         dt,
         this.player.position,
@@ -2104,6 +2226,10 @@ export class BattlefieldGame {
         this.player.alive && this.phase === 'PLAYING',
         this.player.stats.team
       );
+      if (this.jupiterEgg) {
+        const jSky = this.jupiterEgg.getSkyShadowState();
+        this.terrain.setJupiterSkyShadow(jSky.approach, jSky.dirX, jSky.dirY, jSky.dirZ);
+      }
 
       // 30Hz P2P state snapshot replication over WebRTC DataChannel
       if (this.gameMode === 'duel_1v1' && this.p2p.isConnected()) {
@@ -2200,12 +2326,7 @@ export class BattlefieldGame {
 
         if (this.phase === 'PLAYING') {
           const cv = this.player.currentVehicle;
-          const thermalOn = Boolean(
-            cv &&
-              cv.isFirstPersonCam &&
-              cv.isThermalOptic &&
-              (cv.type === 'tank' || cv.type === 'warship' || (cv.type === 'submarine' && cv.subDepth <= 6.2))
-          );
+          const thermalOn = this.player.isThermalActive();
           const underwaterOn = !thermalOn && this.camera.position.y < this.terrain.waterLevel - 0.08;
           this.syncThermalPostFX(thermalOn);
           this.syncUnderwaterPostFX(underwaterOn);
@@ -2264,6 +2385,7 @@ export class BattlefieldGame {
     this.smoothedFps = this.smoothedFps * 0.92 + instFps * 0.08;
 
     this.stepSimulation(dt);
+    this.vfx?.flushPendingVolumetric();
     this.scene.render();
   }
 
@@ -2589,6 +2711,11 @@ export class BattlefieldGame {
           veh.yaw = 0.72;
           veh.turretYaw = 0.85;
           this.player.syncVehicleCamera(0.85, 0.06);
+        } else if (type === 'icbm_carrier') {
+          veh.position.set(-28, this.terrain.getHeightAt(-28, -34), -34);
+          veh.yaw = 0.72;
+          veh.turretYaw = 0.85;
+          this.player.syncVehicleCamera(0.85, 0.06);
         } else if (type === 'patrol_boat') {
           veh.position.set(-92, this.terrain.waterLevel, -162);
           veh.yaw = 0.42;
@@ -2628,17 +2755,7 @@ export class BattlefieldGame {
         }
       },
       setTankThermal: (on: boolean) => {
-        const v = this.player.currentVehicle;
-        if (
-          v &&
-          (v.type === 'tank' ||
-            v.type === 'drone_carrier' ||
-            v.type === 'warship' ||
-            v.type === 'drone_mothership' ||
-            v.type === 'submarine')
-        ) {
-          v.isThermalOptic = on;
-        }
+        this.player.setThermalOptic(on);
       },
       exitVehicle: () => {
         if (this.player.currentVehicle) this.player.tryToggleVehicle();
@@ -2968,8 +3085,18 @@ export class BattlefieldGame {
           add('player', performance.now() - t0);
 
           t0 = performance.now();
-          const activeYaw = this.player.currentVehicle ? this.player.currentVehicle.yaw : this.player.yaw;
+          const camFwdStep = this.camera.getForwardRay(1).direction;
+          const activeYaw =
+            Math.hypot(camFwdStep.x, camFwdStep.z) > 0.05
+              ? Math.atan2(camFwdStep.x, camFwdStep.z)
+              : this.player.currentVehicle
+              ? this.player.currentVehicle.yaw
+              : this.player.yaw;
           this.jupiterEgg?.update(dt, this.player.position, this.camera.position, activeYaw, this.player.alive && this.phase === 'PLAYING', this.player.stats.team);
+          if (this.jupiterEgg) {
+            const jSky = this.jupiterEgg.getSkyShadowState();
+            this.terrain.setJupiterSkyShadow(jSky.approach, jSky.dirX, jSky.dirY, jSky.dirZ);
+          }
           add('jupiter', performance.now() - t0);
 
           t0 = performance.now();
@@ -3007,6 +3134,7 @@ export class BattlefieldGame {
       stepRender: (frames = 1) => {
         for (let i = 0; i < frames; i++) {
           this.stepSimulation(0.016);
+          this.vfx?.flushPendingVolumetric();
           this.scene.render();
         }
       },
@@ -3532,8 +3660,12 @@ export class BattlefieldGame {
       },
       getJupiterState: () => this.jupiterEgg?.getHudSnapshot() ?? null,
       jumpToJupiterSpace: (altY = 2350, approach = 0.0) => {
+        if (altY < 740 && this.player.inZeroGShip) {
+          this.jupiterEgg?.reset();
+          this.player.exitZeroGShip(new Vector3(0, altY, 0));
+        }
         const cv = this.player.currentVehicle;
-        const yw = this.player.yaw;
+        const yw = cv ? cv.yaw : this.player.yaw;
         if (cv) {
           cv.position.set(0, altY, 0);
           cv.yaw = yw;
@@ -3545,7 +3677,13 @@ export class BattlefieldGame {
           cv.root.position.copyFrom(cv.position);
         }
         this.player.position.set(0, altY, 0);
-        if (approach > 0) this.jupiterEgg?.debugForceApproach(approach);
+        const cf = this.camera.getForwardRay(1).direction;
+        const viewYaw = Math.hypot(cf.x, cf.z) > 0.05 ? Math.atan2(cf.x, cf.z) : yw;
+        if (approach > 0) this.jupiterEgg?.debugForceApproach(approach, viewYaw);
+        if (this.jupiterEgg) {
+          const jSky = this.jupiterEgg.getSkyShadowState();
+          this.terrain.setJupiterSkyShadow(jSky.approach, jSky.dirX, jSky.dirY, jSky.dirZ);
+        }
         return this.jupiterEgg?.getHudSnapshot() ?? null;
       },
       fireMissileAtKei: () => {
@@ -3574,7 +3712,98 @@ export class BattlefieldGame {
         });
         return { ok: true, targetId: first.id };
       },
+      getVoxelStats: () => this.destruction.voxels.getStats(),
+      carveVoxelTest: (x: number, y: number, z: number, radius = 4.5, damage = 400) => {
+        const destroyed = this.destruction.voxels.carveBlastSphere(new Vector3(x, y, z), radius, damage);
+        return { destroyed, stats: this.destruction.voxels.getStats() };
+      },
+      getFirstVoxelStructureCenter: () => {
+        const s = this.destruction.voxels.structures[0];
+        if (!s) return null;
+        return {
+          id: s.id,
+          x: (s.minX + s.maxX) * 0.5,
+          y: (s.minY + s.maxY) * 0.5,
+          z: (s.minZ + s.maxZ) * 0.5,
+          minY: s.minY,
+          maxY: s.maxY,
+          intact: s.intactCount,
+        };
+      },
+      enterZeroGShip: async () => {
+        await this.jupiterEgg.debugEnterShipNow();
+        this.stepSimulation(0.016);
+        this.scene.render();
+        return {
+          inZeroGShip: this.player.inZeroGShip,
+          pos: { x: this.player.position.x, y: this.player.position.y, z: this.player.position.z },
+          jupiter: this.jupiterEgg.getHudSnapshot(),
+        };
+      },
+      exitZeroGShip: () => {
+        this.jupiterEgg.requestExitShip();
+        return this.jupiterEgg.getHudSnapshot();
+      },
+      injectZeroGLook: (dmx: number, dmy: number, steps = 1) => {
+        for (let i = 0; i < steps; i++) {
+          this.player.injectZeroGInput(dmx, dmy);
+          this.stepSimulation(0.016);
+        }
+        const q = this.camera.rotationQuaternion;
+        const up = q ? Vector3.UpReadOnly.rotateByQuaternionToRef(q, new Vector3()) : Vector3.Up();
+        const fwd = q ? new Vector3(0, 0, 1).rotateByQuaternionToRef(q, new Vector3()) : Vector3.Forward();
+        return {
+          inZeroGShip: this.player.inZeroGShip,
+          camUpY: Number(up.y.toFixed(4)),
+          camFwdY: Number(fwd.y.toFixed(4)),
+          camFwdZ: Number(fwd.z.toFixed(4)),
+        };
+      },
+      setThermalMode: (on: boolean, polarity?: 'whot' | 'bhot') => {
+        this.player.setThermalOptic(on, polarity);
+        this.syncThermalPostFX(this.player.isThermalActive());
+        return {
+          active: this.player.isThermalActive(),
+          polarity: this.player.thermalPolarity,
+          hasPostProcess: this.flirPostProcessAttached,
+          vehicleType: this.player.currentVehicle?.type ?? null,
+        };
+      },
+      getThermalState: () => ({
+        active: this.player.isThermalActive(),
+        polarity: this.player.thermalPolarity,
+        hasPostProcess: this.flirPostProcessAttached,
+        vehicleType: this.player.currentVehicle?.type ?? null,
+        fpvActive: this.player.isFpvDroneActive,
+      }),
+      getFpvSwarmState: () => {
+        const t = this.ballistics.getPlayerFpvTelemetry();
+        const camQ = this.camera.rotationQuaternion;
+        const up = camQ ? Vector3.UpReadOnly.rotateByQuaternionToRef(camQ, new Vector3()) : this.camera.upVector;
+        return {
+          active: this.player.isFpvDroneActive,
+          holdTimer: this.player.fpvHoldCamTimer,
+          swarmRemaining: t ? t.swarmRemaining : 0,
+          wingmenAlive: t ? t.wingmenAlive : 0,
+          handoverSeq: t ? t.handoverSeq : 0,
+          speedKmh: t ? Math.round(t.speedKmh) : 0,
+          camUpY: Number(up.y.toFixed(4)),
+          droneFwdY: t ? Number(t.forward.y.toFixed(4)) : 0,
+          droneUpY: t ? Number(t.up.y.toFixed(4)) : 1,
+        };
+      },
+      launchIcbmTest: (mirv = false) => {
+        const v = this.player.currentVehicle;
+        if (!v || v.type !== 'icbm_carrier') return { ok: false, reason: 'not_in_icbm_carrier' };
+        const aimDir = new Vector3(Math.sin(v.yaw), 0.15, Math.cos(v.yaw)).normalize();
+        const targetPt = new Vector3(v.position.x + Math.sin(v.yaw) * 260, this.terrain.getHeightAt(v.position.x + Math.sin(v.yaw) * 260, v.position.z + Math.cos(v.yaw) * 260), v.position.z + Math.cos(v.yaw) * 260);
+        const fired = mirv
+          ? this.vehicles.fireVehicleSecondary(v, 'player', this.player.stats.team, true, aimDir, targetPt)
+          : this.vehicles.fireVehiclePrimary(v, 'player', this.player.stats.team, true, aimDir, targetPt);
+        return { ok: fired, icbmCount: this.ballistics.getActiveCountByKind('icbm') };
+      },
       renderOnly: () => {
+        this.vfx?.flushPendingVolumetric();
         this.scene.render();
       },
     };

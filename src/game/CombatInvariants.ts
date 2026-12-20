@@ -103,13 +103,42 @@ export function evaluateGroundRoadkill(
   sameTeam: boolean,
   isSelfExitGrace: boolean
 ): RoadkillOutcome {
-  if (vehicleType !== 'jeep' && vehicleType !== 'tank' && vehicleType !== 'drone_carrier') return { kind: 'ignore' };
+  if (
+    vehicleType !== 'jeep' &&
+    vehicleType !== 'tank' &&
+    vehicleType !== 'drone_carrier' &&
+    vehicleType !== 'icbm_carrier'
+  ) {
+    return { kind: 'ignore' };
+  }
   if (!Number.isFinite(speedMps) || speedMps < 5.0) return { kind: 'ignore' };
   if (isSelfExitGrace) return { kind: 'ignore' };
   if (sameTeam) return { kind: 'friendly_nudge' };
-  const lethal = speedMps >= 8.5 || vehicleType === 'tank' || vehicleType === 'drone_carrier';
+  const lethal =
+    speedMps >= 8.5 || vehicleType === 'tank' || vehicleType === 'drone_carrier' || vehicleType === 'icbm_carrier';
   const damage = lethal ? 165 : Math.round(55 + (speedMps - 5.0) * 18);
   return { kind: 'hit', damage, lethal };
+}
+
+/**
+ * Finite 3D vertical interval overlap test — guarantees no hitbox or trigger volume ever extends vertically to ±infinity.
+ */
+export function isVerticalIntervalOverlap(
+  aMinY: number,
+  aMaxY: number,
+  bMinY: number,
+  bMaxY: number,
+  margin = 0
+): boolean {
+  if (
+    !Number.isFinite(aMinY) ||
+    !Number.isFinite(aMaxY) ||
+    !Number.isFinite(bMinY) ||
+    !Number.isFinite(bMaxY)
+  ) {
+    return false;
+  }
+  return aMaxY + margin >= bMinY && aMinY - margin <= bMaxY;
 }
 
 export function shouldEnemyOrdnanceMiss(shooterTeam: Team, playerTeam: Team): boolean {
@@ -405,7 +434,7 @@ export const FPV_DRONE_LIMITS = Object.freeze({
   MAX_SPEED: 185, // 666 km/h full-throttle W boost!
   ACCEL_MPS2: 135,
   SPEED_RELAX_RATE: 1.8,
-  MAX_PITCH_RAD: 1.15,
+  MAX_PITCH_RAD: Math.PI * 100, // Unrestricted full 360° vertical loops — zero pitch lock!
   YAW_SENS: 0.0028,
   PITCH_SENS: 0.0024,
   KEY_TURN_RAD_S: 2.1,
@@ -419,6 +448,60 @@ export const FPV_DRONE_LIMITS = Object.freeze({
   POST_DETONATION_HOLD_SEC: 1.75,
 });
 
+export interface Quat4 {
+  x: number;
+  y: number;
+  z: number;
+  w: number;
+}
+
+export interface Vec3Mut {
+  x: number;
+  y: number;
+  z: number;
+}
+
+/** Multiplies two unit quaternions `a * b` into `out` and normalizes (Babylon.js LH-compatible Hamilton product). */
+export function quatMulToRef(a: Quat4, b: Quat4, out: Quat4): Quat4 {
+  const ax = a.x, ay = a.y, az = a.z, aw = a.w;
+  const bx = b.x, by = b.y, bz = b.z, bw = b.w;
+  let rx = aw * bx + ax * bw + ay * bz - az * by;
+  let ry = aw * by - ax * bz + ay * bw + az * bx;
+  let rz = aw * bz + ax * by - ay * bx + az * bw;
+  let rw = aw * bw - ax * bx - ay * by - az * bz;
+  const len = Math.hypot(rx, ry, rz, rw) || 1;
+  out.x = rx / len;
+  out.y = ry / len;
+  out.z = rz / len;
+  out.w = rw / len;
+  return out;
+}
+
+/** Constructs an axis-angle quaternion into `out` (matches `Quaternion.RotationAxis`). */
+export function quatFromAxisAngleToRef(ax: number, ay: number, az: number, angleRad: number, out: Quat4): Quat4 {
+  const half = angleRad * 0.5;
+  const s = Math.sin(half);
+  const c = Math.cos(half);
+  const len = Math.hypot(ax, ay, az) || 1;
+  out.x = (ax / len) * s;
+  out.y = (ay / len) * s;
+  out.z = (az / len) * s;
+  out.w = c;
+  return out;
+}
+
+/** Rotates vector `(vx, vy, vz)` by unit quaternion `q` into `out` (matches Babylon.js `rotateByQuaternionToRef`). */
+export function quatRotateVec3ToRef(q: Quat4, vx: number, vy: number, vz: number, out: Vec3Mut): Vec3Mut {
+  const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
+  const tx = 2 * (qy * vz - qz * vy);
+  const ty = 2 * (qz * vx - qx * vz);
+  const tz = 2 * (qx * vy - qy * vx);
+  out.x = vx + qw * tx + (qy * tz - qz * ty);
+  out.y = vy + qw * ty + (qz * tx - qx * tz);
+  out.z = vz + qw * tz + (qx * ty - qy * tx);
+  return out;
+}
+
 export interface PlayerFpvKinematics {
   yaw: number;
   pitch: number;
@@ -426,6 +509,15 @@ export interface PlayerFpvKinematics {
   aimYaw: number;
   aimPitch: number;
   speed: number;
+}
+
+export interface PlayerFpvQuatState {
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+  speed: number;
+  bankRoll: number;
 }
 
 export interface PlayerFpvSteerInput {
@@ -438,10 +530,10 @@ export interface PlayerFpvSteerInput {
 }
 
 /**
- * Pure UTG-style direct player FPV quadcopter flight kinematics:
- * - Mouse steers aimYaw & aimPitch (±1.15 rad) with A/D direct yaw turn assist
- * - Attitude smoothly tracks aim via exponential damping (k=14) and banks into turns (±0.5 rad)
- * - W/S throttle linearly between 0 m/s (hover) and 48 m/s (173 km/h), relaxing to 32 m/s cruise when released
+ * Pure UTG-style direct player FPV quadcopter flight kinematics (unrestricted pitch — ZERO vertical lock!):
+ * - Mouse steers aimYaw & unclamped aimPitch (can continuously loop vertically past ±90° through inverted and back up!)
+ * - Attitude smoothly tracks aim via exponential damping and banks into turns (±0.58 rad)
+ * - W/S throttle linearly between 0 m/s (hover) and 185 m/s (666 km/h), relaxing to 105 m/s cruise when released
  */
 export function stepPlayerFpvKinematics(
   state: PlayerFpvKinematics,
@@ -455,10 +547,8 @@ export function stepPlayerFpvKinematics(
   const invY = input.invY < 0 ? -1 : 1;
 
   state.aimYaw += dmx * FPV_DRONE_LIMITS.YAW_SENS + keyTurn * FPV_DRONE_LIMITS.KEY_TURN_RAD_S * safeDt;
-  state.aimPitch = Math.max(
-    -FPV_DRONE_LIMITS.MAX_PITCH_RAD,
-    Math.min(FPV_DRONE_LIMITS.MAX_PITCH_RAD, state.aimPitch - dmy * FPV_DRONE_LIMITS.PITCH_SENS * invY)
-  );
+  // NO pitch clamp! Continuous vertical looking down/up loops freely past ±90° through inverted and back!
+  state.aimPitch -= dmy * FPV_DRONE_LIMITS.PITCH_SENS * invY;
 
   const attAlpha = 1 - Math.exp(-FPV_DRONE_LIMITS.ATTITUDE_DAMP * safeDt);
   const turn = (state.aimYaw - state.yaw) * attAlpha;
@@ -481,4 +571,277 @@ export function stepPlayerFpvKinematics(
   state.roll += (bankTarget - state.roll) * (1 - Math.exp(-FPV_DRONE_LIMITS.BANK_DAMP * safeDt));
 }
 
+const tmpQCur: Quat4 = { x: 0, y: 0, z: 0, w: 1 };
+const tmpQStep: Quat4 = { x: 0, y: 0, z: 0, w: 1 };
+const tmpQRes: Quat4 = { x: 0, y: 0, z: 0, w: 1 };
 
+/**
+ * Pure 3D Quaternion Acro FPV Drone flight step — ZERO gimbal lock, ZERO vertical pitch stop!
+ * Looking continuously down (dmy > 0) rotates cleanly past -90° through inverted flight and back up!
+ */
+export function stepPlayerFpvQuaternion(
+  state: PlayerFpvQuatState,
+  input: PlayerFpvSteerInput,
+  dt: number
+): void {
+  const safeDt = Math.max(1e-4, Math.min(0.1, Number.isFinite(dt) ? dt : 0.016));
+  const dmx = Number.isFinite(input.dmx) ? input.dmx : 0;
+  const dmy = Number.isFinite(input.dmy) ? input.dmy : 0;
+  const keyTurn = Math.max(-1, Math.min(1, Number.isFinite(input.keyTurn) ? input.keyTurn : 0));
+  const invY = input.invY < 0 ? -1 : 1;
+
+  const dYaw = dmx * FPV_DRONE_LIMITS.YAW_SENS + keyTurn * FPV_DRONE_LIMITS.KEY_TURN_RAD_S * safeDt;
+  // Positive X rotation in Babylon LH space pitches +Z nose DOWN (dmy > 0 looks down, continues through -90° -> inverted -> up!)
+  const dPitch = dmy * FPV_DRONE_LIMITS.PITCH_SENS * invY;
+
+  tmpQCur.x = state.qx;
+  tmpQCur.y = state.qy;
+  tmpQCur.z = state.qz;
+  tmpQCur.w = state.qw;
+
+  if (Math.abs(dYaw) > 1e-8) {
+    quatFromAxisAngleToRef(0, 1, 0, dYaw, tmpQStep);
+    quatMulToRef(tmpQCur, tmpQStep, tmpQRes);
+    tmpQCur.x = tmpQRes.x;
+    tmpQCur.y = tmpQRes.y;
+    tmpQCur.z = tmpQRes.z;
+    tmpQCur.w = tmpQRes.w;
+  }
+  if (Math.abs(dPitch) > 1e-8) {
+    quatFromAxisAngleToRef(1, 0, 0, dPitch, tmpQStep);
+    quatMulToRef(tmpQCur, tmpQStep, tmpQRes);
+    tmpQCur.x = tmpQRes.x;
+    tmpQCur.y = tmpQRes.y;
+    tmpQCur.z = tmpQRes.z;
+    tmpQCur.w = tmpQRes.w;
+  }
+
+  state.qx = tmpQCur.x;
+  state.qy = tmpQCur.y;
+  state.qz = tmpQCur.z;
+  state.qw = tmpQCur.w;
+
+  if (input.up) {
+    state.speed = Math.min(FPV_DRONE_LIMITS.MAX_SPEED, state.speed + FPV_DRONE_LIMITS.ACCEL_MPS2 * safeDt);
+  } else if (input.down) {
+    state.speed = Math.max(FPV_DRONE_LIMITS.MIN_SPEED, state.speed - FPV_DRONE_LIMITS.ACCEL_MPS2 * safeDt);
+  } else {
+    state.speed +=
+      (FPV_DRONE_LIMITS.DEFAULT_SPEED - state.speed) * (1 - Math.exp(-FPV_DRONE_LIMITS.SPEED_RELAX_RATE * safeDt));
+  }
+
+  const yawRate = dYaw / safeDt;
+  const bankTarget = Math.max(
+    -FPV_DRONE_LIMITS.MAX_BANK_RAD,
+    Math.min(FPV_DRONE_LIMITS.MAX_BANK_RAD, -yawRate * FPV_DRONE_LIMITS.BANK_GAIN)
+  );
+  state.bankRoll += (bankTarget - state.bankRoll) * (1 - Math.exp(-FPV_DRONE_LIMITS.BANK_DAMP * safeDt));
+}
+
+export interface ZeroGSuitState {
+  px: number;
+  py: number;
+  pz: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  qx: number;
+  qy: number;
+  qz: number;
+  qw: number;
+}
+
+export interface ZeroGSuitInput {
+  dmx: number;
+  dmy: number;
+  invY: number;
+  moveFwd: number; // -1..+1 (S/W)
+  moveRight: number; // -1..+1 (A/D)
+  moveUp: number; // -1..+1 (Ctrl/Space)
+  rollInput: number; // -1..+1 (Q/E)
+  boost: boolean; // Shift
+}
+
+export interface ZeroGChamberBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  minZ: number;
+  maxZ: number;
+}
+
+const tmpZGFwd: Vec3Mut = { x: 0, y: 0, z: 1 };
+const tmpZGRight: Vec3Mut = { x: 1, y: 0, z: 0 };
+const tmpZGUp: Vec3Mut = { x: 0, y: 1, z: 0 };
+
+/**
+ * Pure 6-DOF Zero-G Space Suit Kinematics for the Jupiter 2011 *Odyssey 9* Spacecraft Interior:
+ * - Unrestricted local-axis quaternion camera (ZERO pitch lock — pitch past ±90°, flip upside-down, roll freely with Q/E!)
+ * - True 3D inertial RCS jetpack thrust along camera forward/right/up axes with smooth micro-damping & chamber AABB bounce
+ */
+export function stepZeroGSuitKinematics(
+  state: ZeroGSuitState,
+  input: ZeroGSuitInput,
+  bounds: ZeroGChamberBounds | null,
+  dt: number
+): void {
+  const safeDt = Math.max(1e-4, Math.min(0.1, Number.isFinite(dt) ? dt : 0.016));
+  const dmx = Number.isFinite(input.dmx) ? input.dmx : 0;
+  const dmy = Number.isFinite(input.dmy) ? input.dmy : 0;
+  const invY = input.invY < 0 ? -1 : 1;
+  const rollIn = Math.max(-1, Math.min(1, Number.isFinite(input.rollInput) ? input.rollInput : 0));
+
+  tmpQCur.x = state.qx;
+  tmpQCur.y = state.qy;
+  tmpQCur.z = state.qz;
+  tmpQCur.w = state.qw;
+
+  const dYaw = dmx * 0.0024;
+  const dPitch = dmy * 0.0024 * invY;
+  const dRoll = -rollIn * 2.15 * safeDt;
+
+  if (Math.abs(dYaw) > 1e-8) {
+    quatFromAxisAngleToRef(0, 1, 0, dYaw, tmpQStep);
+    quatMulToRef(tmpQCur, tmpQStep, tmpQRes);
+    tmpQCur.x = tmpQRes.x; tmpQCur.y = tmpQRes.y; tmpQCur.z = tmpQRes.z; tmpQCur.w = tmpQRes.w;
+  }
+  if (Math.abs(dPitch) > 1e-8) {
+    quatFromAxisAngleToRef(1, 0, 0, dPitch, tmpQStep);
+    quatMulToRef(tmpQCur, tmpQStep, tmpQRes);
+    tmpQCur.x = tmpQRes.x; tmpQCur.y = tmpQRes.y; tmpQCur.z = tmpQRes.z; tmpQCur.w = tmpQRes.w;
+  }
+  if (Math.abs(dRoll) > 1e-8) {
+    quatFromAxisAngleToRef(0, 0, 1, dRoll, tmpQStep);
+    quatMulToRef(tmpQCur, tmpQStep, tmpQRes);
+    tmpQCur.x = tmpQRes.x; tmpQCur.y = tmpQRes.y; tmpQCur.z = tmpQRes.z; tmpQCur.w = tmpQRes.w;
+  }
+
+  state.qx = tmpQCur.x;
+  state.qy = tmpQCur.y;
+  state.qz = tmpQCur.z;
+  state.qw = tmpQCur.w;
+
+  // Derive 3D orthonormal suit thrust basis directly from unrestricted orientation quaternion
+  quatRotateVec3ToRef(tmpQCur, 0, 0, 1, tmpZGFwd);
+  quatRotateVec3ToRef(tmpQCur, 1, 0, 0, tmpZGRight);
+  quatRotateVec3ToRef(tmpQCur, 0, 1, 0, tmpZGUp);
+
+  const f = Math.max(-1, Math.min(1, Number.isFinite(input.moveFwd) ? input.moveFwd : 0));
+  const r = Math.max(-1, Math.min(1, Number.isFinite(input.moveRight) ? input.moveRight : 0));
+  const u = Math.max(-1, Math.min(1, Number.isFinite(input.moveUp) ? input.moveUp : 0));
+
+  let ax = tmpZGFwd.x * f + tmpZGRight.x * r + tmpZGUp.x * u;
+  let ay = tmpZGFwd.y * f + tmpZGRight.y * r + tmpZGUp.y * u;
+  let az = tmpZGFwd.z * f + tmpZGRight.z * r + tmpZGUp.z * u;
+  const aLen = Math.hypot(ax, ay, az);
+  if (aLen > 1e-5) {
+    const thrust = input.boost ? 22.0 : 13.5;
+    ax = (ax / aLen) * thrust;
+    ay = (ay / aLen) * thrust;
+    az = (az / aLen) * thrust;
+    state.vx += ax * safeDt;
+    state.vy += ay * safeDt;
+    state.vz += az * safeDt;
+  }
+
+  // Subtle inertial RCS stabilization drag (feels floaty & weightless while staying controllable in combat!)
+  const damp = Math.exp(-(aLen > 1e-5 ? 1.15 : 0.72) * safeDt);
+  state.vx *= damp;
+  state.vy *= damp;
+  state.vz *= damp;
+
+  const maxSpd = input.boost ? 14.5 : 9.2;
+  const spd = Math.hypot(state.vx, state.vy, state.vz);
+  if (spd > maxSpd) {
+    const s = maxSpd / spd;
+    state.vx *= s;
+    state.vy *= s;
+    state.vz *= s;
+  }
+
+  state.px += state.vx * safeDt;
+  state.py += state.vy * safeDt;
+  state.pz += state.vz * safeDt;
+
+  if (bounds) {
+    if (state.px < bounds.minX) { state.px = bounds.minX; if (state.vx < 0) state.vx = -state.vx * 0.25; }
+    else if (state.px > bounds.maxX) { state.px = bounds.maxX; if (state.vx > 0) state.vx = -state.vx * 0.25; }
+    if (state.py < bounds.minY) { state.py = bounds.minY; if (state.vy < 0) state.vy = -state.vy * 0.25; }
+    else if (state.py > bounds.maxY) { state.py = bounds.maxY; if (state.vy > 0) state.vy = -state.vy * 0.25; }
+    if (state.pz < bounds.minZ) { state.pz = bounds.minZ; if (state.vz < 0) state.vz = -state.vz * 0.25; }
+    else if (state.pz > bounds.maxZ) { state.pz = bounds.maxZ; if (state.vz > 0) state.vz = -state.vz * 0.25; }
+  }
+}
+
+/**
+ * Pure structural-integrity solver: finds all intact voxels disconnected from ground layer (vy === 0)
+ * via 6-connected face adjacency. Deterministic, fast, zero Babylon dependency.
+ */
+export function findUnsupportedVoxelIndices(
+  cells: Uint8Array,
+  nx: number,
+  ny: number,
+  nz: number,
+  visitedScratch?: Uint8Array,
+  queueScratch?: Int32Array
+): number[] {
+  const total = nx * ny * nz;
+  const visited = visitedScratch && visitedScratch.length >= total ? visitedScratch : new Uint8Array(total);
+  visited.fill(0, 0, total);
+  const queue = queueScratch && queueScratch.length >= total ? queueScratch : new Int32Array(total);
+  const strideZ = nx;
+  const strideY = nx * nz;
+  let qHead = 0;
+  let qTail = 0;
+
+  for (let z = 0; z < nz; z++) {
+    const rowOff = z * strideZ;
+    for (let x = 0; x < nx; x++) {
+      const idx = rowOff + x;
+      if (cells[idx] !== 0) {
+        visited[idx] = 1;
+        queue[qTail++] = idx;
+      }
+    }
+  }
+
+  while (qHead < qTail) {
+    const idx = queue[qHead++];
+    const y = Math.floor(idx / strideY);
+    const rem = idx - y * strideY;
+    const z = Math.floor(rem / strideZ);
+    const x = rem - z * strideZ;
+
+    if (x > 0) {
+      const n = idx - 1;
+      if (cells[n] !== 0 && visited[n] === 0) { visited[n] = 1; queue[qTail++] = n; }
+    }
+    if (x + 1 < nx) {
+      const n = idx + 1;
+      if (cells[n] !== 0 && visited[n] === 0) { visited[n] = 1; queue[qTail++] = n; }
+    }
+    if (z > 0) {
+      const n = idx - strideZ;
+      if (cells[n] !== 0 && visited[n] === 0) { visited[n] = 1; queue[qTail++] = n; }
+    }
+    if (z + 1 < nz) {
+      const n = idx + strideZ;
+      if (cells[n] !== 0 && visited[n] === 0) { visited[n] = 1; queue[qTail++] = n; }
+    }
+    if (y > 0) {
+      const n = idx - strideY;
+      if (cells[n] !== 0 && visited[n] === 0) { visited[n] = 1; queue[qTail++] = n; }
+    }
+    if (y + 1 < ny) {
+      const n = idx + strideY;
+      if (cells[n] !== 0 && visited[n] === 0) { visited[n] = 1; queue[qTail++] = n; }
+    }
+  }
+
+  const detached: number[] = [];
+  for (let i = 0; i < total; i++) {
+    if (cells[i] !== 0 && visited[i] === 0) detached.push(i);
+  }
+  return detached;
+}

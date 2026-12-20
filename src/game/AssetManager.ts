@@ -65,7 +65,7 @@ const BOOT_MODEL_MANIFEST: Record<string, string> = {
   boat_patrol: './models/boat_patrol.glb',
   warship: './models/warship.glb',
   submarine: './models/submarine.glb',
-  drone_carrier: './models/drone_carrier.glb',
+  icbm_carrier: './models/icbm_carrier.glb',
   drone_mothership: './models/drone_mothership.glb',
   fpv_drone: './models/fpv_drone.glb',
   weapon_rocket: './models/weapon_rocket.glb',
@@ -103,7 +103,7 @@ export const VERIFIED_MODEL_ROTY: Record<string, number> = {
   boat_patrol: 0,
   warship: 0,
   submarine: 0,
-  drone_carrier: 0,
+  icbm_carrier: 0,
   drone_mothership: Math.PI,
   fpv_drone: 0,
   truck: 0,
@@ -285,6 +285,13 @@ export class AssetManager {
     return this.deferredComplete;
   }
 
+  /** Lazily loads an on-demand optional GLB (e.g. kei_key.glb for the Jupiter 2011 space ship easter egg). */
+  public async loadOptionalModel(key: string, url: string): Promise<boolean> {
+    if (this.containers.has(key)) return true;
+    await this.loadModel(key, url);
+    return this.containers.has(key);
+  }
+
   private loadTex(url: string): Texture {
     const tex = new Texture(url, this.scene, false, true, Texture.TRILINEAR_SAMPLINGMODE);
     tex.wrapU = Texture.WRAP_ADDRESSMODE;
@@ -305,9 +312,11 @@ export class AssetManager {
       key.startsWith('jeep_') ||
       key.startsWith('heli_') ||
       key === 'truck' ||
+      key === 'icbm_carrier' ||
       key === 'jet_f15' ||
       key === 'boat_patrol' ||
       key === 'warship' ||
+      key === 'drone_mothership' ||
       key === 'submarine';
     const isBuilding = key.startsWith('env_building');
 

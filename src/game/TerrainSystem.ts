@@ -1557,6 +1557,8 @@ export class TerrainSystem {
       uniform float uThermal;
       uniform float uUnderwater;
       uniform float uSpaceFactor;
+      uniform float uJupiterApproach;
+      uniform vec3 uJupiterDir;
       uniform vec3 uSkyZenith;
       uniform vec3 uSkyMidCool;
       uniform vec3 uSkyMidWarm;
@@ -1612,16 +1614,16 @@ export class TerrainSystem {
         float sf = clamp(uSpaceFactor, 0.0, 1.0);
 
         if (uThermal > 0.5) {
-          vec3 flirHorizon = vec3(0.23, 0.27, 0.25);
-          vec3 flirMidSky  = vec3(0.085, 0.105, 0.098);
-          vec3 flirZenith  = vec3(0.025, 0.032, 0.029);
+          vec3 flirHorizon = vec3(0.20, 0.205, 0.21);
+          vec3 flirMidSky  = vec3(0.075, 0.078, 0.082);
+          vec3 flirZenith  = vec3(0.022, 0.023, 0.025);
           vec3 flirSky = mix(flirHorizon, flirMidSky, smoothstep(0.0, 0.14, y));
           flirSky = mix(flirSky, flirZenith, smoothstep(0.10, 0.58, y));
           if (dir.y > 0.02) {
             vec2 cloudUv = dir.xz / (dir.y + 0.15) * 1.35 + vec2(time * 0.007, time * 0.003);
             float c1 = fbm(cloudUv);
             float cloudBand = smoothstep(0.45, 0.80, c1) * smoothstep(0.02, 0.18, dir.y);
-            flirSky = mix(flirSky, vec3(0.22, 0.26, 0.24), cloudBand * 0.52);
+            flirSky = mix(flirSky, vec3(0.21, 0.215, 0.22), cloudBand * 0.48);
           }
           gl_FragColor = vec4(flirSky, 1.0);
           return;
@@ -1656,22 +1658,25 @@ export class TerrainSystem {
         sky = mix(sky, zenithCol, smoothstep(mix(0.18, 0.07, sf), mix(0.82, 0.36, sf), y));
 
         // Thin glowing electric-blue Earth atmospheric limb when viewing from high near-space altitude!
-        if (sf > 0.05) {
-          float limbBand = exp(-abs(dir.y + 0.015) * mix(10.0, 22.0, sf)) * sf;
+        // Fade out once deep in Jupiter's orbit (inside Odyssey 9 at uJupiterApproach -> 1.0).
+        float deepJupOrbit = smoothstep(0.84, 0.99, uJupiterApproach);
+        if (sf > 0.05 && deepJupOrbit < 0.99) {
+          float limbBand = exp(-abs(dir.y + 0.015) * mix(10.0, 22.0, sf)) * sf * (1.0 - deepJupOrbit);
           sky += vec3(0.16, 0.46, 0.92) * limbBand * 0.42;
         }
 
-        float atmosMult = 1.0 - sf * 0.78;
+        float atmosMult = (1.0 - sf * 0.78) * (1.0 - deepJupOrbit);
         float horizonGlow = exp(-y * 5.2) * pow(sunSide, 2.2) * atmosMult;
         sky += uSkyGlowTint * horizonGlow * 0.34;
         vec3 sunHalo = uSkySunHorizon * pow(sunDot, 7.0) * 0.17 * atmosMult;
-        vec3 sunGlow = uSkyCloudLit * pow(sunDot, 34.0) * 0.32 * (1.0 - sf * 0.45);
-        vec3 sunCore = vec3(1.0, 0.98, 0.94) * smoothstep(0.99982, 0.99995, sunDot) * (2.2 + sf * 1.4);
+        vec3 sunGlow = uSkyCloudLit * pow(sunDot, 34.0) * 0.32 * (1.0 - sf * 0.45) * (1.0 - deepJupOrbit * 0.85);
+        vec3 sunCore = vec3(1.0, 0.98, 0.94) * smoothstep(0.99982, 0.99995, sunDot) * (2.2 + sf * 1.4) * (1.0 - deepJupOrbit * 0.65);
         sky += sunHalo + sunGlow + sunCore;
 
         // Crisp multi-layer twinkling starfield emerging as the sky darkens into outer space!
-        if (sf > 0.10 && dir.y > -0.02) {
-          float starVis = smoothstep(0.10, 0.76, sf) * smoothstep(-0.02, 0.16, dir.y) * (1.0 - smoothstep(0.985, 0.999, sunDot));
+        float starHorizMask = mix(smoothstep(-0.02, 0.16, dir.y), 1.0, deepJupOrbit);
+        if (sf > 0.10 && starHorizMask > 0.01) {
+          float starVis = smoothstep(0.10, 0.76, sf) * starHorizMask * (1.0 - smoothstep(0.985, 0.999, sunDot));
           if (starVis > 0.01) {
             float phi = atan(dir.x, dir.z);
             float theta = asin(clamp(dir.y, -1.0, 1.0));
@@ -1683,7 +1688,7 @@ export class TerrainSystem {
         }
 
         // Fade clouds out above the troposphere and branch-skip the entire fbm cloud loop in space!
-        float cloudFade = 1.0 - smoothstep(0.16, 0.62, sf);
+        float cloudFade = (1.0 - smoothstep(0.16, 0.62, sf)) * (1.0 - deepJupOrbit);
         if (dir.y > 0.015 && cloudFade > 0.01) {
           // 1. Lightweight high-altitude wispy cirrus streaks (1 noise eval!)
           vec2 cirrusUv = dir.xz / (dir.y + 0.26) * vec2(0.95, 2.2) + vec2(time * 0.004, time * 0.002);
@@ -1710,9 +1715,67 @@ export class TerrainSystem {
           sky = mix(sky, cloudCol, cloudDensity * horizonFade * 0.84 * cloudFade);
         }
 
-        vec3 fogMatchBase = mix(uSkyFogMatch * 0.94, uSkyFogMatch * 1.05, sunSide * 0.55);
-        vec3 fogMatch = mix(fogMatchBase, vec3(0.025, 0.075, 0.17), smoothstep(0.15, 0.92, sf));
-        sky = mix(fogMatch, sky, smoothstep(-0.04, 0.11, dir.y));
+        // Apply Earth-ocean horizon fog blend BEFORE Jupiter (and fade it out in deep Jupiter orbit!)
+        if (deepJupOrbit < 0.99) {
+          vec3 fogMatchBase = mix(uSkyFogMatch * 0.94, uSkyFogMatch * 1.05, sunSide * 0.55);
+          vec3 fogMatch = mix(fogMatchBase, vec3(0.025, 0.075, 0.17), smoothstep(0.15, 0.92, sf));
+          float earthHorizBlend = (1.0 - smoothstep(-0.04, 0.11, dir.y)) * (1.0 - deepJupOrbit);
+          sky = mix(sky, fogMatch, earthHorizBlend);
+        } else {
+          // Pure abyssal outer-space backdrop everywhere outside Odyssey 9's panoramic viewport
+          sky = mix(sky, spaceBlack, (1.0 - smoothstep(-0.18, 0.05, dir.y)) * 0.75);
+        }
+
+        // Giant Looming Shadowed Jupiter directly inside the celestial sky dome (ZERO floating 3D ball!)
+        if (uJupiterApproach > 0.005) {
+          vec3 jDir = normalize(uJupiterDir);
+          float jDot = dot(dir, jDir);
+          float jAngR = mix(0.26, 0.72, uJupiterApproach);
+          float jCosEdge = cos(jAngR);
+          // Brooding eclipse shadow penumbra darkens the surrounding sky dome!
+          float penumbra = smoothstep(cos(jAngR * 1.65), jCosEdge, jDot) * (0.48 + 0.44 * uJupiterApproach);
+          sky *= (1.0 - penumbra * 0.72);
+          if (jDot > jCosEdge - 0.05) {
+            vec3 refUp = abs(jDir.y) > 0.92 ? vec3(0.0, 0.0, 1.0) : vec3(0.14, 1.0, 0.04);
+            vec3 jUp = normalize(refUp - jDir * dot(refUp, jDir));
+            vec3 jRight = normalize(cross(jUp, jDir));
+            vec3 rel = dir - jDir * jDot;
+            float sinR = max(0.001, sin(jAngR));
+            vec2 disc = vec2(dot(rel, jRight), dot(rel, jUp)) / sinR;
+            float r2 = dot(disc, disc);
+            float discMask = 1.0 - smoothstep(0.955, 1.005, r2);
+            float rimRing = smoothstep(0.74, 0.975, r2) * (1.0 - smoothstep(0.975, 1.065, r2));
+            vec3 sunTang = normalize(L - jDir * dot(L, jDir) + vec3(0.0, 0.35, 0.0));
+            float sunCrescent = clamp(dot(normalize(rel + vec3(1e-5)), sunTang) * 0.55 + 0.58, 0.22, 1.0);
+            if (discMask > 0.001) {
+              float zSph = sqrt(max(0.0, 1.0 - min(1.0, r2)));
+              float lat = asin(clamp(disc.y, -1.0, 1.0));
+              float lon = atan(disc.x, max(0.05, zSph)) + time * 0.012;
+              float turb = fbm(vec2(lon * 2.4, lat * 4.2)) * 0.14;
+              float bandWave = sin((lat + turb) * 19.0) * 0.5 + 0.5;
+              float fineBand = sin(lat * 38.0 - turb * 2.2) * 0.5 + 0.5;
+              vec3 shadowDark = vec3(0.015, 0.014, 0.022);
+              vec3 shadowUmber = vec3(0.15, 0.082, 0.055);
+              vec3 shadowOchre = vec3(0.31, 0.19, 0.125);
+              vec3 jCol = mix(shadowDark, shadowUmber, bandWave * 0.78);
+              jCol = mix(jCol, shadowOchre, fineBand * 0.46 * (0.35 + 0.65 * sunCrescent));
+              // Brooding Great Red Spot storm vortex peering through the dark eclipse!
+              vec2 grsD = (disc - vec2(0.22, -0.18)) * vec2(1.0, 1.75);
+              float grs = exp(-dot(grsD, grsD) * 24.0);
+              jCol = mix(jCol, vec3(0.46, 0.125, 0.052), grs * 0.88);
+              float limbLit = pow(1.0 - zSph, 2.2) * sunCrescent;
+              jCol *= (0.44 + 0.56 * (0.28 + 0.72 * limbLit));
+              jCol += vec3(0.68, 0.30, 0.11) * pow(1.0 - zSph, 3.3) * sunCrescent * 0.76;
+              float aboveHoriz = mix(smoothstep(-0.04, 0.08, dir.y), 1.0, deepJupOrbit);
+              float skyOpaque = clamp(0.76 + uJupiterApproach * 0.24, 0.0, 1.0) * aboveHoriz;
+              sky = mix(sky, jCol, discMask * skyOpaque);
+            }
+            float rimHoriz = mix(smoothstep(-0.04, 0.08, dir.y), 1.0, deepJupOrbit);
+            vec3 coronaCol = vec3(0.95, 0.48, 0.19) * rimRing * sunCrescent * (0.52 + 0.44 * uJupiterApproach) * rimHoriz;
+            sky += coronaCol;
+          }
+        }
+
         gl_FragColor = vec4(sky, 1.0);
       }
     `;
@@ -1731,6 +1794,8 @@ export class TerrainSystem {
           'uThermal',
           'uUnderwater',
           'uSpaceFactor',
+          'uJupiterApproach',
+          'uJupiterDir',
           'uSkyZenith',
           'uSkyMidCool',
           'uSkyMidWarm',
@@ -1749,6 +1814,8 @@ export class TerrainSystem {
     mat.setFloat('uThermal', 0);
     mat.setFloat('uUnderwater', 0);
     mat.setFloat('uSpaceFactor', 0);
+    mat.setFloat('uJupiterApproach', 0);
+    mat.setVector3('uJupiterDir', new Vector3(0, 0.3, 1));
     sky.material = mat;
     sky.infiniteDistance = true;
     sky.isPickable = false;
@@ -1919,16 +1986,16 @@ export class TerrainSystem {
           float ndvT = max(dot(N, V), 0.001);
           float fresT = pow(1.0 - ndvT, 3.2);
           float waveSlope = clamp(dot(N, normalize(vec3(L.x, 0.55, L.z))) * 0.5 + 0.5, 0.0, 1.0);
-          float swellHi = smoothstep(0.45, 0.92, vSwellCrest) * 0.075 * macroFade;
-          float ripple = ((r1.a * 0.55 + r2.a * 0.45) - 0.5) * 0.095 * (0.35 + 0.65 * macroFade);
-          vec3 coldWater = vec3(0.032, 0.042, 0.038)
-            + vec3(0.055, 0.068, 0.062) * (waveSlope - 0.35) * (0.40 + 0.60 * macroFade)
+          float swellHi = smoothstep(0.45, 0.92, vSwellCrest) * 0.068 * macroFade;
+          float ripple = ((r1.a * 0.55 + r2.a * 0.45) - 0.5) * 0.085 * (0.35 + 0.65 * macroFade);
+          vec3 coldWater = vec3(0.042, 0.044, 0.046)
+            + vec3(0.058, 0.060, 0.062) * (waveSlope - 0.35) * (0.40 + 0.60 * macroFade)
             + vec3(ripple + swellHi);
-          coldWater += vec3(0.045, 0.056, 0.052) * fresT * 0.55;
+          coldWater += vec3(0.048, 0.050, 0.052) * fresT * 0.52;
           float shoreT = (1.0 - smoothstep(0.05, 1.5, vWaterDepth)) * (0.45 + 0.55 * foamNoise);
-          coldWater += vec3(0.09, 0.11, 0.10) * shoreT;
+          coldWater += vec3(0.095, 0.098, 0.10) * shoreT;
           float fogT = clamp(1.0 - exp(-pow(dist * 0.00075, 2.0)), 0.0, 0.62);
-          coldWater = mix(coldWater, vec3(0.075, 0.092, 0.086), fogT);
+          coldWater = mix(coldWater, vec3(0.082, 0.085, 0.088), fogT);
           float horizonFadeT = 1.0 - smoothstep(4650.0, 5500.0, length(vWorldPos.xz));
           gl_FragColor = vec4(coldWater, clamp(edgeAlpha + 0.45, 0.0, 1.0) * horizonFadeT);
           return;
@@ -2094,6 +2161,18 @@ export class TerrainSystem {
     const val = active ? 1.0 : 0.0;
     this.skyMat.setFloat('uThermal', val);
     this.waterMat.setFloat('uThermal', val);
+  }
+
+  private readonly tmpJupiterDir = new Vector3(0, 0.3, 1);
+
+  public setJupiterSkyShadow(approach: number, dirX: number, dirY: number, dirZ: number): void {
+    if (!this.skyMat) return;
+    const clamped = Math.max(0, Math.min(1, Number.isFinite(approach) ? approach : 0));
+    this.skyMat.setFloat('uJupiterApproach', clamped);
+    if (clamped > 0.001) {
+      this.tmpJupiterDir.set(dirX, dirY, dirZ);
+      this.skyMat.setVector3('uJupiterDir', this.tmpJupiterDir);
+    }
   }
 
   public addBlastScorch(x: number, z: number, radius: number): void {

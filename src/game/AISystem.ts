@@ -554,9 +554,9 @@ export class AISystem {
   public setThermalMode(active: boolean): void {
     if (this.thermalActive === active) return;
     this.thermalActive = active;
-    const bodyEmissive = active ? new Color3(2.35, 2.45, 2.35) : Color3.Black();
-    const visorEmissive = active ? new Color3(0.45, 0.48, 0.46) : Color3.Black();
-    const gunEmissive = active ? new Color3(0.24, 0.26, 0.24) : Color3.Black();
+    const bodyEmissive = active ? new Color3(2.65, 2.65, 2.65) : Color3.Black();
+    const visorEmissive = active ? new Color3(0.42, 0.42, 0.42) : Color3.Black();
+    const gunEmissive = active ? new Color3(0.26, 0.26, 0.26) : Color3.Black();
     if (this.usBodyMat) {
       this.usBodyMat.emissiveColor.copyFrom(bodyEmissive);
     }
@@ -1319,6 +1319,7 @@ export class AISystem {
         for (let vi = 0; vi < vehs.length; vi++) {
           const v = vehs[vi];
           if (!v.alive || v.homeTeam !== bot.stats.team || v.driverId) continue;
+          if (v.type === 'icbm_carrier') continue;
           if (v.lastPilotId === 'player' && v.pilotLingerTimer > 0) continue;
           if (v.homeTeam === 'US' && elapsedSec < 18) continue;
 
@@ -1364,8 +1365,8 @@ export class AISystem {
 
       this.tmpEye.set(bot.position.x, bot.position.y + (bot.vehicle ? 2.6 : 1.5), bot.position.z);
       bot.scanTimer -= dt;
-      if (bot.scanTimer <= 0) {
-        bot.scanTimer = 0.22 + (bi % 5) * 0.018;
+      if (bot.scanTimer <= 0 && (bi & 3) === (this.aiFrameCounter & 3)) {
+        bot.scanTimer = 0.24 + (bi % 5) * 0.022;
         let found = false;
         let bestDist = bot.vehicle
           ? bot.vehicle.type === 'jet'
@@ -1390,9 +1391,14 @@ export class AISystem {
           }
         }
 
+        // Prefilter top-2 closest enemy bots by squared distance BEFORE issuing any LOS raycasts
         const bx = bot.position.x;
         const by = bot.position.y;
         const bz = bot.position.z;
+        let c1Idx = -1;
+        let c1DistSq = bestDistSq;
+        let c2Idx = -1;
+        let c2DistSq = bestDistSq;
         for (let oi = 0; oi < this.bots.length; oi++) {
           const other = this.bots[oi];
           if (!other.alive || other.stats.team === bot.stats.team) continue;
@@ -1400,12 +1406,33 @@ export class AISystem {
           const ody = other.position.y - by;
           const odz = other.position.z - bz;
           const dSq = odx * odx + ody * ody + odz * odz;
-          if (dSq < bestDistSq) {
-            const aimY = other.vehicle ? 2.2 : other.isCrouching ? 0.78 : 1.05;
-            this.tmpTargetEye.set(other.position.x, other.position.y + aimY, other.position.z);
+          if (dSq < c1DistSq) {
+            c2Idx = c1Idx;
+            c2DistSq = c1DistSq;
+            c1Idx = oi;
+            c1DistSq = dSq;
+          } else if (dSq < c2DistSq) {
+            c2Idx = oi;
+            c2DistSq = dSq;
+          }
+        }
+
+        if (c1Idx >= 0) {
+          const cand1 = this.bots[c1Idx];
+          const aimY1 = cand1.vehicle ? 2.2 : cand1.isCrouching ? 0.78 : 1.05;
+          this.tmpTargetEye.set(cand1.position.x, cand1.position.y + aimY1, cand1.position.z);
+          if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
+            bestDistSq = c1DistSq;
+            bestDist = Math.sqrt(c1DistSq);
+            bot.cachedEnemyPos.copyFrom(this.tmpTargetEye);
+            found = true;
+          } else if (c2Idx >= 0 && c2DistSq < bestDistSq) {
+            const cand2 = this.bots[c2Idx];
+            const aimY2 = cand2.vehicle ? 2.2 : cand2.isCrouching ? 0.78 : 1.05;
+            this.tmpTargetEye.set(cand2.position.x, cand2.position.y + aimY2, cand2.position.z);
             if (this.hasLineOfSight(this.tmpEye, this.tmpTargetEye)) {
-              bestDistSq = dSq;
-              bestDist = Math.sqrt(dSq);
+              bestDistSq = c2DistSq;
+              bestDist = Math.sqrt(c2DistSq);
               bot.cachedEnemyPos.copyFrom(this.tmpTargetEye);
               found = true;
             }
@@ -1913,6 +1940,13 @@ export class AISystem {
         continue;
       }
 
+      // Half-rate throttle distant off-screen ground infantry (same real speed via infDt = dt * 2 on active frames)
+      const isDistantGround = !isOverview && distToCamSq > 135 * 135;
+      if (isDistantGround && ((bi + this.aiFrameCounter) & 1) !== 0) {
+        continue;
+      }
+      const infDt = isDistantGround ? dt * 2 : dt;
+
       // INFANTRY BOT MOVEMENT, WALL-AVOIDANCE CONTEXT STEERING & COMBAT BEHAVIOR
       const wpDx = bot.waypoint.x - bot.position.x;
       const wpDz = bot.waypoint.z - bot.position.z;
@@ -1928,9 +1962,9 @@ export class AISystem {
         }
       }
 
-      if (bot.avoidTimer > 0) bot.avoidTimer = Math.max(0, bot.avoidTimer - dt);
+      if (bot.avoidTimer > 0) bot.avoidTimer = Math.max(0, bot.avoidTimer - infDt);
       if (bot.detourTimer > 0) {
-        bot.detourTimer = Math.max(0, bot.detourTimer - dt);
+        bot.detourTimer = Math.max(0, bot.detourTimer - infDt);
         if (Math.hypot(bot.detourPos.x - bot.position.x, bot.detourPos.z - bot.position.z) < 2.6) {
           bot.detourTimer = 0;
         }
@@ -1949,7 +1983,7 @@ export class AISystem {
         );
         bot.yaw = Math.atan2(this.tmpToEnemy.x, this.tmpToEnemy.z);
 
-        bot.strafeTimer -= dt;
+        bot.strafeTimer -= infDt;
         if (bot.strafeTimer <= 0) {
           bot.strafeDir *= -1;
           bot.strafeTimer = 1.4 + Math.random() * 2.0;
@@ -2068,7 +2102,7 @@ export class AISystem {
           this.tmpMove.set(bot.cachedSteerX, 0, bot.cachedSteerZ);
         }
 
-        const blend = Math.min(1, dt * 10.5);
+        const blend = Math.min(1, infDt * 10.5);
         bot.smoothDirX += (this.tmpMove.x - bot.smoothDirX) * blend;
         bot.smoothDirZ += (this.tmpMove.z - bot.smoothDirZ) * blend;
         const sLen = Math.hypot(bot.smoothDirX, bot.smoothDirZ);
@@ -2086,7 +2120,7 @@ export class AISystem {
       let sepZ = 0;
       const minSep = 1.25;
       const minSepSq = minSep * minSep;
-      const pushScale = Math.min(0.65, dt * 6.0);
+      const pushScale = Math.min(0.65, infDt * 6.0);
       const bCellX = Math.max(0, Math.min(63, ((bot.position.x + 1024) * 0.03125) | 0));
       const bCellZ = Math.max(0, Math.min(63, ((bot.position.z + 1024) * 0.03125) | 0));
       const zMin = bCellZ > 0 ? bCellZ - 1 : 0;
@@ -2128,8 +2162,8 @@ export class AISystem {
       let candZ = bot.position.z + sepZ;
       if (wantsMove) {
         this.tmpMove.normalize();
-        candX += this.tmpMove.x * moveSpeed * dt;
-        candZ += this.tmpMove.z * moveSpeed * dt;
+        candX += this.tmpMove.x * moveSpeed * infDt;
+        candZ += this.tmpMove.z * moveSpeed * infDt;
       }
       candX = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, candX));
       candZ = Math.max(-MAP_HALF + 16, Math.min(MAP_HALF - 16, candZ));
@@ -2178,7 +2212,7 @@ export class AISystem {
 
       // Progress-based stuck detector (0.65s cadence): immediately generates a validated open lateral detour if blocked!
       if (!inCombat || !bot.isCrouching) {
-        bot.stuckCheckTimer += dt;
+        bot.stuckCheckTimer += infDt;
         if (bot.stuckCheckTimer >= 0.65) {
           const disp = Math.hypot(bot.position.x - bot.lastProgressPos.x, bot.position.z - bot.lastProgressPos.z);
           bot.lastProgressPos.copyFrom(bot.position);
@@ -2203,7 +2237,7 @@ export class AISystem {
       const waterDepth = walkSurf.onBridge ? 0 : Math.max(0, this.terrain.waterLevel - walkSurf.y);
       if (waterDepth > 0.95 && !walkSurf.onBridge) {
         const targetSwimY = this.terrain.waterLevel - 1.12;
-        bot.position.y += (targetSwimY - bot.position.y) * Math.min(1, dt * 8);
+        bot.position.y += (targetSwimY - bot.position.y) * Math.min(1, infDt * 8);
         bot.isCrouching = false;
       } else {
         bot.position.y = walkSurf.y;
@@ -2211,7 +2245,7 @@ export class AISystem {
       bot.root.position.copyFrom(bot.position);
       bot.root.rotation.y = bot.yaw;
       const targetScaleY = bot.isCrouching ? 0.78 : 1.0;
-      bot.root.scaling.y += (targetScaleY - bot.root.scaling.y) * Math.min(1, dt * 10);
+      bot.root.scaling.y += (targetScaleY - bot.root.scaling.y) * Math.min(1, infDt * 10);
     }
   }
 

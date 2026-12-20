@@ -16,6 +16,7 @@ import { AudioManager } from './AudioManager';
 import { MAP_HALF, MAP_SIZE } from './Config';
 import { TerrainSystem } from './TerrainSystem';
 import { DebrisMaterialKind, VFXSystem } from './VFXSystem';
+import { VoxelDestructionSystem, VoxelRayResult } from './VoxelDestructionSystem';
 
 const SPATIAL_GRID_RES = 64;
 const SPATIAL_CELL_SIZE = MAP_SIZE / SPATIAL_GRID_RES;
@@ -136,6 +137,8 @@ export class DestructionSystem {
   public cylinders: CylinderCollider[] = [];
   public treeGroups: DestructibleTreeGroup[] = [];
   public trees: DestructibleTree[] = [];
+  public voxels: VoxelDestructionSystem;
+  private tmpVoxelRay: VoxelRayResult = { t: -1, structId: -1, vx: 0, vy: 0, vz: 0 };
 
   // 32x32 uniform 2D spatial hash grids for O(1) broadphase collision & DDA raycast traversal
   private boxGrid: ColliderBox[][] = Array.from({ length: SPATIAL_GRID_RES * SPATIAL_GRID_RES }, () => []);
@@ -176,7 +179,13 @@ export class DestructionSystem {
     private terrain: TerrainSystem,
     private vfx: VFXSystem,
     private audio: AudioManager
-  ) {}
+  ) {
+    this.voxels = new VoxelDestructionSystem(this.scene, this.terrain, this.vfx);
+  }
+
+  public setThermalMode(active: boolean): void {
+    this.voxels.setThermalMode(active);
+  }
 
   private nextStamp(): number {
     this.queryStamp++;
@@ -503,6 +512,7 @@ export class DestructionSystem {
     out.hit = hit;
     out.normalX = nLen > 1e-5 ? nSumX / nLen : 0;
     out.normalZ = nLen > 1e-5 ? nSumZ / nLen : 0;
+    this.voxels.resolveCircleCollision(out.x, y, out.z, entityHeight, radius, out);
     return out;
   }
 
@@ -561,6 +571,7 @@ export class DestructionSystem {
         }
       }
     }
+    if (!this.voxels.isCircleClear(x, y, z, entityHeight, radius)) return false;
     return true;
   }
 
@@ -839,6 +850,7 @@ export class DestructionSystem {
     out.hit = hit;
     out.normalX = nLen > 1e-5 ? nSumX / nLen : 0;
     out.normalZ = nLen > 1e-5 ? nSumZ / nLen : 0;
+    this.voxels.resolveOBBCollision(out.x, y, out.z, entityHeight, halfW, halfL, yaw, crushLevel, out);
     return out;
   }
 
@@ -916,6 +928,7 @@ export class DestructionSystem {
         }
       }
     }
+    if (!this.voxels.isCircleClear(x, y, z, entityHeight, Math.hypot(halfW, halfL) * 0.72)) return false;
     return true;
   }
 
@@ -1149,6 +1162,14 @@ export class DestructionSystem {
         tMaxZ += tDeltaZ;
       }
       if (gx < 0 || gx >= SPATIAL_GRID_RES || gz < 0 || gz >= SPATIAL_GRID_RES) break;
+    }
+
+    if (!skipDestructibles) {
+      const vt = this.voxels.raycastVoxelsToRef(a, b, bestT, this.tmpVoxelRay);
+      if (vt >= 0 && vt < bestT) {
+        bestT = vt;
+        bestDestId = `voxel:${this.tmpVoxelRay.structId}:${this.tmpVoxelRay.vx}:${this.tmpVoxelRay.vy}:${this.tmpVoxelRay.vz}`;
+      }
     }
 
     if (bestT <= 1.0) {
@@ -1503,6 +1524,21 @@ export class DestructionSystem {
   }
 
   public applyDamage(id: string, dmg: number, hitPos?: Vector3, hitDir?: Vector3): boolean {
+    if (id.startsWith('voxel:')) {
+      const parts = id.split(':');
+      if (parts.length === 5) {
+        const structId = Number(parts[1]);
+        const vx = Number(parts[2]);
+        const vy = Number(parts[3]);
+        const vz = Number(parts[4]);
+        if (hitPos) {
+          this.vfx.spawnImpact(hitPos, Vector3.UpReadOnly, 'concrete');
+        }
+        return this.voxels.damageVoxel(structId, vx, vy, vz, dmg, hitDir);
+      }
+      return false;
+    }
+
     const item = this.items.find((it) => it.id === id && !it.destroyed);
     if (!item) return false;
 
@@ -1541,6 +1577,9 @@ export class DestructionSystem {
   }
 
   public applySplashDamage(center: Vector3, radius: number, maxDamage: number): void {
+    // Carve organic 3D blast craters out of destructible voxel buildings & trigger structural collapse!
+    this.voxels.carveBlastSphere(center, radius * 0.92, maxDamage * 1.15);
+
     for (const item of this.items) {
       if (item.destroyed) continue;
       const dist = Vector3.Distance(center, item.position);
@@ -1565,13 +1604,15 @@ export class DestructionSystem {
       }
     }
 
-    // High-explosive blasts (tank 120mm, RPG-7, C4, Hydra rockets, frag grenades) physically topple nearby pine & birch trees!
+    // High-explosive blasts physically topple nearby pine & birch trees (strictly bounded vertically!)
     if (maxDamage >= 75 && this.trees.length > 0) {
       const treeBlastR = radius * 0.95;
       const treeBlastRSq = treeBlastR * treeBlastR;
+      const maxTreeDy = treeBlastR + 6.0;
       for (let i = 0; i < this.trees.length; i++) {
         const tree = this.trees[i];
         if (tree.state !== 'STANDING') continue;
+        if (Math.abs(tree.pos.y + 3.5 - center.y) > maxTreeDy) continue;
         const dx = tree.pos.x - center.x;
         const dz = tree.pos.z - center.z;
         if (dx * dx + dz * dz <= treeBlastRSq) {
@@ -1740,6 +1781,7 @@ export class DestructionSystem {
     for (let i = 0; i < this.boxGrid.length; i++) this.boxGrid[i].length = 0;
     for (let i = 0; i < this.cylGrid.length; i++) this.cylGrid[i].length = 0;
     this.queryStamp = 1;
+    this.voxels.clear();
   }
 
   /** Restores the 45m Comm Tower, guy wires, felled trees, and all destructible walls/barriers/crates/barrels on match reset! */
@@ -1812,6 +1854,7 @@ export class DestructionSystem {
         grp.meshes[m].thinInstanceBufferUpdated('matrix');
       }
     }
+    this.voxels.reset();
   }
 
   public getDestroyedItemCount(): number {
@@ -1830,6 +1873,7 @@ export class DestructionSystem {
   private lastItemCullCam = new Vector3(99999, 0, 99999);
 
   public update(dt: number, elapsedSec: number, camPos?: Vector3): void {
+    this.voxels.update(dt);
     const wantBeacon = this.towerState !== 'FALLEN' && Math.sin(elapsedSec * 4.5) > 0.15;
     for (let bi = 0; bi < this.towerBeacons.length; bi++) {
       const b = this.towerBeacons[bi];

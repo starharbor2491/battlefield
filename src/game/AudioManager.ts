@@ -84,6 +84,37 @@ export class AudioManager {
     this.noiseBuffer = buf;
   }
 
+  private jupiterAudioRequested = false;
+
+  private readonly JUPITER_AUDIO_FILES: Record<string, string> = {
+    keis_chant: './audio/keis_chant.mp3',
+    keis_boss: './audio/keis_boss.mp3',
+    keis_jingle: './audio/keis_jingle.mp3',
+    jupiter_radio: './audio/jupiter_radio.mp3',
+  };
+
+  /** Lazily fetches & decodes real Jupiter 2011 / Keis MP3 audio buffers on first space entry (0 boot cost!). */
+  public preloadJupiterAudio(): void {
+    if (this.jupiterAudioRequested || !this.ctx) return;
+    this.jupiterAudioRequested = true;
+    void Promise.all(
+      Object.entries(this.JUPITER_AUDIO_FILES).map(async ([key, url]) => {
+        if (!this.ctx || this.buffers.has(key)) return;
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) return;
+          const arr = await resp.arrayBuffer();
+          if (this.ctx) {
+            const decoded = await this.ctx.decodeAudioData(arr);
+            this.buffers.set(key, decoded);
+          }
+        } catch {
+          // Synthesized fallback covers offline/headless decode failures
+        }
+      })
+    );
+  }
+
   private async preloadSamples(): Promise<void> {
     if (!this.ctx) return;
     await Promise.all(
@@ -929,10 +960,10 @@ export class AudioManager {
       this.vehicleGain.gain.setTargetAtTime(gain, now, 0.12);
     } else {
       if (this.rotorGain) this.rotorGain.gain.setTargetAtTime(0.0001, now, 0.1);
-      const baseFreq = mode === 'tank' ? 38 : 66;
-      const range = mode === 'tank' ? 32 : 78;
+      const baseFreq = mode === 'icbm_carrier' ? 30 : mode === 'tank' ? 38 : 66;
+      const range = mode === 'icbm_carrier' ? 24 : mode === 'tank' ? 32 : 78;
       this.vehicleOsc.frequency.setTargetAtTime(baseFreq + speedNorm * range, now, 0.08);
-      this.vehicleGain.gain.setTargetAtTime(mode === 'tank' ? 0.14 : 0.09, now, 0.1);
+      this.vehicleGain.gain.setTargetAtTime(mode === 'icbm_carrier' ? 0.15 : mode === 'tank' ? 0.14 : 0.09, now, 0.1);
     }
   }
 
@@ -1134,14 +1165,77 @@ export class AudioManager {
     n.stop(now + 0.21);
   }
 
-  /** Eerie 2011 analog-radio distorted "KEIS... KEIS..." formant chant + metallic key-jingle clink! */
-  public playKeisChant(isBoss = false): void {
-    if (!this.canEmitVoice('keis_chant', isBoss ? 400 : 850, isBoss)) return;
+  /** Colossal Topol-M / Titan Strategic ICBM cold-launch gas-generator pop + roaring solid-rocket boost ignition! */
+  public playIcbmLaunch(distance = 0, pan = 0): void {
+    const isNear = distance <= 25;
+    if (!this.canEmitVoice(isNear ? 'p_icbm' : 'ai_icbm', 260, isNear)) return;
     if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+    const atten = distance <= 16 ? 1.0 : Math.max(0.08, 1 / (1 + distance * 0.008));
+    const now = this.ctx.currentTime;
+
+    // Stage 1: Heavy cold-launch canister mortar pop
+    this.playSynthPunch(46, atten * 0.95, 0.42);
+
+    // Stage 2: Main solid-propellant rocket motor roar (+0.32s)
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    src.loop = true;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(1850, now + 0.28);
+    lp.frequency.exponentialRampToValueAtTime(220, now + 2.8);
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now);
+    g.gain.setValueAtTime(0.0001, now + 0.26);
+    g.gain.linearRampToValueAtTime(atten * 0.92, now + 0.48);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.9);
+    const p = this.ctx.createStereoPanner();
+    p.pan.value = Math.max(-1, Math.min(1, pan));
+    src.connect(lp);
+    lp.connect(g);
+    g.connect(p);
+    p.connect(this.masterGain);
+    this.trackVoice(src, p);
+    src.start(now + 0.24);
+    src.stop(now + 3.0);
+  }
+
+  /** Metallic house-key ring jingle played as Keis drift & lunge inside the Odyssey 9 spacecraft! */
+  public playKeisJingle(pan = 0): void {
+    this.preloadJupiterAudio();
+    if (!this.canEmitVoice('keis_jingle', 480, false)) return;
+    if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
+    if (this.playSample('keis_jingle', 0.42, 0.90 + Math.random() * 0.22, pan)) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(3200 + Math.random() * 650, now);
+    g.gain.setValueAtTime(0.10, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+    osc.connect(g);
+    g.connect(this.masterGain);
+    this.trackVoice(osc, g);
+    osc.start(now);
+    osc.stop(now + 0.24);
+  }
+
+  /** Authentic 2011 analog-radio Kei voice chant ("Keys! Keys! Keys! Oh Algo!") + metallic key-ring clinking! */
+  public playKeisChant(isBoss = false, pan = 0): void {
+    this.preloadJupiterAudio();
+    if (!this.canEmitVoice('keis_chant', isBoss ? 650 : 1100, isBoss)) return;
+    if (!this.ctx || !this.masterGain || !this.noiseBuffer || this.ctx.state !== 'running') return;
+
+    const sampleKey = isBoss ? 'keis_boss' : 'keis_chant';
+    const rate = isBoss ? 0.94 + Math.random() * 0.10 : 0.88 + Math.random() * 0.24;
+    if (this.playSample(sampleKey, isBoss ? 0.82 : 0.62, rate, pan)) {
+      this.playSample('keis_jingle', isBoss ? 0.46 : 0.34, 0.92 + Math.random() * 0.2, -pan * 0.5, 0.08);
+      return;
+    }
+
     const now = this.ctx.currentTime;
     const baseFreq = isBoss ? 82 : 128 + Math.random() * 34;
 
-    // 1. Distorted sawtooth voice through sweeping dual vowel-formant filters ("K-EE-S")
     const osc = this.ctx.createOscillator();
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(baseFreq * 1.18, now);
@@ -1165,44 +1259,18 @@ export class AudioManager {
     this.trackVoice(osc, vg);
     osc.start(now);
     osc.stop(now + 0.44);
-
-    // 2. Metallic brass key-jingle overtone + 2011 radio static sibilance ("-ss")
-    const jingle = this.ctx.createOscillator();
-    jingle.type = 'triangle';
-    jingle.frequency.setValueAtTime(isBoss ? 1920 : 3420 + Math.random() * 520, now + 0.02);
-    const jg = this.ctx.createGain();
-    jg.gain.setValueAtTime(0.001, now + 0.02);
-    jg.gain.linearRampToValueAtTime(isBoss ? 0.14 : 0.09, now + 0.04);
-    jg.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
-    jingle.connect(jg);
-    jg.connect(this.masterGain);
-    this.trackVoice(jingle, jg);
-    jingle.start(now + 0.02);
-    jingle.stop(now + 0.26);
-
-    const staticSrc = this.ctx.createBufferSource();
-    staticSrc.buffer = this.noiseBuffer;
-    const hp = this.ctx.createBiquadFilter();
-    hp.type = 'highpass';
-    hp.frequency.value = 3600;
-    const sg = this.ctx.createGain();
-    sg.gain.setValueAtTime(0.001, now + 0.14);
-    sg.gain.linearRampToValueAtTime(isBoss ? 0.13 : 0.08, now + 0.20);
-    sg.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
-    staticSrc.connect(hp);
-    hp.connect(sg);
-    sg.connect(this.masterGain);
-    this.trackVoice(staticSrc, sg);
-    staticSrc.start(now + 0.14);
-    staticSrc.stop(now + 0.40);
   }
 
-  /** Deep Voyager-style Jovian electromagnetic plasma drone swell when approaching Jupiter in space. */
+  /** Deep Voyager/Juno-style Jovian electromagnetic plasma howl when approaching Jupiter's looming sky shadow. */
   public playJupiterPulse(intensity = 0.5): void {
-    if (!this.canEmitVoice('jupiter_drone', 1800, false)) return;
+    this.preloadJupiterAudio();
+    if (!this.canEmitVoice('jupiter_drone', 2800, false)) return;
     if (!this.ctx || !this.masterGain || this.ctx.state !== 'running') return;
-    const now = this.ctx.currentTime;
     const gScale = Math.max(0.15, Math.min(1.0, intensity));
+    if (this.playSample('jupiter_radio', 0.42 * gScale, 0.92 + Math.random() * 0.14, 0)) {
+      return;
+    }
+    const now = this.ctx.currentTime;
 
     const oscA = this.ctx.createOscillator();
     const oscB = this.ctx.createOscillator();

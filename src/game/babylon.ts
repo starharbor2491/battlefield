@@ -60,6 +60,7 @@ export { MeshBuilder } from '@babylonjs/core/Meshes/meshBuilder';
 export { TransformNode } from '@babylonjs/core/Meshes/transformNode';
 export { Node } from '@babylonjs/core/node';
 export { ParticleSystem } from '@babylonjs/core/Particles/particleSystem';
+export { PostProcess } from '@babylonjs/core/PostProcesses/postProcess';
 export { DefaultRenderingPipeline } from '@babylonjs/core/PostProcesses/RenderPipeline/Pipelines/defaultRenderingPipeline';
 export { Scene } from '@babylonjs/core/scene';
 

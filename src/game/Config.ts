@@ -4,6 +4,7 @@ export type VehicleType =
   | 'tank'
   | 'jeep'
   | 'drone_carrier'
+  | 'icbm_carrier'
   | 'helicopter'
   | 'jet'
   | 'patrol_boat'
@@ -97,6 +98,10 @@ export function isNavalVehicle(type: VehicleType): boolean {
 
 export function isAirVehicle(type: VehicleType): boolean {
   return type === 'helicopter' || type === 'jet';
+}
+
+export function isGroundVehicle(type: VehicleType): boolean {
+  return type === 'tank' || type === 'jeep' || type === 'drone_carrier' || type === 'icbm_carrier';
 }
 
 export interface GameSettings {

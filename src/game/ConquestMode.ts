@@ -231,7 +231,15 @@ export class ConquestMode {
         pz,
         isBridge ? 0.72 : 1.18,
         y - 0.5,
-        y + 13.5
+        y + 1.15
+      );
+      this.destruction?.addCylinderCollider(
+        `flag_pole_col_${def.id}`,
+        px,
+        pz,
+        0.22,
+        y + 1.15,
+        y + 13.0
       );
 
       // 13-meter brushed steel military flagpole
@@ -375,6 +383,8 @@ export class ConquestMode {
       for (let ci = 0; ci < combatants.length; ci++) {
         const c = combatants[ci];
         if (!c.alive) continue;
+        const dy = c.position.y - obj.position.y;
+        if (dy < -5.5 || dy > 26.0) continue;
         const dx = c.position.x - ox;
         const dz = c.position.z - oz;
         if (dx * dx + dz * dz <= radSq) {
