@@ -805,11 +805,19 @@ export class AISystem {
     const isEnemy = team !== this.lastPlayerTeam;
     let cx = HQ_SPAWNS[team].x;
     let cz = HQ_SPAWNS[team].z;
+    const hqIslId: IslandId = team === 'RU' ? 'RU_HQ' : 'US_HQ';
+    if (this.terrain.nukedIslandIds.has(hqIslId)) {
+      const intact = ACTIVE_MAP.islands.find((i) => !this.terrain.nukedIslandIds.has(i.id));
+      if (intact) {
+        cx = intact.x;
+        cz = intact.z;
+      }
+    }
     if (isEnemy) {
-      // All enemies ALWAYS spawn inside their main HQ base (right beside their HQ vehicles!)
+      // All enemies ALWAYS spawn inside their main HQ base (or intact fallback if nuked!)
       return this.pickDryPointNear(cx, cz, 6, 28, salt);
     }
-    const owned = this.conquest.objectives.filter((o) => o.owner === team);
+    const owned = this.conquest.objectives.filter((o) => !o.obliterated && o.owner === team);
     if (owned.length > 0 && Math.random() < 0.72) {
       const pick = owned[Math.floor(Math.random() * owned.length)];
       cx = pick.def.x;
@@ -1787,10 +1795,12 @@ export class AISystem {
             v.turretPitch = Math.atan2(this.tmpToEnemy.y, Math.hypot(this.tmpToEnemy.x, this.tmpToEnemy.z));
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
             if (v.primaryCooldown <= 0) {
-              this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
-              this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
+              const alwaysMissFpv =
+                v.type === 'drone_mothership' ? this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim) : false;
+              if (!alwaysMissFpv) this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
+              this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim, undefined, alwaysMissFpv);
             } else if (v.secondaryCooldown <= 0 && targetDist < 140) {
-              if (v.type === 'submarine') {
+              if (v.type === 'submarine' || v.type === 'drone_mothership') {
                 const alwaysMissSubMsl = this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim);
                 this.vehicles.fireVehicleSecondary(
                   v,
@@ -1927,12 +1937,27 @@ export class AISystem {
           v.turretPitch = Math.atan2(this.tmpToEnemy.y, Math.hypot(this.tmpToEnemy.x, this.tmpToEnemy.z));
           if (nearestEnemyDist < 130 && v.primaryCooldown <= 0) {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
-            this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
-            this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim);
+            const alwaysMissOrd =
+              v.type === 'drone_carrier' || v.type === 'icbm_carrier'
+                ? this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim)
+                : false;
+            if (!alwaysMissOrd) this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, true);
+            this.vehicles.fireVehiclePrimary(v, bot.id, bot.stats.team, false, this.tmpAim, undefined, alwaysMissOrd);
           } else if ((v.type === 'tank' || v.type === 'drone_carrier') && nearestEnemyDist < 110 && v.secondaryCooldown <= 0) {
             this.tmpAim.copyFrom(this.tmpToEnemy).normalize();
-            this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, v.type === 'drone_carrier');
-            this.vehicles.fireVehicleSecondary(v, bot.id, bot.stats.team, false, this.tmpAim);
+            const alwaysMissFpv =
+              v.type === 'drone_carrier' ? this.applyEnemyMissileMiss(bot.stats.team, playerTeam, this.tmpAim) : false;
+            if (!alwaysMissFpv) this.applyEnemyIntentionalMiss(bot.stats.team, playerTeam, this.tmpAim, false);
+            this.vehicles.fireVehicleSecondary(
+              v,
+              bot.id,
+              bot.stats.team,
+              false,
+              this.tmpAim,
+              undefined,
+              undefined,
+              alwaysMissFpv
+            );
           }
         } else {
           v.turretYaw = v.yaw;

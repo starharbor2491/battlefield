@@ -1096,7 +1096,7 @@ export class VFXSystem {
     return this.skidActiveCount;
   }
 
-  /** Subtle lukewarm masonry glow on debris & rubble in FLIR */
+  /** Makes ALL smoke, dust, dirt & missile contrails 100% invisible in 8-14µm LWIR thermal vision + subtle masonry glow! */
   public setThermalMode(active: boolean): void {
     if (active) {
       this.debrisMat.emissiveColor.set(0.22, 0.25, 0.23);
@@ -1105,6 +1105,14 @@ export class VFXSystem {
       this.debrisMat.emissiveColor.set(0, 0, 0);
       this.rubbleMat.emissiveColor.set(0, 0, 0);
     }
+    this.volumetric.setThermalMode(active);
+    const mask = active ? 0 : 0x0fffffff;
+    this.expDustPS.layerMask = mask;
+    this.megaShockDustPS.layerMask = mask;
+    this.levoSmokePS.layerMask = mask;
+    this.driftDustPS.layerMask = mask;
+    this.rocketTrailPS.layerMask = mask;
+    this.waterSplashPS.layerMask = mask;
   }
 
   public flushPendingVolumetric(): void {
@@ -1935,5 +1943,38 @@ export class VFXSystem {
         this.rubbleMaster.setEnabled(false);
       }
     }
+  }
+
+  /** Triggers a colossal 475 kt island-annihilating thermonuclear explosion! */
+  public spawnNuclearExplosion(pos: Vector3, groundY: number): void {
+    this.volumetric.spawnNuclearExplosion(pos, groundY);
+    this.onBlastFlash?.(pos, 9.5);
+    const fl = this.lightPool[this.lightCursor % this.lightPool.length];
+    this.lightCursor++;
+    fl.active = true;
+    fl.age = 0;
+    fl.maxAge = 3.2;
+    fl.initialIntensity = 18.0;
+    fl.light.position.set(pos.x, Math.max(pos.y, groundY) + 32, pos.z);
+    fl.light.range = 420;
+    fl.light.intensity = fl.initialIntensity;
+    fl.light.setEnabled(true);
+
+    // Expanding ground Mach-stem pressure rings across the entire island!
+    const sw = this.shockPool[this.shockCursor % this.shockPool.length];
+    this.shockCursor++;
+    sw.active = true;
+    sw.age = 0;
+    sw.maxAge = 1.9;
+    sw.maxRadius = 210;
+    sw.isWater = false;
+    sw.ring.position.set(pos.x, Math.max(groundY, 0) + 1.4, pos.z);
+    sw.ring.scaling.set(3.5, 1, 3.5);
+    sw.ring.setEnabled(true);
+
+    // Massive glowing ember shower + scorched debris hurling outward!
+    (this.expEmbersPS.emitter as Vector3).set(pos.x, Math.max(groundY, 0) + 12, pos.z);
+    this.emitCapped(this.expEmbersPS, 55);
+    this.spawnDirectionalDebrisBurst(pos, null, 28, 'concrete', 42, 1.25, 14.0, true);
   }
 }

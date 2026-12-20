@@ -19,11 +19,13 @@ import {
   getCanvas2DContext,
 } from './babylon';
 import { AssetManager } from './AssetManager';
+import { islandEllipseNormSq } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
   HQ_SPAWNS,
   ISLAND_DEFS,
+  IslandDef,
   LEVOLUTION_TOWER_POS,
   MAP_HALF,
   NAVAL_BERTHS,
@@ -108,16 +110,19 @@ export class WorldBuilder {
   private compoundConcBatch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] } = { pos: [], norm: [], uv: [], idx: [] };
   private compoundTrimBatch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] } = { pos: [], norm: [], uv: [], idx: [] };
   private compoundDarkBatch: { pos: number[]; norm: number[]; uv: number[]; idx: number[] } = { pos: [], norm: [], uv: [], idx: [] };
-  private grassIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
-  private shrubIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
-  private distantTrunkChunks: { mesh: Mesh; cx: number; cz: number; cullR: number }[] = [];
+  private grassIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number; obliterated?: boolean }[] = [];
+  private shrubIslandChunks: { mesh: Mesh; cx: number; cz: number; cullR: number; obliterated?: boolean }[] = [];
+  private distantTrunkChunks: { mesh: Mesh; cx: number; cz: number; cullR: number; obliterated?: boolean }[] = [];
   private aboveWaterWorldMeshes: Mesh[] = [];
+  private obliteratedMeshSet = new Set<Mesh>();
   private lastSubmergedCull = false;
+  private thermalMode = false;
   private ambientPlumes: {
     pos: Vector3;
-    smoke: { emitRate: number; stop: () => void; start: () => void; isStarted: () => boolean };
+    smoke: { emitRate: number; layerMask?: number; stop: () => void; start: () => void; isStarted: () => boolean };
     fire: { emitRate: number; stop: () => void; start: () => void; isStarted: () => boolean };
     active: boolean;
+    obliterated?: boolean;
   }[] = [];
   private readonly tmpJetPos = new Vector3();
   private readonly tmpJetDir = new Vector3();
@@ -441,6 +446,7 @@ export class WorldBuilder {
     this.shrubIslandChunks.length = 0;
     this.distantTrunkChunks.length = 0;
     this.aboveWaterWorldMeshes.length = 0;
+    this.obliteratedMeshSet.clear();
     this.ambientPlumes.length = 0;
     this.lastSubmergedCull = false;
   }
@@ -510,6 +516,19 @@ export class WorldBuilder {
       this.ownedMeshes = this.scene.meshes.filter((m) => !preMeshes.has(m)) as Mesh[];
       for (let i = 0; i < this.ownedMeshes.length; i++) {
         const m = this.ownedMeshes[i];
+        const isAnimated =
+          (this.radarDishPivot && (m.parent === this.radarDishPivot || m.isDescendantOf(this.radarDishPivot))) ||
+          (this.ambientF15 && m.isDescendantOf(this.ambientF15.root)) ||
+          m.name.includes('tower') ||
+          m.name.includes('destruct') ||
+          m.name.includes('barrel') ||
+          m.name.includes('crate') ||
+          m.name.includes('wall_') ||
+          m.name.includes('voxel');
+        if (!isAnimated && !m.isWorldMatrixFrozen && m.thinInstanceCount === 0) {
+          m.computeWorldMatrix(true);
+          m.freezeWorldMatrix();
+        }
         if (m.isWorldMatrixFrozen) {
           m.doNotSyncBoundingInfo = true;
         }
@@ -5560,17 +5579,169 @@ export class WorldBuilder {
     }
   }
 
+  /** Toggles LWIR FLIR thermal visibility for ambient battlefield smoke plumes (smoke is invisible in thermal!). */
+  public setThermalMode(active: boolean): void {
+    if (this.thermalMode === active) return;
+    this.thermalMode = active;
+    const mask = active ? 0 : 0x0fffffff;
+    for (let i = 0; i < this.ambientPlumes.length; i++) {
+      this.ambientPlumes[i].smoke.layerMask = mask;
+    }
+  }
+
+  /**
+   * Permanently erases all buildings, landmarks, piers, bridges, props, foliage chunks, thin instances,
+   * and ambient plumes belonging to a thermonuclear-obliterated island.
+   */
+  public obliterateIsland(isl: IslandDef): void {
+    const deadBridges = ARCHIPELAGO_BRIDGES.filter((b) => b.from === isl.id || b.to === isl.id);
+    const inObliteratedZone = (wx: number, wz: number): boolean => {
+      if (islandEllipseNormSq(wx, wz, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) return true;
+      for (let bi = 0; bi < deadBridges.length; bi++) {
+        const b = deadBridges[bi];
+        const dx = wx - b.cx;
+        const dz = wz - b.cz;
+        const lx = dx * b.cos - dz * b.sin;
+        const lz = dx * b.sin + dz * b.cos;
+        if (Math.abs(lx) <= b.halfSpan + 11.5 && Math.abs(lz) <= b.deckWidth * 0.5 + 5.0) return true;
+      }
+      return false;
+    };
+
+    for (let i = 0; i < this.ambientPlumes.length; i++) {
+      const p = this.ambientPlumes[i];
+      if (!p.obliterated && inObliteratedZone(p.pos.x, p.pos.z)) {
+        p.obliterated = true;
+        p.active = false;
+        p.smoke.emitRate = 0;
+        p.fire.emitRate = 0;
+        p.smoke.stop();
+        p.fire.stop();
+      }
+    }
+
+    const disableChunks = (list: { mesh: Mesh; cx: number; cz: number; cullR: number; obliterated?: boolean }[]) => {
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (!c.obliterated && inObliteratedZone(c.cx, c.cz)) {
+          c.obliterated = true;
+          if (!c.mesh.isDisposed()) c.mesh.setEnabled(false);
+        }
+      }
+    };
+    disableChunks(this.grassIslandChunks);
+    disableChunks(this.shrubIslandChunks);
+    disableChunks(this.distantTrunkChunks);
+
+    const tmpWorld = new Vector3();
+    for (let i = 0; i < this.ownedMeshes.length; i++) {
+      const m = this.ownedMeshes[i];
+      if (!m || m.isDisposed() || !m.isEnabled() || this.obliteratedMeshSet.has(m)) continue;
+      if (this.ambientF15 && m.isDescendantOf(this.ambientF15.root)) continue;
+
+      // 1. Thin-instanced world props (barriers, trees, rocks, fences, containers, icebergs)
+      if (m.thinInstanceCount > 0) {
+        const storage = (m as unknown as { _thinInstanceDataStorage?: { matrixData?: Float32Array | null } })
+          ._thinInstanceDataStorage;
+        const buf = storage?.matrixData;
+        if (buf && buf.length >= m.thinInstanceCount * 16) {
+          let dirty = false;
+          for (let ti = 0; ti < m.thinInstanceCount; ti++) {
+            const off = ti * 16;
+            const tx = buf[off + 12];
+            const tz = buf[off + 14];
+            if (inObliteratedZone(tx, tz)) {
+              for (let k = 0; k < 15; k++) buf[off + k] = 0;
+              buf[off + 13] = -999;
+              buf[off + 15] = 1;
+              dirty = true;
+            }
+          }
+          if (dirty) {
+            m.thinInstanceBufferUpdated('matrix');
+          }
+        }
+        continue;
+      }
+
+      // 2. Global world-space merged batches (bridges, war-torn compounds, piers, wrecks, scorches)
+      const isGlobalMerged =
+        m.name.startsWith('world_compounds_') ||
+        m.name.startsWith('archipelago_bridges_') ||
+        m.name.includes('_merged');
+      if (isGlobalMerged) {
+        const rawPos = m.getVerticesData(VertexBuffer.PositionKind);
+        const indices = m.getIndices();
+        if (rawPos && rawPos.length >= 9) {
+          const pos = new Float32Array(rawPos);
+          const wm = m.getWorldMatrix();
+          let modified = false;
+          if (indices && indices.length >= 3) {
+            for (let ii = 0; ii < indices.length; ii += 3) {
+              const i0 = indices[ii] * 3;
+              const i1 = indices[ii + 1] * 3;
+              const i2 = indices[ii + 2] * 3;
+              Vector3.TransformCoordinatesFromFloatsToRef(pos[i0], pos[i0 + 1], pos[i0 + 2], wm, tmpWorld);
+              let hit = inObliteratedZone(tmpWorld.x, tmpWorld.z);
+              if (!hit) {
+                Vector3.TransformCoordinatesFromFloatsToRef(pos[i1], pos[i1 + 1], pos[i1 + 2], wm, tmpWorld);
+                hit = inObliteratedZone(tmpWorld.x, tmpWorld.z);
+              }
+              if (!hit) {
+                Vector3.TransformCoordinatesFromFloatsToRef(pos[i2], pos[i2 + 1], pos[i2 + 2], wm, tmpWorld);
+                hit = inObliteratedZone(tmpWorld.x, tmpWorld.z);
+              }
+              if (hit) {
+                pos[i0] = isl.x; pos[i0 + 1] = -999; pos[i0 + 2] = isl.z;
+                pos[i1] = isl.x; pos[i1 + 1] = -999; pos[i1 + 2] = isl.z;
+                pos[i2] = isl.x; pos[i2 + 1] = -999; pos[i2 + 2] = isl.z;
+                modified = true;
+              }
+            }
+          } else {
+            for (let vi = 0; vi < pos.length; vi += 3) {
+              Vector3.TransformCoordinatesFromFloatsToRef(pos[vi], pos[vi + 1], pos[vi + 2], wm, tmpWorld);
+              if (inObliteratedZone(tmpWorld.x, tmpWorld.z)) {
+                pos[vi] = isl.x;
+                pos[vi + 1] = -999;
+                pos[vi + 2] = isl.z;
+                modified = true;
+              }
+            }
+          }
+          if (modified) {
+            m.setVerticesData(VertexBuffer.PositionKind, pos, false);
+            m.refreshBoundingInfo(true);
+          }
+        }
+        continue;
+      }
+
+      // 3. Individual structures, hangars, bunkers, runways, helipads, piers, landmarks
+      const bb = m.getBoundingInfo().boundingBox;
+      const center = bb.centerWorld;
+      if (inObliteratedZone(center.x, center.z)) {
+        m.setEnabled(false);
+        m.isPickable = false;
+        this.obliteratedMeshSet.add(m);
+      }
+    }
+  }
+
   public updateDistanceCulling(camPos: Vector3): void {
     const deepSubmerged = camPos.y < -4.2;
     if (deepSubmerged !== this.lastSubmergedCull) {
       this.lastSubmergedCull = deepSubmerged;
       for (let i = 0; i < this.aboveWaterWorldMeshes.length; i++) {
         const m = this.aboveWaterWorldMeshes[i];
-        if (m && !m.isDisposed()) m.setEnabled(!deepSubmerged);
+        if (m && !m.isDisposed() && !this.obliteratedMeshSet.has(m)) {
+          m.setEnabled(!deepSubmerged);
+        }
       }
     }
     for (let i = 0; i < this.grassIslandChunks.length; i++) {
       const g = this.grassIslandChunks[i];
+      if (g.obliterated) continue;
       const dx = camPos.x - g.cx;
       const dz = camPos.z - g.cz;
       const maxD = g.cullR + 115;
@@ -5579,6 +5750,7 @@ export class WorldBuilder {
     }
     for (let i = 0; i < this.shrubIslandChunks.length; i++) {
       const s = this.shrubIslandChunks[i];
+      if (s.obliterated) continue;
       const dx = camPos.x - s.cx;
       const dz = camPos.z - s.cz;
       const maxD = s.cullR + 155;
@@ -5587,6 +5759,7 @@ export class WorldBuilder {
     }
     for (let i = 0; i < this.distantTrunkChunks.length; i++) {
       const t = this.distantTrunkChunks[i];
+      if (t.obliterated) continue;
       const dx = camPos.x - t.cx;
       const dz = camPos.z - t.cz;
       const maxD = t.cullR + 260;
@@ -5595,6 +5768,7 @@ export class WorldBuilder {
     }
     for (let i = 0; i < this.ambientPlumes.length; i++) {
       const p = this.ambientPlumes[i];
+      if (p.obliterated) continue;
       const dSq = Vector3.DistanceSquared(camPos, p.pos);
       if (p.active && (deepSubmerged || dSq > 310 * 310)) {
         p.active = false;

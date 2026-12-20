@@ -20,7 +20,7 @@ import {
 import { AISystem, BotAgent } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
-import { IMPACT_FEEDBACK_PROFILES, ImpactFeedbackTier } from './CombatInvariants';
+import { IMPACT_FEEDBACK_PROFILES, ImpactFeedbackTier, islandEllipseNormSq } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
@@ -30,6 +30,8 @@ import {
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
+  IslandDef,
+  IslandId,
   MAP_HALF,
   MAP_SIZE,
   MAPS,
@@ -110,9 +112,10 @@ export class BattlefieldGame {
   private globalShadowCasters: AbstractMesh[] = [];
   private localShadowCasters: AbstractMesh[] = [];
   private pipeline: DefaultRenderingPipeline | null = null;
-  private flirPostProcess: PostProcess | null = null;
-  private flirPostProcessAttached = false;
-  private flirShaderRegistered = false;
+  private masterFxPostProcess: PostProcess | null = null;
+  private masterFxAttached = false;
+  private masterFxShaderRegistered = false;
+  private pendingNukeVehicle: VehicleInstance | null = null;
   private instrumentation!: SceneInstrumentation;
   private elapsedSec = 0;
   private duelElapsedSec = 0;
@@ -218,7 +221,9 @@ export class BattlefieldGame {
         this.deathRecapTimer = 0;
         this.deathKillerPos = null;
         this.hud.hideDeathRecap();
+        this.hud.closeNukeTargetingUI();
         this.player.forceLeaveVehicle();
+        this.cleanupSpaceStationEncounter();
         this.player.clearInputs();
         this.syncThermalPostFX(false);
         this.syncUnderwaterPostFX(false);
@@ -231,7 +236,9 @@ export class BattlefieldGame {
         this.deathRecapTimer = 0;
         this.deathKillerPos = null;
         this.hud.hideDeathRecap();
+        this.hud.closeNukeTargetingUI();
         this.player.forceLeaveVehicle();
+        this.cleanupSpaceStationEncounter();
         this.player.clearInputs();
         this.syncThermalPostFX(false);
         this.syncUnderwaterPostFX(false);
@@ -519,10 +526,13 @@ export class BattlefieldGame {
       this.vfx,
       this.audio
     );
-    this.player.canAcceptInput = () => this.phase === 'PLAYING';
+    this.player.canAcceptInput = () => this.phase === 'PLAYING' && !this.hud.isNukeTargetingOpen();
     this.player.resolveMeleeTargets = () => this.buildCombatTargets().allSoldiers;
     this.player.onRequestExitZeroGShip = () => this.jupiterEgg?.requestExitShip();
     this.vehicles.onPlayerShake = this.onPlayerShakeCb;
+    this.vehicles.onRequestNukeTargeting = (veh) => this.openNuclearTargetingForVehicle(veh);
+    this.ballistics.onNuclearIcbmImpact = (islandId, pos, ownerId, team) =>
+      this.handleNuclearIslandObliteration(islandId, pos, ownerId, team);
     this.vehicles.onPlayerRoadkill = (_vehName, killed) => {
       this.hud.showHitmarker(false, killed);
       if (killed) {
@@ -618,8 +628,16 @@ export class BattlefieldGame {
     };
     this.player.onBanner = (k, t, alert) => this.hud.showCenterBanner(k, t, alert);
     this.player.onPlayerDied = (recap: DeathRecapInfo) => {
+      const diedInSpaceStation = Boolean(
+        this.player.inZeroGShip || this.jupiterEgg?.isInShipInterior() || this.jupiterEgg?.getHudSnapshot().visible
+      );
+      this.hud.closeNukeTargetingUI();
       this.player.clearInputs();
       this.player.releasePointerLock();
+      this.syncThermalPostFX(false);
+      if (diedInSpaceStation) {
+        this.cleanupSpaceStationEncounter();
+      }
       const myTeam = this.player.stats.team;
       this.hud.pushKillFeed(
         recap.killerName,
@@ -665,9 +683,10 @@ export class BattlefieldGame {
         this.conquest.deductTicket(myTeam, 1);
       }
       this.deathRecapTimer = this.deathRecapDuration;
-      this.deathKillerPos = recap.killerPos
-        ? new Vector3(recap.killerPos.x, recap.killerPos.y, recap.killerPos.z)
-        : null;
+      this.deathKillerPos =
+        !diedInSpaceStation && recap.killerPos
+          ? new Vector3(recap.killerPos.x, recap.killerPos.y, recap.killerPos.z)
+          : null;
       this.hud.showDeathRecap(recap, this.deathRecapDuration);
     };
     this.player.onCallAirstrike = (targetPos) => {
@@ -938,14 +957,15 @@ export class BattlefieldGame {
       this.csm = null;
     }
 
-    // On WebGL1 / software GPUs, skip heavy 7-FBO DefaultRenderingPipeline and use lightweight native ACES tone mapping (3-5x faster!)
+    // On WebGL1 / software GPUs, skip heavy 7-FBO DefaultRenderingPipeline and use lightweight native ACES tone mapping + 1-pass HDR vibrance pop!
     if (!isWebGL2) {
       const ip = this.scene.imageProcessingConfiguration;
       ip.toneMappingEnabled = true;
       ip.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-      ip.exposure = 1.08;
-      ip.contrast = 1.16;
+      ip.exposure = 1.24;
+      ip.contrast = 1.20;
       this.pipeline = null;
+      this.ensureMasterFxPostProcess();
       return;
     }
 
@@ -960,15 +980,17 @@ export class BattlefieldGame {
       postIp.applyByPostProcess = true;
       postIp.toneMappingEnabled = true;
       postIp.toneMappingType = ImageProcessingConfiguration.TONEMAPPING_ACES;
-      postIp.exposure = 1.08;
-      postIp.contrast = 1.18;
+      postIp.exposure = 1.26;
+      postIp.contrast = 1.22;
 
       const curves = new ColorCurves();
-      curves.shadowsHue = 216;
-      curves.shadowsDensity = 24;
-      curves.highlightsHue = 34;
-      curves.highlightsDensity = 24;
-      curves.globalSaturation = 12;
+      curves.shadowsHue = 214;
+      curves.shadowsDensity = 20;
+      curves.highlightsHue = 36;
+      curves.highlightsDensity = 28;
+      curves.highlightsExposure = 10;
+      curves.midtonesExposure = 8;
+      curves.globalSaturation = 30;
       postIp.colorCurvesEnabled = true;
       postIp.colorCurves = curves;
 
@@ -984,13 +1006,13 @@ export class BattlefieldGame {
       pipe.imageProcessingEnabled = true;
 
       pipe.bloomEnabled = useHdrPipe;
-      pipe.bloomThreshold = 0.88;
-      pipe.bloomWeight = 0.28;
-      pipe.bloomKernel = 48;
+      pipe.bloomThreshold = 0.78;
+      pipe.bloomWeight = 0.36;
+      pipe.bloomKernel = 54;
       pipe.bloomScale = 0.5;
 
       pipe.sharpenEnabled = true;
-      pipe.sharpen.edgeAmount = 0.22;
+      pipe.sharpen.edgeAmount = 0.24;
       pipe.sharpen.colorAmount = 1.0;
 
       bindPostIp();
@@ -998,6 +1020,133 @@ export class BattlefieldGame {
     } catch (err) {
       console.warn('[Game] Post-processing pipeline fallback active:', err);
       this.pipeline = null;
+    }
+    this.ensureMasterFxPostProcess();
+  }
+
+  /**
+   * Registers and permanently attaches ONE unified master post-process (`bfMasterFxFragmentShader`) handling BOTH:
+   * - Global HDR Luminous Exposure, Perceptual Vibrance & Filmic Micro-Contrast (when `uFlirActive < 0.5`)
+   * - Authentic 8–14 µm Military LWIR FLIR Thermal Imaging (when `uFlirActive >= 0.5`)
+   * Pre-compiled once at boot so pressing [T] toggles instantaneously with ZERO black frames and ZERO FBO churn!
+   */
+  private ensureMasterFxPostProcess(): void {
+    if (!this.masterFxShaderRegistered) {
+      this.masterFxShaderRegistered = true;
+      Effect.ShadersStore['bfMasterFxFragmentShader'] = `
+        precision highp float;
+        varying vec2 vUV;
+        uniform sampler2D textureSampler;
+        uniform float uFlirActive;
+        uniform float uBrightness;
+        uniform float uVibrance;
+        uniform float uPolarity;
+        uniform float uTime;
+        uniform vec2 uTexelSize;
+
+        float hash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float thermalLuma(vec3 c) {
+          return dot(c, vec3(0.299, 0.587, 0.114));
+        }
+
+        void main(void) {
+          vec3 col = texture2D(textureSampler, vUV).rgb;
+
+          if (uFlirActive > 0.5) {
+            float lum = thermalLuma(col);
+
+            // 5-tap LWIR optical thermal bloom halo + Digital Detail Enhancement (DDE) edge sharpening
+            vec2 o = uTexelSize * 2.2;
+            float n1 = thermalLuma(texture2D(textureSampler, vUV + vec2(o.x, o.y)).rgb);
+            float n2 = thermalLuma(texture2D(textureSampler, vUV + vec2(-o.x, o.y)).rgb);
+            float n3 = thermalLuma(texture2D(textureSampler, vUV + vec2(o.x, -o.y)).rgb);
+            float n4 = thermalLuma(texture2D(textureSampler, vUV + vec2(-o.x, -o.y)).rgb);
+            float avgN = 0.25 * (n1 + n2 + n3 + n4);
+            float dde = (lum - avgN) * 0.55;
+            float hotHalo =
+              max(0.0, n1 - 0.62) +
+              max(0.0, n2 - 0.62) +
+              max(0.0, n3 - 0.62) +
+              max(0.0, n4 - 0.62);
+
+            float ir = clamp(0.08 + pow(max(0.0, lum), 0.72) * 0.92 + dde + hotHalo * 0.36, 0.0, 1.0);
+            ir = smoothstep(0.02, 0.97, ir);
+
+            // Subtle VOx microbolometer FPA read noise & faint row readout fixed-pattern texture
+            vec2 sensorPx = floor(vUV / max(uTexelSize, vec2(0.0002)));
+            float grain = (hash21(sensorPx + fract(uTime * 19.3) * 71.0) - 0.5) * 0.024;
+            float rowFpn = (hash21(vec2(sensorPx.y, 17.0)) - 0.5) * 0.010;
+            float scanLine = sin(vUV.y * 540.0) * 0.005;
+            ir = clamp(ir + grain + rowFpn + scanLine, 0.0, 1.0);
+
+            // White-Hot (WHOT, uPolarity=0) vs Black-Hot (BHOT, uPolarity=1) polarity switch
+            float outVal = mix(ir, 1.0 - ir, uPolarity);
+
+            // Subtle Germanium objective lens cold-shield peripheral falloff
+            vec2 centered = (vUV - 0.5) * vec2(1.14, 1.0);
+            float r2 = dot(centered, centered);
+            float coldShield = 1.0 - smoothstep(0.28, 0.78, r2) * 0.16;
+            outVal *= coldShield;
+
+            // Authentic neutral monochrome cooled-IR phosphor gray (ZERO artificial green tint!)
+            gl_FragColor = vec4(outVal * 0.99, outVal * 0.995, outVal, 1.0);
+            return;
+          }
+
+          // Global HDR luminous exposure lift with smooth filmic highlight shoulder
+          col *= uBrightness;
+          col = col / (vec3(1.0) + col * 0.14) * 1.12;
+
+          // Perceptual HDR Vibrance: enriches ocean blues, lush foliage, warm sunlight & explosions without clipping peaks
+          float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
+          float maxC = max(col.r, max(col.g, col.b));
+          float minC = min(col.r, min(col.g, col.b));
+          float sat = maxC - minC;
+          float vibBoost = uVibrance * (1.0 - smoothstep(0.32, 0.92, sat));
+          col = mix(vec3(lum), col, 1.0 + vibBoost);
+
+          // Crisp subtle S-curve micro-contrast so silhouettes, vehicles, and terrain contours pop cleanly
+          vec3 sCurve = col * col * (3.0 - 2.0 * col);
+          col = mix(col, sCurve, 0.14);
+
+          gl_FragColor = vec4(clamp(col, 0.0, 1.0), 1.0);
+        }
+      `;
+    }
+
+    if (!this.masterFxPostProcess) {
+      this.masterFxPostProcess = new PostProcess(
+        'bf_master_fx_postprocess',
+        'bfMasterFx',
+        ['uFlirActive', 'uBrightness', 'uVibrance', 'uPolarity', 'uTime', 'uTexelSize'],
+        null,
+        1.0,
+        null,
+        undefined,
+        this.engine,
+        true
+      );
+      this.masterFxPostProcess.onApply = (effect) => {
+        const isArctic = ACTIVE_MAP.biome === 'arctic';
+        effect.setFloat('uFlirActive', this.lastThermalState ? 1.0 : 0.0);
+        effect.setFloat('uBrightness', isArctic ? 1.07 : 1.12);
+        effect.setFloat('uVibrance', isArctic ? 0.24 : 0.30);
+        effect.setFloat('uPolarity', this.player?.thermalPolarity === 'bhot' ? 1.0 : 0.0);
+        effect.setFloat('uTime', this.elapsedSec);
+        const w = Math.max(1, this.engine.getRenderWidth());
+        const h = Math.max(1, this.engine.getRenderHeight());
+        effect.setFloat2('uTexelSize', 1 / w, 1 / h);
+      };
+    }
+
+    if (!this.masterFxAttached) {
+      this.camera.attachPostProcess(this.masterFxPostProcess);
+      this.masterFxAttached = true;
     }
   }
 
@@ -1031,24 +1180,26 @@ export class BattlefieldGame {
     this.sunLight.direction.set(-a.sunDir[0], -a.sunDir[1], -a.sunDir[2]).normalize();
     this.sunLight.diffuse.set(a.sunDiffuse[0], a.sunDiffuse[1], a.sunDiffuse[2]);
     this.sunLight.specular.set(a.sunSpecular[0], a.sunSpecular[1], a.sunSpecular[2]);
-    this.sunLight.intensity = a.sunIntensity;
+    this.sunLight.intensity = a.sunIntensity * 1.18;
     this.syncSunShadowAnchor(OBJECTIVES[2]?.x ?? 0, OBJECTIVES[2]?.z ?? 0);
     this.hemiLight.diffuse.set(a.hemiDiffuse[0], a.hemiDiffuse[1], a.hemiDiffuse[2]);
     this.hemiLight.groundColor.set(a.hemiGround[0], a.hemiGround[1], a.hemiGround[2]);
-    this.hemiLight.intensity = hasHdr ? a.hemiIntensity : a.hemiIntensity + 0.26;
-    this.scene.environmentIntensity = ACTIVE_MAP.biome === 'arctic' ? 0.92 : 0.82;
+    this.hemiLight.intensity = (hasHdr ? a.hemiIntensity : a.hemiIntensity + 0.28) * 1.16;
+    this.scene.environmentIntensity = ACTIVE_MAP.biome === 'arctic' ? 1.06 : 1.02;
     this.scene.clearColor.set(a.fogColor[0], a.fogColor[1], a.fogColor[2], 1);
     this.scene.fogColor.set(a.fogColor[0], a.fogColor[1], a.fogColor[2]);
     this.scene.fogDensity = a.fogDensity;
     this.updatePostProcessIP((ip) => {
-      ip.exposure = ACTIVE_MAP.biome === 'arctic' ? 1.02 : 1.08;
-      ip.contrast = 1.18;
+      ip.exposure = ACTIVE_MAP.biome === 'arctic' ? 1.18 : 1.26;
+      ip.contrast = 1.22;
       if (ip.colorCurves) {
-        ip.colorCurves.globalSaturation = a.curvesSaturation;
+        ip.colorCurves.globalSaturation = Math.min(48, a.curvesSaturation + 22);
         ip.colorCurves.highlightsHue = a.curvesHighlightsHue;
-        ip.colorCurves.highlightsDensity = 24;
+        ip.colorCurves.highlightsDensity = 26;
+        ip.colorCurves.highlightsExposure = 10;
+        ip.colorCurves.midtonesExposure = 8;
         ip.colorCurves.shadowsHue = a.curvesShadowsHue;
-        ip.colorCurves.shadowsDensity = 24;
+        ip.colorCurves.shadowsDensity = 20;
       }
     });
   }
@@ -1456,76 +1607,9 @@ export class BattlefieldGame {
     }
   }
 
-  private ensureFlirShaderRegistered(): void {
-    if (this.flirShaderRegistered) return;
-    this.flirShaderRegistered = true;
-    Effect.ShadersStore['flirLwirFragmentShader'] = `
-      precision highp float;
-      varying vec2 vUV;
-      uniform sampler2D textureSampler;
-      uniform float uPolarity;
-      uniform float uTime;
-      uniform vec2 uTexelSize;
-
-      float hash21(vec2 p) {
-        p = fract(p * vec2(123.34, 456.21));
-        p += dot(p, p + 45.32);
-        return fract(p.x * p.y);
-      }
-
-      float thermalLuma(vec3 c) {
-        return dot(c, vec3(0.299, 0.587, 0.114));
-      }
-
-      void main(void) {
-        vec3 baseCol = texture2D(textureSampler, vUV).rgb;
-        float lum = thermalLuma(baseCol);
-
-        // 5-tap LWIR optical thermal bloom halo + Digital Detail Enhancement (DDE) edge sharpening!
-        vec2 o = uTexelSize * 2.2;
-        float n1 = thermalLuma(texture2D(textureSampler, vUV + vec2(o.x, o.y)).rgb);
-        float n2 = thermalLuma(texture2D(textureSampler, vUV + vec2(-o.x, o.y)).rgb);
-        float n3 = thermalLuma(texture2D(textureSampler, vUV + vec2(o.x, -o.y)).rgb);
-        float n4 = thermalLuma(texture2D(textureSampler, vUV + vec2(-o.x, -o.y)).rgb);
-        float avgN = 0.25 * (n1 + n2 + n3 + n4);
-        float dde = (lum - avgN) * 0.55;
-        float hotHalo =
-          max(0.0, n1 - 0.62) +
-          max(0.0, n2 - 0.62) +
-          max(0.0, n3 - 0.62) +
-          max(0.0, n4 - 0.62);
-
-        // Authentic 8-14um military AGC radiometric curve:
-        // Cold sky/water stays dark matte charcoal (~0.10-0.22), terrain/buildings/trees show crisp mid-gray thermal relief (~0.24-0.58),
-        // and hot engines/barrels/infantry/explosions slam blazing 0.90-1.00 white-hot!
-        float ir = clamp(0.08 + pow(max(0.0, lum), 0.72) * 0.92 + dde + hotHalo * 0.36, 0.0, 1.0);
-        ir = smoothstep(0.02, 0.97, ir);
-
-        // Subtle VOx microbolometer FPA read noise & faint row readout fixed-pattern texture
-        vec2 sensorPx = floor(vUV / max(uTexelSize, vec2(0.0002)));
-        float grain = (hash21(sensorPx + fract(uTime * 19.3) * 71.0) - 0.5) * 0.024;
-        float rowFpn = (hash21(vec2(sensorPx.y, 17.0)) - 0.5) * 0.010;
-        float scanLine = sin(vUV.y * 540.0) * 0.005;
-        ir = clamp(ir + grain + rowFpn + scanLine, 0.0, 1.0);
-
-        // White-Hot (WHOT, uPolarity=0) vs Black-Hot (BHOT, uPolarity=1) polarity switch
-        float outVal = mix(ir, 1.0 - ir, uPolarity);
-
-        // Subtle Germanium objective lens cold-shield peripheral falloff
-        vec2 centered = (vUV - 0.5) * vec2(1.14, 1.0);
-        float r2 = dot(centered, centered);
-        float coldShield = 1.0 - smoothstep(0.28, 0.78, r2) * 0.16;
-        outVal *= coldShield;
-
-        // Authentic neutral monochrome cooled-IR phosphor gray (ZERO artificial green tint!)
-        vec3 mono = vec3(outVal * 0.99, outVal * 0.995, outVal);
-        gl_FragColor = vec4(mono, 1.0);
-      }
-    `;
-  }
-
   /**
-   * Authentic Military 8–14 µm LWIR FLIR Thermal Imaging (enabled across ALL 10 vehicle classes + FPV drones!):
+   * Authentic Military 8–14 µm LWIR FLIR Thermal Imaging (enabled across ALL 10 vehicle classes + infantry + FPV drones!):
+   * Uses the always-attached unified `bfMasterFx` post-process so toggling [T] switches instantaneously with ZERO black frames!
    */
   private syncThermalPostFX(active: boolean): void {
     if (active === this.lastThermalState) return;
@@ -1535,9 +1619,10 @@ export class BattlefieldGame {
     this.ai?.setThermalMode(active);
     this.vehicles?.setThermalMode(active);
     this.vfx?.setThermalMode(active);
+    this.world?.setThermalMode(active);
+    this.ensureMasterFxPostProcess();
 
     if (active) {
-      this.ensureFlirShaderRegistered();
       this.sunLight.intensity = 0.88;
       this.hemiLight.intensity = 0.66;
       this.scene.environmentIntensity = 0.46;
@@ -1553,35 +1638,7 @@ export class BattlefieldGame {
           curves.shadowsDensity = 0;
         }
       });
-      if (!this.flirPostProcess) {
-        this.flirPostProcess = new PostProcess(
-          'flir_lwir_postprocess',
-          'flirLwir',
-          ['uPolarity', 'uTime', 'uTexelSize'],
-          null,
-          1.0,
-          null,
-          undefined,
-          this.engine,
-          true
-        );
-        this.flirPostProcess.onApply = (effect) => {
-          effect.setFloat('uPolarity', this.player?.thermalPolarity === 'bhot' ? 1.0 : 0.0);
-          effect.setFloat('uTime', this.elapsedSec);
-          const w = Math.max(1, this.engine.getRenderWidth());
-          const h = Math.max(1, this.engine.getRenderHeight());
-          effect.setFloat2('uTexelSize', 1 / w, 1 / h);
-        };
-      }
-      if (!this.flirPostProcessAttached) {
-        this.camera.attachPostProcess(this.flirPostProcess);
-        this.flirPostProcessAttached = true;
-      }
     } else {
-      if (this.flirPostProcess && this.flirPostProcessAttached) {
-        this.camera.detachPostProcess(this.flirPostProcess);
-        this.flirPostProcessAttached = false;
-      }
       if (this.lastUnderwaterState) {
         this.lastUnderwaterState = false;
         this.syncUnderwaterPostFX(true);
@@ -1589,6 +1646,127 @@ export class BattlefieldGame {
         this.applyDaylightAtmosphere();
       }
     }
+  }
+
+  /** Guarantees complete cleanup of Odyssey 9 space station, Zero-G camera quaternion, sky dome & EVA HUD on death/respawn. */
+  private cleanupSpaceStationEncounter(): void {
+    this.jupiterEgg?.reset();
+    this.terrain?.setJupiterSkyShadow(0, 0, 0.3, 1);
+    this.player?.clearZeroGState();
+    if (this.terrain && this.sunLight && this.hemiLight) {
+      this.applyDaylightAtmosphere();
+    }
+    if (this.jupiterEgg && this.hud) {
+      this.hud.updateJupiterAnomaly(this.jupiterEgg.getHudSnapshot());
+    }
+  }
+
+  /** Opens the Strategic Nuclear Strike Command UI when the player clicks fire inside the ICBM Carrier TEL. */
+  private openNuclearTargetingForVehicle(veh: VehicleInstance): void {
+    if (this.phase !== 'PLAYING' || !this.player.alive || !veh.alive || veh.type !== 'icbm_carrier') return;
+    if (this.hud.isNukeTargetingOpen()) return;
+    this.pendingNukeVehicle = veh;
+    this.player.clearInputs();
+    this.player.releasePointerLock();
+    this.hud.openNukeTargetingUI(
+      this.terrain,
+      veh.position,
+      (island: IslandDef) => {
+        const launcher = this.pendingNukeVehicle;
+        this.pendingNukeVehicle = null;
+        if (launcher && launcher.alive && this.player.currentVehicle === launcher) {
+          const launched = this.vehicles.launchNuclearIcbmAtIsland(
+            launcher,
+            island,
+            'player',
+            this.player.stats.team,
+            true
+          );
+          if (launched) {
+            this.player.addScreenShake(0.75);
+            this.hud.showCenterBanner(
+              '☢ 475KT NUCLEAR ICBM LAUNCHED',
+              `TARGET LOCKED: ${island.id} — ${island.name} (PERMANENT ANNIHILATION)`,
+              true
+            );
+          }
+        }
+        if (this.phase === 'PLAYING' && this.player.alive) {
+          this.player.requestPointerLock();
+        }
+      },
+      () => {
+        this.pendingNukeVehicle = null;
+        if (this.phase === 'PLAYING' && this.player.alive) {
+          this.player.requestPointerLock();
+        }
+      }
+    );
+  }
+
+  /**
+   * Executes permanent thermonuclear obliteration of an entire island:
+   * craters terrain below sea level, floods ocean over ground zero, collapses connected bridges,
+   * vaporizes all structures/voxels/trees/colliders/objectives, wipes the island garrison, and spawns a nuclear mushroom cloud!
+   */
+  private handleNuclearIslandObliteration(
+    islandId: IslandId,
+    _impactPos: Vector3,
+    ownerId: string,
+    team: Team
+  ): void {
+    const isl = ACTIVE_MAP.islands.find((i) => i.id === islandId);
+    if (!isl) return;
+
+    this.terrain.obliterateIsland(isl);
+    this.world.obliterateIsland(isl);
+    this.destruction.obliterateIsland(isl);
+    this.conquest.obliterateIsland(isl);
+    this.hud.invalidateTopoCache();
+
+    const groundZero = new Vector3(isl.x, 0.2, isl.z);
+    this.vfx.spawnNuclearExplosion(groundZero, 0);
+    this.audio.playExplosion(0, 2.5);
+    this.player.addScreenShake(1.35);
+    this.hud.triggerConcussionFlash(0.95);
+
+    // Vaporize all enemy & neutral vehicles and AI soldiers caught on the obliterated island!
+    let kills = 0;
+    const { allSoldiers } = this.buildCombatTargets();
+    for (let i = 0; i < allSoldiers.length; i++) {
+      const s = allSoldiers[i];
+      if (!s.alive || s.isPlayer) continue;
+      if (islandEllipseNormSq(s.position.x, s.position.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.25) < 1.0) {
+        s.onHit(9999, false, ownerId, '475KT NUCLEAR ICBM', Vector3.Up());
+        if (s.team !== team) kills++;
+      }
+    }
+    for (const v of this.vehicles.vehicles) {
+      if (!v.alive) continue;
+      if (islandEllipseNormSq(v.position.x, v.position.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.25) < 1.0) {
+        this.vehicles.applyDirectDamage(v, 9999, ownerId, '475KT NUCLEAR ICBM');
+      }
+    }
+    if (
+      this.player.alive &&
+      !this.player.inZeroGShip &&
+      !this.player.currentVehicle &&
+      islandEllipseNormSq(this.player.position.x, this.player.position.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.15) < 1.0
+    ) {
+      this.player.getHitTarget().onHit(9999, false, ownerId, '475KT NUCLEAR ICBM', Vector3.Up());
+    }
+
+    if (ownerId === 'player') {
+      const bonus = 500 + kills * 100;
+      this.player.addScore(bonus);
+      this.hud.pushScoreEvent(`☢ ISLAND OBLITERATED: ${isl.name}`, bonus, true);
+    }
+    this.hud.showCenterBanner(
+      `☢ ${isl.id} — ${isl.name} OBLITERATED`,
+      'LANDMASS SUNK • BRIDGES SEVERED • OCEAN FLOODING GROUND ZERO',
+      true,
+      true
+    );
   }
 
   public applyGraphicsQuality(): void {
@@ -1635,8 +1813,13 @@ export class BattlefieldGame {
     this.hud.setPhase(phase, preserveVehSelection, myTeam);
     if (phase !== 'PLAYING') {
       this.scoreboardOpen = false;
+      this.hud.closeNukeTargetingUI();
+      this.hud.updateNukeInboundBanner(null);
       this.syncThermalPostFX(false);
       this.syncUnderwaterPostFX(false);
+      if (phase === 'DEPLOY' || phase === 'MENU') {
+        this.cleanupSpaceStationEncounter();
+      }
       this.player?.clearInputs();
       this.player?.releasePointerLock();
       this.audio.updateVehicleEngine('none', 0);
@@ -1661,6 +1844,10 @@ export class BattlefieldGame {
     this.deathRecapTimer = 0;
     this.deathKillerPos = null;
     this.hud.hideDeathRecap();
+    this.hud.closeNukeTargetingUI();
+    this.cleanupSpaceStationEncounter();
+    this.syncThermalPostFX(false);
+    this.syncUnderwaterPostFX(false);
     const myTeam = this.player.stats.team;
     const hq = HQ_SPAWNS[myTeam];
     const activeLoadout = loadout ?? this.hud.getSelectedLoadout(classId);
@@ -1668,6 +1855,16 @@ export class BattlefieldGame {
     let sz = hq.z + (myTeam === 'US' ? 6 : -6);
     let yaw = hq.yaw;
     let deployVehType: VehicleType | null = null;
+
+    // If the home HQ island was permanently nuked, safely reroute default spawn to the nearest intact island!
+    const homeHqIslId: IslandId = myTeam === 'RU' ? 'RU_HQ' : 'US_HQ';
+    if (this.terrain.nukedIslandIds.has(homeHqIslId)) {
+      const intact = ACTIVE_MAP.islands.find((i) => !this.terrain.nukedIslandIds.has(i.id));
+      if (intact) {
+        sx = intact.x;
+        sz = intact.z;
+      }
+    }
 
     if (spawnId === 'VEH_TANK') deployVehType = 'tank';
     else if (spawnId === 'VEH_JEEP') deployVehType = 'jeep';
@@ -1839,13 +2036,19 @@ export class BattlefieldGame {
     this.deathRecapTimer = 0;
     this.deathKillerPos = null;
     this.audio.cancelPendingEffects();
+    this.hud.closeNukeTargetingUI();
+    this.hud.updateNukeInboundBanner(null);
     this.player.forceLeaveVehicle();
     this.syncThermalPostFX(false);
     this.syncUnderwaterPostFX(false);
     this.ballistics.reset();
-    this.jupiterEgg?.reset();
-    this.terrain.setJupiterSkyShadow(0, 0, 0.3, 1);
+    this.cleanupSpaceStationEncounter();
     this.vfx.reset();
+    const hadNukedIslands = this.terrain.nukedIslandIds.size > 0;
+    if (hadNukedIslands) {
+      this.terrain.resetNukedIslands();
+      this.hud.invalidateTopoCache();
+    }
     this.conquest.reset();
     this.destruction.reset();
     this.terrain.resetCraters();
@@ -1855,9 +2058,23 @@ export class BattlefieldGame {
     this.player.resetForNewMatch();
     this.hud.resetForNewMatch(this.player.stats.team);
     this.setPhase('DEPLOY');
+    if (hadNukedIslands) {
+      void this.switchMap(this.activeMapId, true);
+    }
   }
 
   private handleGlobalKeys(e: KeyboardEvent): void {
+    if (this.hud.isNukeTargetingOpen()) {
+      if (e.code === 'Escape' && !e.repeat) {
+        e.preventDefault();
+        this.pendingNukeVehicle = null;
+        this.hud.closeNukeTargetingUI();
+        if (this.phase === 'PLAYING' && this.player.alive) {
+          this.player.requestPointerLock();
+        }
+      }
+      return;
+    }
     if (this.hud.isP2PLobbyOpen()) {
       if (e.code === 'Escape' && !e.repeat) {
         this.hud.setP2PLobbyVisible(false);
@@ -2361,6 +2578,10 @@ export class BattlefieldGame {
           );
           if (this.jupiterEgg) {
             this.hud.updateJupiterAnomaly(this.jupiterEgg.getHudSnapshot());
+          }
+          this.hud.updateNukeInboundBanner(this.ballistics.getActiveNuclearIcbmTelemetry());
+          if (this.hud.isNukeTargetingOpen()) {
+            this.hud.renderNukeTargetingFrame();
           }
         }
       }
@@ -3759,22 +3980,103 @@ export class BattlefieldGame {
           camFwdZ: Number(fwd.z.toFixed(4)),
         };
       },
-      setThermalMode: (on: boolean, polarity?: 'whot' | 'bhot') => {
-        this.player.setThermalOptic(on, polarity);
+      setThermalMode: (on: boolean, polarity?: 'whot' | 'bhot', forceFirstPerson = true) => {
+        this.player.setThermalOptic(on, polarity, forceFirstPerson);
         this.syncThermalPostFX(this.player.isThermalActive());
         return {
           active: this.player.isThermalActive(),
           polarity: this.player.thermalPolarity,
-          hasPostProcess: this.flirPostProcessAttached,
+          hasPostProcess: this.lastThermalState && this.masterFxAttached,
+          hdrPopAttached: !this.lastThermalState && this.masterFxAttached,
+          isFirstPerson: Boolean(this.player.currentVehicle?.isFirstPersonCam),
           vehicleType: this.player.currentVehicle?.type ?? null,
         };
       },
       getThermalState: () => ({
         active: this.player.isThermalActive(),
         polarity: this.player.thermalPolarity,
-        hasPostProcess: this.flirPostProcessAttached,
+        hasPostProcess: this.lastThermalState && this.masterFxAttached,
+        hdrPopAttached: !this.lastThermalState && this.masterFxAttached,
+        isFirstPerson: Boolean(this.player.currentVehicle?.isFirstPersonCam),
+        infantryThermalOn: this.player.infantryThermalOn,
         vehicleType: this.player.currentVehicle?.type ?? null,
         fpvActive: this.player.isFpvDroneActive,
+      }),
+      getHdrState: () => {
+        const ip = this.pipeline
+          ? this.pipeline.imageProcessing.imageProcessingConfiguration
+          : this.scene.imageProcessingConfiguration;
+        return {
+          hdrPopAttached: !this.lastThermalState && this.masterFxAttached,
+          flirAttached: this.lastThermalState && this.masterFxAttached,
+          masterFxAttached: this.masterFxAttached,
+          exposure: Number(ip.exposure.toFixed(3)),
+          contrast: Number(ip.contrast.toFixed(3)),
+          globalSaturation: ip.colorCurves ? ip.colorCurves.globalSaturation : 0,
+          sunIntensity: Number(this.sunLight.intensity.toFixed(3)),
+          hemiIntensity: Number(this.hemiLight.intensity.toFixed(3)),
+        };
+      },
+      openNukeUI: () => {
+        const v = this.player.currentVehicle;
+        if (!v || v.type !== 'icbm_carrier') return { ok: false, reason: 'not_in_icbm_carrier' };
+        this.openNuclearTargetingForVehicle(v);
+        return { ok: this.hud.isNukeTargetingOpen(), islands: ACTIVE_MAP.islands.map((i) => i.id) };
+      },
+      launchNukeAtIsland: (islandId: IslandId) => {
+        const v = this.player.currentVehicle;
+        const isl = ACTIVE_MAP.islands.find((i) => i.id === islandId);
+        if (!v || v.type !== 'icbm_carrier' || !isl) return { ok: false };
+        const ok = this.vehicles.launchNuclearIcbmAtIsland(v, isl, 'player', this.player.stats.team, true);
+        return { ok, islandId, telemetry: this.ballistics.getActiveNuclearIcbmTelemetry() };
+      },
+      getNukedIslands: () => ({
+        nuked: Array.from(this.terrain.nukedIslandIds),
+        telemetry: this.ballistics.getActiveNuclearIcbmTelemetry(),
+        nukeUiOpen: this.hud.isNukeTargetingOpen(),
+      }),
+      teleportZeroGSuit: (x: number, y: number, z: number) => {
+        if (!this.player.inZeroGShip) return { ok: false };
+        this.player.zeroGSuitState.px = x;
+        this.player.zeroGSuitState.py = y;
+        this.player.zeroGSuitState.pz = z;
+        this.player.zeroGSuitState.vx = 0;
+        this.player.zeroGSuitState.vy = 0;
+        this.player.zeroGSuitState.vz = 0;
+        this.player.position.set(x, y - 1.5, z);
+        this.stepSimulation(0.016);
+        return { ok: true, hud: this.jupiterEgg.getHudSnapshot(), pos: { x: this.player.position.x, y: this.player.position.y, z: this.player.position.z } };
+      },
+      killPlayerInSpaceStation: () => {
+        // Kills player through the REAL hitTarget.onHit path while inside Odyssey 9 so death -> respawn is empirically verified!
+        this.player.getHitTarget().onHit(99999, false, 'kei_1', 'KEI ENERGY BOLT', new Vector3(0, 0, -1));
+        return {
+          alive: this.player.alive,
+          inZeroGShip: this.player.inZeroGShip,
+          jupiterHud: this.jupiterEgg.getHudSnapshot(),
+          hasCamQuat: Boolean((this.camera as { rotationQuaternion?: unknown }).rotationQuaternion),
+        };
+      },
+      getPlayerRespawnDiagnostics: () => ({
+        phase: this.phase,
+        alive: this.player.alive,
+        hp: this.player.hp,
+        inZeroGShip: this.player.inZeroGShip,
+        hasCamQuat: Boolean((this.camera as { rotationQuaternion?: unknown }).rotationQuaternion),
+        camUpY: Number(this.camera.upVector.y.toFixed(3)),
+        pos: {
+          x: Number(this.player.position.x.toFixed(2)),
+          y: Number(this.player.position.y.toFixed(2)),
+          z: Number(this.player.position.z.toFixed(2)),
+        },
+        camPos: {
+          x: Number(this.camera.position.x.toFixed(2)),
+          y: Number(this.camera.position.y.toFixed(2)),
+          z: Number(this.camera.position.z.toFixed(2)),
+        },
+        jupiterPhase: this.jupiterEgg.getHudSnapshot().phase,
+        jupiterInShip: this.jupiterEgg.isInShipInterior(),
+        jupiterVisible: this.jupiterEgg.getHudSnapshot().visible,
       }),
       getFpvSwarmState: () => {
         const t = this.ballistics.getPlayerFpvTelemetry();
@@ -3790,6 +4092,11 @@ export class BattlefieldGame {
           camUpY: Number(up.y.toFixed(4)),
           droneFwdY: t ? Number(t.forward.y.toFixed(4)) : 0,
           droneUpY: t ? Number(t.up.y.toFixed(4)) : 1,
+          camPos: {
+            x: Number(this.camera.position.x.toFixed(2)),
+            y: Number(this.camera.position.y.toFixed(2)),
+            z: Number(this.camera.position.z.toFixed(2)),
+          },
         };
       },
       launchIcbmTest: (mirv = false) => {

@@ -1942,7 +1942,7 @@ html, body {
 /* Center Banner (Objective Captured / Levolution) */
 #center-banner {
   position: absolute;
-  top: 104px;
+  top: 112px;
   left: 50%;
   transform: translateX(-50%);
   text-align: center;
@@ -5186,7 +5186,7 @@ input[type="range"]:focus-visible,
 
 .flir-top-bar {
   position: absolute;
-  top: 90px;
+  top: 82px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -5226,7 +5226,8 @@ input[type="range"]:focus-visible,
 
 .flir-bottom-bar {
   position: absolute;
-  top: 114px;
+  top: auto;
+  bottom: 128px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -5547,6 +5548,311 @@ input[type="range"]:focus-visible,
 
 .veh-ctrl-bar.fpv-bar {
   border-color: rgba(74, 222, 128, 0.48);
+}
+
+/* 3rd-Person & Unscoped Infantry LWIR Thermal: sleek unobstructed sensor bars without 1P bore-sight reticle */
+#vehicle-flir-overlay.flir-unobstructed {
+  background: radial-gradient(ellipse 88% 86% at 50% 50%, transparent 72%, rgba(0, 0, 0, 0.44) 100%);
+}
+
+#vehicle-flir-overlay.flir-unobstructed .flir-reticle-box {
+  display: none;
+}
+
+#vehicle-flir-overlay.flir-unobstructed .flir-bottom-bar {
+  bottom: 52px;
+}
+
+/* ==================== STRATEGIC NUCLEAR ICBM INBOUND BANNER ==================== */
+#nuke-inbound-banner {
+  position: fixed;
+  top: 78px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 34;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 18px;
+  background: linear-gradient(90deg, rgba(48, 8, 8, 0.92), rgba(22, 8, 10, 0.92));
+  border: 1px solid rgba(251, 146, 60, 0.85);
+  border-left: 4px solid #ef4444;
+  box-shadow: 0 0 26px rgba(239, 68, 68, 0.42);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #fed7aa;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+#nuke-inbound-banner .nib-icon {
+  color: #f97316;
+  font-size: 16px;
+}
+
+#nuke-inbound-eta {
+  color: #fca5a5;
+  padding-left: 10px;
+  border-left: 1px solid rgba(251, 146, 60, 0.4);
+}
+
+/* ==================== TACTICAL NUCLEAR STRIKE COMMAND CONSOLE ==================== */
+#nuke-targeting-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 56;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 45%, rgba(34, 8, 8, 0.84) 0%, rgba(5, 8, 14, 0.94) 85%);
+  backdrop-filter: blur(5px);
+}
+
+.nuke-console-panel {
+  width: min(860px, 95vw);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 22px;
+  background: linear-gradient(165deg, rgba(16, 12, 16, 0.97) 0%, rgba(9, 12, 18, 0.98) 100%);
+  border: 1px solid rgba(248, 113, 113, 0.55);
+  border-top: 3px solid #ef4444;
+  box-shadow: 0 18px 54px rgba(0, 0, 0, 0.82), 0 0 38px rgba(239, 68, 68, 0.18);
+  overflow: hidden;
+}
+
+.nuke-console-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(248, 113, 113, 0.25);
+}
+
+.nuke-kicker {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.2em;
+  color: #f97316;
+}
+
+.nuke-title {
+  margin: 3px 0 0;
+  font-family: var(--font-display);
+  font-size: 24px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #fff7ed;
+}
+
+.nuke-close-btn {
+  padding: 7px 14px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(248, 113, 113, 0.5);
+  color: #fecaca;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  cursor: pointer;
+}
+
+.nuke-close-btn:hover {
+  background: rgba(239, 68, 68, 0.3);
+}
+
+.nuke-console-body {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 18px;
+  align-items: stretch;
+  min-height: 0;
+}
+
+.nuke-map-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+#nuke-map-canvas {
+  width: min(420px, 44vw, 62vh);
+  height: min(420px, 44vw, 62vh);
+  display: block;
+  border: 1px solid rgba(251, 146, 60, 0.45);
+  background: #061423;
+  cursor: crosshair;
+  box-shadow: inset 0 0 24px rgba(0, 0, 0, 0.7);
+}
+
+.nuke-map-legend {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: #cbd5e1;
+}
+
+.nuke-map-legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.nml-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.nml-dot.intact {
+  background: #38bdf8;
+}
+
+.nml-dot.selected {
+  background: #f97316;
+  box-shadow: 0 0 8px #f97316;
+}
+
+.nml-dot.nuked {
+  background: #ef4444;
+}
+
+.nuke-side-col {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.nuke-list-label {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: 0.16em;
+  color: #fdba74;
+}
+
+.nuke-island-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.nuke-island-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  background: rgba(15, 23, 36, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  color: #e2e8f0;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+
+.nuke-island-btn:hover:not(:disabled) {
+  border-color: rgba(251, 146, 60, 0.78);
+  background: rgba(58, 22, 14, 0.65);
+}
+
+.nuke-island-btn.selected {
+  border-color: #f97316;
+  background: linear-gradient(90deg, rgba(154, 52, 18, 0.68), rgba(67, 20, 7, 0.82));
+  color: #fff7ed;
+  box-shadow: 0 0 14px rgba(249, 115, 22, 0.3);
+}
+
+.nuke-island-btn.obliterated {
+  opacity: 0.45;
+  border-color: rgba(239, 68, 68, 0.38);
+  background: rgba(30, 10, 12, 0.6);
+  color: #fca5a5;
+  text-decoration: line-through;
+  cursor: not-allowed;
+}
+
+.nuke-island-tag {
+  padding: 1px 5px;
+  font-size: 9px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+
+.nuke-target-card {
+  padding: 10px 12px;
+  background: rgba(24, 10, 12, 0.72);
+  border: 1px solid rgba(248, 113, 113, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.ntc-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ntc-row span {
+  color: #94a3b8;
+  letter-spacing: 0.1em;
+}
+
+.ntc-row strong {
+  color: #fed7aa;
+  text-align: right;
+}
+
+.nuke-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: auto;
+}
+
+.btn-nuke-launch {
+  flex: 1;
+  padding: 12px 16px;
+  background: linear-gradient(90deg, #b91c1c 0%, #ea580c 100%);
+  border: 1px solid #fdba74;
+  color: #ffffff;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  box-shadow: 0 0 24px rgba(239, 68, 68, 0.45);
+  transition: transform 0.1s ease, filter 0.12s ease;
+}
+
+.btn-nuke-launch:hover:not(:disabled) {
+  filter: brightness(1.14);
+  transform: translateY(-1px);
+}
+
+.btn-nuke-launch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

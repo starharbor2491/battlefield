@@ -13,7 +13,8 @@ import {
   getCanvas2DContext,
 } from './babylon';
 import { AudioManager } from './AudioManager';
-import { MAP_HALF, MAP_SIZE } from './Config';
+import { islandEllipseNormSq } from './CombatInvariants';
+import { ARCHIPELAGO_BRIDGES, IslandDef, MAP_HALF, MAP_SIZE } from './Config';
 import { TerrainSystem } from './TerrainSystem';
 import { DebrisMaterialKind, VFXSystem } from './VFXSystem';
 import { VoxelDestructionSystem, VoxelRayResult } from './VoxelDestructionSystem';
@@ -1854,7 +1855,109 @@ export class DestructionSystem {
         grp.meshes[m].thinInstanceBufferUpdated('matrix');
       }
     }
+    for (let i = 0; i < this.colliders.length; i++) this.colliders[i].active = true;
+    for (let i = 0; i < this.cylinders.length; i++) this.cylinders[i].active = true;
+    if (this.towerPivot) this.towerPivot.setEnabled(true);
+    if (this.towerMastRoot) this.towerMastRoot.setEnabled(true);
     this.voxels.reset();
+  }
+
+  /**
+   * Permanently annihilates every collider, destructible wall/prop/barrel, tree, voxel structure,
+   * and the Levolution Comm Tower (if standing on that island) when an island is nuked!
+   */
+  public obliterateIsland(isl: IslandDef): void {
+    const updatedThinMeshes = new Set<Mesh>();
+    for (let i = 0; i < this.items.length; i++) {
+      const item = this.items[i];
+      if (item.destroyed) continue;
+      if (islandEllipseNormSq(item.position.x, item.position.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+        item.destroyed = true;
+        item.hp = 0;
+        if (item.mesh) item.mesh.setEnabled(false);
+        if (item.thinHandle) {
+          const off = item.thinHandle.index * 16;
+          for (let m = 0; m < item.thinHandle.meshes.length; m++) {
+            const buf = item.thinHandle.buffers[m];
+            for (let k = 0; k < 15; k++) buf[off + k] = 0;
+            buf[off + 13] = -999;
+            buf[off + 15] = 1;
+            updatedThinMeshes.add(item.thinHandle.meshes[m]);
+          }
+        }
+        if (item.collider) item.collider.active = false;
+        if (item.cylinder) item.cylinder.active = false;
+      }
+    }
+    for (const m of updatedThinMeshes) {
+      m.thinInstanceBufferUpdated('matrix');
+    }
+
+    const deadBridgePrefixes: string[] = [];
+    for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
+      const b = ARCHIPELAGO_BRIDGES[bi];
+      if (b.from === isl.id || b.to === isl.id) {
+        deadBridgePrefixes.push(`${b.id}_`);
+      }
+    }
+
+    for (let i = 0; i < this.colliders.length; i++) {
+      const c = this.colliders[i];
+      if (!c.active) continue;
+      let matchBridge = false;
+      for (let bp = 0; bp < deadBridgePrefixes.length; bp++) {
+        if (c.id.startsWith(deadBridgePrefixes[bp])) {
+          matchBridge = true;
+          break;
+        }
+      }
+      if (matchBridge || islandEllipseNormSq(c.cx, c.cz, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+        c.active = false;
+      }
+    }
+    for (let i = 0; i < this.cylinders.length; i++) {
+      const c = this.cylinders[i];
+      if (!c.active) continue;
+      if (islandEllipseNormSq(c.cx, c.cz, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+        c.active = false;
+      }
+    }
+
+    for (let i = 0; i < this.trees.length; i++) {
+      const t = this.trees[i];
+      if (islandEllipseNormSq(t.pos.x, t.pos.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+        t.state = 'FALLEN';
+        t.collider.active = false;
+        const off = t.instanceIndex * 16;
+        for (let k = 0; k < 15; k++) t.group.buf[off + k] = 0;
+        t.group.buf[off + 13] = -999;
+        t.group.buf[off + 15] = 1;
+        t.group.dirty = true;
+      }
+    }
+    for (let g = 0; g < this.treeGroups.length; g++) {
+      const grp = this.treeGroups[g];
+      if (!grp.dirty) continue;
+      grp.dirty = false;
+      for (let m = 0; m < grp.meshes.length; m++) {
+        grp.meshes[m].thinInstanceBufferUpdated('matrix');
+      }
+    }
+
+    if (
+      this.towerBasePos &&
+      islandEllipseNormSq(this.towerBasePos.x, this.towerBasePos.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0
+    ) {
+      this.towerState = 'FALLEN';
+      this.towerLegsRemaining = 0;
+      if (this.towerPivot) this.towerPivot.setEnabled(false);
+      if (this.towerMastRoot) this.towerMastRoot.setEnabled(false);
+      if (this.towerShearedStumps) this.towerShearedStumps.setEnabled(false);
+      for (let i = 0; i < this.towerGuyWires.length; i++) this.towerGuyWires[i].setEnabled(false);
+      for (let i = 0; i < this.towerBeacons.length; i++) this.towerBeacons[i].setEnabled(false);
+    }
+
+    this.voxels.obliterateIsland(isl);
   }
 
   public getDestroyedItemCount(): number {

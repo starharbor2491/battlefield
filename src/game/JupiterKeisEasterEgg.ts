@@ -39,6 +39,7 @@ export interface JupiterHudSnapshot {
   bossMaxHp: number;
   glitchIntensity: number;
   inShipInterior: boolean;
+  inOpenSpace: boolean;
   fadeAlpha: number;
   usingRealKeiModel: boolean;
 }
@@ -75,21 +76,31 @@ interface KeiEntity {
 const SWARM_TRANSMISSIONS = [
   'RECOVERED AUDIO [2011-07-23]: "WE WEREN\'T ALONE OUT THERE..."',
   'COMMS INTERCEPT [M. ALGO]: "KEIS! KEIS! KEIS! O ALGO..."',
-  'ODYSSEY 9 HULL BREACH: HOSTILE JOVIAN ENTITIES INSIDE ZERO-G BAY',
+  'ODYSSEY 9 STATION BREACH: HANGAR & EXTERIOR EXPOSED TO OPEN SPACE!',
   'TELEMETRY CORRUPTED: "I DON\'T... I DON\'T REMEMBER. HELLO? HELLO?"',
-  'MISSION ARCHIVE: "THEY LOOK LIKE KEYS — CLEAR THE CABIN! [B] ESCAPE POD"',
+  'MISSION ARCHIVE: "FLY OUT INTO SPACE OR DEFEND THE BAY • [B] ESCAPE POD"',
 ];
 
-/** World-space anchor of the *Odyssey 9* (Jupiter 2011) zero-G research spacecraft bay. */
+/** World-space anchor of the *Odyssey 9* (Jupiter 2011) massive open-space orbital station. */
 export const ODYSSEY_SHIP_ORIGIN = Object.freeze({ x: 0, y: 4200, z: 0 });
-export const ODYSSEY_SHIP_SPAWN = Object.freeze({ x: 0, y: 4199.5, z: -15.5 });
+export const ODYSSEY_SHIP_SPAWN = Object.freeze({ x: 0, y: 4201.0, z: -28.0 });
+/** Inner hangar bay footprint — flying outside this volume transitions into open outer space EVA! */
+export const ODYSSEY_HANGAR_EXTENTS = Object.freeze({
+  minX: -38,
+  maxX: 38,
+  minY: 4183,
+  maxY: 4217,
+  minZ: -50,
+  maxZ: 66,
+});
+/** Colossal 370m × 240m × 350m outer-space EVA flight sandbox enveloping the entire station & solar wings. */
 export const ODYSSEY_SHIP_BOUNDS: Readonly<ZeroGChamberBounds> = Object.freeze({
-  minX: -14.2,
-  maxX: 14.2,
-  minY: 4194.2,
-  maxY: 4205.8,
-  minZ: -19.8,
-  maxZ: 24.8,
+  minX: -185,
+  maxX: 185,
+  minY: 4090,
+  maxY: 4330,
+  minZ: -155,
+  maxZ: 195,
 });
 
 /**
@@ -147,8 +158,9 @@ export class JupiterKeisEasterEgg {
   private approachDirX = 0;
   private approachDirZ = 1;
 
-  // Odyssey 9 blackout transition & zero-G interior state
+  // Odyssey 9 blackout transition & zero-G space station state
   private inShipInterior = false;
+  private playerInOpenSpace = false;
   private fadeAlpha = 0;
   private transitionMode: 'none' | 'fade_to_ship' | 'fade_in_ship' | 'fade_to_earth' | 'fade_in_earth' = 'none';
   private returnEarthPos = new Vector3(0, 260, 0);
@@ -343,7 +355,7 @@ export class JupiterKeisEasterEgg {
     this.setPlanetVisible(false);
   }
 
-  /** Lazily constructs the *Odyssey 9* Zero-G Research Vessel Interior (merged low-draw-call sci-fi hull!). */
+  /** Lazily constructs the colossal *Odyssey 9* Open-Space Orbital Station (huge exposed hangar + exterior truss, solar wings & ring!). */
   private ensureShipInteriorBuilt(): void {
     if (this.shipBuilt) return;
     this.shipBuilt = true;
@@ -352,167 +364,257 @@ export class JupiterKeisEasterEgg {
     this.shipNode.parent = this.root;
     this.shipNode.position.set(ODYSSEY_SHIP_ORIGIN.x, ODYSSEY_SHIP_ORIGIN.y, ODYSSEY_SHIP_ORIGIN.z);
 
-    // Materials for Odyssey 9 spacecraft bay (dark gunmetal hull, industrial ribs, amber/red emergency strips)
+    // High-contrast orbital aerospace materials (bright white-titanium thermal hull, gunmetal trusses, cobalt solar cells, amber/crimson strips)
     const hullMat = new PBRMaterial('odyssey9_hull_mat', this.scene);
-    hullMat.albedoColor = new Color3(0.14, 0.16, 0.19);
-    hullMat.emissiveColor = new Color3(0.03, 0.035, 0.045);
-    hullMat.metallic = 0.62;
-    hullMat.roughness = 0.56;
+    hullMat.albedoColor = new Color3(0.26, 0.29, 0.34);
+    hullMat.emissiveColor = new Color3(0.055, 0.065, 0.082);
+    hullMat.metallic = 0.56;
+    hullMat.roughness = 0.48;
     hullMat.bumpTexture = this.assets.textures?.steelNor ?? null;
     hullMat.fogEnabled = false;
     hullMat.backFaceCulling = false;
 
     const ribMat = new PBRMaterial('odyssey9_rib_mat', this.scene);
-    ribMat.albedoColor = new Color3(0.24, 0.26, 0.30);
-    ribMat.emissiveColor = new Color3(0.045, 0.05, 0.06);
-    ribMat.metallic = 0.74;
-    ribMat.roughness = 0.42;
+    ribMat.albedoColor = new Color3(0.38, 0.41, 0.46);
+    ribMat.emissiveColor = new Color3(0.075, 0.082, 0.095);
+    ribMat.metallic = 0.72;
+    ribMat.roughness = 0.38;
     ribMat.fogEnabled = false;
+
+    const solarMat = new PBRMaterial('odyssey9_solar_mat', this.scene);
+    solarMat.albedoColor = new Color3(0.08, 0.22, 0.48);
+    solarMat.emissiveColor = new Color3(0.04, 0.14, 0.34);
+    solarMat.metallic = 0.82;
+    solarMat.roughness = 0.22;
+    solarMat.fogEnabled = false;
+    solarMat.backFaceCulling = false;
 
     const amberStripMat = new StandardMaterial('odyssey9_amber_strip_mat', this.scene);
     amberStripMat.diffuseColor = Color3.Black();
-    amberStripMat.emissiveColor = new Color3(1.0, 0.62, 0.22);
+    amberStripMat.emissiveColor = new Color3(1.0, 0.66, 0.24);
     amberStripMat.disableLighting = true;
     amberStripMat.fogEnabled = false;
 
     const redStripMat = new StandardMaterial('odyssey9_red_strip_mat', this.scene);
     redStripMat.diffuseColor = Color3.Black();
-    redStripMat.emissiveColor = new Color3(0.95, 0.16, 0.12);
+    redStripMat.emissiveColor = new Color3(1.0, 0.18, 0.14);
     redStripMat.disableLighting = true;
     redStripMat.fogEnabled = false;
 
-    const glassMat = new StandardMaterial('odyssey9_viewport_glass_mat', this.scene);
-    glassMat.diffuseColor = new Color3(0.06, 0.10, 0.15);
-    glassMat.emissiveColor = new Color3(0.02, 0.035, 0.05);
-    glassMat.specularColor = Color3.Black();
-    glassMat.disableLighting = true;
-    glassMat.alpha = 0.08;
-    glassMat.backFaceCulling = false;
-    glassMat.disableDepthWrite = true;
-    glassMat.fogEnabled = false;
-
     const hullParts: Mesh[] = [];
     const ribParts: Mesh[] = [];
+    const solarParts: Mesh[] = [];
     const amberParts: Mesh[] = [];
     const redParts: Mesh[] = [];
 
-    const W = 32; // X in [-16, 16]
-    const H = 15; // Y in [-7.5, +7.5]
-    const L = 50; // Z in [-22, +28]
-    const cz = 3;
+    // Colossal 76m wide × 34m tall × 116m long main Orbital Hangar Deck (X in [-38, 38], Y in [-17, +17], Z in [-50, +66])
+    const W = 76;
+    const H = 34;
+    const L = 116;
+    const cz = 8;
 
-    // Deck floor, vaulted ceiling, port/starboard walls, aft bulkhead (forward Z=+28 is colossal panoramic viewport!)
-    const floor = MeshBuilder.CreateBox('od9_floor', { width: W, height: 0.6, depth: L }, this.scene);
-    floor.position.set(0, -H * 0.5 - 0.3, cz);
+    // Main armoured flight deck floor (extends straight out into open space at Z = +66!)
+    const floor = MeshBuilder.CreateBox('od9_floor', { width: W, height: 1.4, depth: L }, this.scene);
+    floor.position.set(0, -H * 0.5 - 0.7, cz);
     hullParts.push(floor);
 
-    const ceiling = MeshBuilder.CreateBox('od9_ceiling', { width: W, height: 0.6, depth: L }, this.scene);
-    ceiling.position.set(0, H * 0.5 + 0.3, cz);
-    hullParts.push(ceiling);
+    // Aft armored ceiling roof ONLY over Z in [-50, -4] — entire forward 70m roof is ripped WIDE OPEN to deep space & stars!
+    const ceilingAft = MeshBuilder.CreateBox('od9_ceiling_aft', { width: W, height: 1.4, depth: 46 }, this.scene);
+    ceilingAft.position.set(0, H * 0.5 + 0.7, -27);
+    hullParts.push(ceilingAft);
 
-    const wallL = MeshBuilder.CreateBox('od9_wall_l', { width: 0.6, height: H, depth: L }, this.scene);
-    wallL.position.set(-W * 0.5 - 0.3, 0, cz);
-    hullParts.push(wallL);
+    // Aft bulkhead with huge central EVA docking bay cutout + twin side bulkheads
+    const wallAftL = MeshBuilder.CreateBox('od9_wall_aft_l', { width: 26, height: H + 2, depth: 1.6 }, this.scene);
+    wallAftL.position.set(-25, 0, -50.8);
+    hullParts.push(wallAftL);
+    const wallAftR = MeshBuilder.CreateBox('od9_wall_aft_r', { width: 26, height: H + 2, depth: 1.6 }, this.scene);
+    wallAftR.position.set(25, 0, -50.8);
+    hullParts.push(wallAftR);
+    const wallAftTop = MeshBuilder.CreateBox('od9_wall_aft_top', { width: 26, height: 11, depth: 1.6 }, this.scene);
+    wallAftTop.position.set(0, H * 0.5 - 4.5, -50.8);
+    hullParts.push(wallAftTop);
 
-    const wallR = MeshBuilder.CreateBox('od9_wall_r', { width: 0.6, height: H, depth: L }, this.scene);
-    wallR.position.set(W * 0.5 + 0.3, 0, cz);
-    hullParts.push(wallR);
+    // Port & Starboard walls have MASSIVE 42m-wide open EVA launch gaps (Z in [4, 46]) so you can fly out sideways into space too!
+    for (const side of [-1, 1]) {
+      const wx = side * (W * 0.5 + 0.7);
+      const wallAftSeg = MeshBuilder.CreateBox(`od9_wall_aft_${side}`, { width: 1.4, height: H, depth: 54 }, this.scene);
+      wallAftSeg.position.set(wx, 0, -23);
+      hullParts.push(wallAftSeg);
 
-    const wallAft = MeshBuilder.CreateBox('od9_wall_aft', { width: W + 1.2, height: H + 1.2, depth: 0.8 }, this.scene);
-    wallAft.position.set(0, 0, -22.4);
-    hullParts.push(wallAft);
+      const wallFwdPillar = MeshBuilder.CreateBox(`od9_wall_fwd_${side}`, { width: 1.8, height: H, depth: 18 }, this.scene);
+      wallFwdPillar.position.set(wx, 0, 56);
+      hullParts.push(wallFwdPillar);
 
-    // Heavy structural bulkhead ribs every 8m along the bay + forward panoramic viewport window mullions
-    for (let rz = -18; rz <= 26; rz += 8) {
-      const ribTop = MeshBuilder.CreateBox(`od9_rib_t_${rz}`, { width: W, height: 0.85, depth: 0.9 }, this.scene);
-      ribTop.position.set(0, H * 0.5 - 0.4, rz);
-      ribParts.push(ribTop);
+      // Lower side deck coaming / safety lip along the open side EVA bays
+      const sideLip = MeshBuilder.CreateBox(`od9_side_lip_${side}`, { width: 1.6, height: 3.4, depth: 44 }, this.scene);
+      sideLip.position.set(wx, -H * 0.5 + 1.7, 25);
+      ribParts.push(sideLip);
 
-      const ribBot = MeshBuilder.CreateBox(`od9_rib_b_${rz}`, { width: W, height: 0.65, depth: 0.9 }, this.scene);
-      ribBot.position.set(0, -H * 0.5 + 0.3, rz);
+      // Upper gantry bridge beam spanning across the open EVA bay
+      const upperBeam = MeshBuilder.CreateBox(`od9_upper_beam_${side}`, { width: 2.2, height: 2.6, depth: 72 }, this.scene);
+      upperBeam.position.set(side * (W * 0.5 - 0.5), H * 0.5 - 1.0, 30);
+      ribParts.push(upperBeam);
+    }
+
+    // Colossal open structural gantry arches along the hangar (huge spacing — zero glass, 100% exposed to space!)
+    for (let rz = -44; rz <= 62; rz += 18) {
+      const ribBot = MeshBuilder.CreateBox(`od9_rib_b_${rz}`, { width: W, height: 1.1, depth: 1.5 }, this.scene);
+      ribBot.position.set(0, -H * 0.5 + 0.55, rz);
       ribParts.push(ribBot);
 
-      const ribL = MeshBuilder.CreateBox(`od9_rib_l_${rz}`, { width: 0.85, height: H, depth: 0.9 }, this.scene);
-      ribL.position.set(-W * 0.5 + 0.4, 0, rz);
-      ribParts.push(ribL);
+      // Aft ribs have full overhead arches; forward ribs are open battle-torn gantry framing!
+      if (rz <= 2) {
+        const ribTop = MeshBuilder.CreateBox(`od9_rib_t_${rz}`, { width: W, height: 1.6, depth: 1.6 }, this.scene);
+        ribTop.position.set(0, H * 0.5 - 0.8, rz);
+        ribParts.push(ribTop);
+      } else {
+        // Broken cantilevered gantry stub arms framing the open starry sky above!
+        for (const side of [-1, 1]) {
+          const stub = MeshBuilder.CreateBox(`od9_stub_${rz}_${side}`, { width: 14, height: 1.5, depth: 1.5 }, this.scene);
+          stub.position.set(side * (W * 0.5 - 7.0), H * 0.5 - 0.8, rz);
+          ribParts.push(stub);
+        }
+      }
 
-      const ribR = MeshBuilder.CreateBox(`od9_rib_r_${rz}`, { width: 0.85, height: H, depth: 0.9 }, this.scene);
-      ribR.position.set(W * 0.5 - 0.4, 0, rz);
-      ribParts.push(ribR);
+      if (rz <= 2 || rz >= 50) {
+        for (const side of [-1, 1]) {
+          const ribSide = MeshBuilder.CreateBox(`od9_rib_s_${rz}_${side}`, { width: 1.5, height: H, depth: 1.6 }, this.scene);
+          ribSide.position.set(side * (W * 0.5 - 0.8), 0, rz);
+          ribParts.push(ribSide);
+        }
+      }
     }
 
-    // Colossal panoramic observation viewport frame at Z = +28 framing Jupiter's looming shadow!
-    const vpTop = MeshBuilder.CreateBox('od9_vp_top', { width: W + 1, height: 2.2, depth: 1.2 }, this.scene);
-    vpTop.position.set(0, H * 0.5 - 1.1, 27.8);
-    ribParts.push(vpTop);
-    const vpBot = MeshBuilder.CreateBox('od9_vp_bot', { width: W + 1, height: 2.2, depth: 1.2 }, this.scene);
-    vpBot.position.set(0, -H * 0.5 + 1.1, 27.8);
-    ribParts.push(vpBot);
-    for (const sx of [-15.2, -7.8, 7.8, 15.2]) {
-      const mullion = MeshBuilder.CreateBox(`od9_vp_m_${sx}`, { width: 0.52, height: H - 2, depth: 0.72 }, this.scene);
-      mullion.position.set(sx, 0, 27.7);
-      ribParts.push(mullion);
-    }
+    // Open Forward Hangar Mouth Framing (Z = +65) — NO glass pane! Wide open launch throat staring straight at Jupiter!
+    const mouthLipBot = MeshBuilder.CreateBox('od9_mouth_bot', { width: W + 4, height: 2.6, depth: 2.4 }, this.scene);
+    mouthLipBot.position.set(0, -H * 0.5 + 1.1, 65.5);
+    ribParts.push(mouthLipBot);
+    const mouthBeaconL = MeshBuilder.CreateBox('od9_mouth_b_l', { width: 0.7, height: H - 2, depth: 0.7 }, this.scene);
+    mouthBeaconL.position.set(-W * 0.5 + 0.4, 0, 65.8);
+    amberParts.push(mouthBeaconL);
+    const mouthBeaconR = MeshBuilder.CreateBox('od9_mouth_b_r', { width: 0.7, height: H - 2, depth: 0.7 }, this.scene);
+    mouthBeaconR.position.set(W * 0.5 - 0.4, 0, 65.8);
+    amberParts.push(mouthBeaconR);
 
-    // Zero-G grab rails along port & starboard walls + central tethered cargo crates & breached airlock ring
+    // Illuminated runway launch-guide strips along the giant 112m hangar deck + side grab rails
     for (const side of [-1, 1]) {
-      const rail = MeshBuilder.CreateCylinder(
-        `od9_rail_${side}`,
-        { diameter: 0.14, height: 42, tessellation: 8 },
-        this.scene
-      );
-      rail.rotation.x = Math.PI * 0.5;
-      rail.position.set(side * (W * 0.5 - 1.35), -1.8, 2);
-      ribParts.push(rail);
+      const deckStrip = MeshBuilder.CreateBox(`od9_deck_amber_${side}`, { width: 0.45, height: 0.22, depth: 108 }, this.scene);
+      deckStrip.position.set(side * 12.5, -H * 0.5 + 0.14, 8);
+      amberParts.push(deckStrip);
 
-      // Glowing amber runway light strip
-      const strip = MeshBuilder.CreateBox(`od9_amber_${side}`, { width: 0.18, height: 0.22, depth: 44 }, this.scene);
-      strip.position.set(side * (W * 0.5 - 0.55), 2.8, 2);
-      amberParts.push(strip);
+      const wallStrip = MeshBuilder.CreateBox(`od9_wall_amber_${side}`, { width: 0.35, height: 0.45, depth: 104 }, this.scene);
+      wallStrip.position.set(side * (W * 0.5 - 1.2), 6.5, 8);
+      amberParts.push(wallStrip);
 
-      // Floor crimson emergency strip
-      const rStrip = MeshBuilder.CreateBox(`od9_red_${side}`, { width: 0.18, height: 0.14, depth: 44 }, this.scene);
-      rStrip.position.set(side * (W * 0.5 - 2.2), -H * 0.5 + 0.12, 2);
-      redParts.push(rStrip);
+      const redStrip = MeshBuilder.CreateBox(`od9_red_${side}`, { width: 0.35, height: 0.24, depth: 104 }, this.scene);
+      redStrip.position.set(side * (W * 0.5 - 3.6), -H * 0.5 + 0.16, 8);
+      redParts.push(redStrip);
     }
 
-    // Floating zero-G cargo crates & mission console desks (gives awesome spatial depth & scale while floating!)
-    const crateSpecs: Array<[number, number, number, number, number, number]> = [
-      [-10.2, -3.2, -6.0, 2.2, 1.6, 2.6],
-      [10.8, 2.6, -2.5, 2.0, 1.5, 2.2],
-      [-9.5, 3.8, 10.5, 1.8, 1.8, 2.4],
-      [11.2, -3.6, 13.0, 2.4, 1.5, 2.8],
-      [-5.5, -5.6, -12.0, 3.4, 1.2, 1.6],
-      [5.5, -5.6, -12.0, 3.4, 1.2, 1.6],
+    // === COLOSSAL EXTERIOR ORBITAL STATION SUPERSTRUCTURE (visible when flying outside in open deep space!) ===
+    // 1. 220m Port-Starboard Main Truss Spine atop the station (X in [-112, +112], Y = +21, Z = -20)
+    const spineMain = MeshBuilder.CreateBox('od9_ext_spine', { width: 224, height: 3.4, depth: 4.2 }, this.scene);
+    spineMain.position.set(0, H * 0.5 + 4.2, -20);
+    ribParts.push(spineMain);
+
+    for (let sx = -104; sx <= 104; sx += 16) {
+      const collar = MeshBuilder.CreateBox(`od9_spine_col_${sx}`, { width: 2.0, height: 6.2, depth: 6.0 }, this.scene);
+      collar.position.set(sx, H * 0.5 + 4.2, -20);
+      ribParts.push(collar);
+    }
+
+    // 2. Twin Colossal Photovoltaic Solar Array Wings (4 huge panels per side = 8 orbital solar arrays!)
+    for (const side of [-1, 1]) {
+      for (const offsetX of [64, 98]) {
+        for (const offsetZ of [-42, 4]) {
+          const panel = MeshBuilder.CreateBox(`od9_solar_${side}_${offsetX}_${offsetZ}`, { width: 24, height: 0.45, depth: 36 }, this.scene);
+          panel.position.set(side * offsetX, H * 0.5 + 4.2, offsetZ);
+          solarParts.push(panel);
+
+          const mast = MeshBuilder.CreateBox(`od9_smast_${side}_${offsetX}_${offsetZ}`, { width: 1.2, height: 1.2, depth: 42 }, this.scene);
+          mast.position.set(side * offsetX, H * 0.5 + 4.2, offsetZ);
+          ribParts.push(mast);
+
+          const tipLight = MeshBuilder.CreateBox(`od9_stip_${side}_${offsetX}_${offsetZ}`, { width: 1.6, height: 1.6, depth: 1.6 }, this.scene);
+          tipLight.position.set(side * offsetX, H * 0.5 + 4.4, offsetZ + (offsetZ < 0 ? -18.5 : 18.5));
+          redParts.push(tipLight);
+        }
+      }
+    }
+
+    // 3. Upper Orbital Telemetry & Comms Spire (Y = +18 .. +54)
+    const spire = MeshBuilder.CreateCylinder('od9_comms_spire', { diameterTop: 2.4, diameterBottom: 7.5, height: 34, tessellation: 10 }, this.scene);
+    spire.position.set(0, H * 0.5 + 19, -24);
+    ribParts.push(spire);
+    const spireDish = MeshBuilder.CreateCylinder('od9_comms_dish', { diameterTop: 18, diameterBottom: 4, height: 3.2, tessellation: 16 }, this.scene);
+    spireDish.position.set(0, H * 0.5 + 31, -18);
+    spireDish.rotation.x = 0.65;
+    hullParts.push(spireDish);
+    const spireBeacon = MeshBuilder.CreateSphere('od9_spire_beacon', { diameter: 2.8, segments: 8 }, this.scene);
+    spireBeacon.position.set(0, H * 0.5 + 37, -24);
+    redParts.push(spireBeacon);
+
+    // 4. Lower Centrifuge Habitation Ring (Y = -36, diameter 54m torus + 4 structural spokes!)
+    const habRing = MeshBuilder.CreateTorus('od9_hab_ring', { diameter: 56, thickness: 5.6, tessellation: 28 }, this.scene);
+    habRing.position.set(0, -H * 0.5 - 20, -14);
+    hullParts.push(habRing);
+    const habCore = MeshBuilder.CreateCylinder('od9_hab_core', { diameter: 14, height: 24, tessellation: 12 }, this.scene);
+    habCore.position.set(0, -H * 0.5 - 12, -14);
+    ribParts.push(habCore);
+    for (let si = 0; si < 4; si++) {
+      const a = (si * Math.PI) / 2;
+      const spoke = MeshBuilder.CreateBox(`od9_hab_spoke_${si}`, { width: 54, height: 2.8, depth: 2.8 }, this.scene);
+      spoke.position.set(0, -H * 0.5 - 20, -14);
+      spoke.rotation.y = a;
+      ribParts.push(spoke);
+    }
+    const habRingLight = MeshBuilder.CreateTorus('od9_hab_light', { diameter: 56, thickness: 0.45, tessellation: 28 }, this.scene);
+    habRingLight.position.set(0, -H * 0.5 - 17, -14);
+    amberParts.push(habRingLight);
+
+    // 5. Floating zero-G cargo pods & breached exterior hull debris (both inside hangar and drifting outside!)
+    const debrisSpecs: Array<[number, number, number, number, number, number]> = [
+      [-24, -8, -16, 4.8, 3.2, 6.2],
+      [25, 5, -8, 4.4, 3.0, 5.4],
+      [-21, 9, 24, 3.8, 3.4, 5.2],
+      [26, -7, 32, 5.0, 3.2, 6.0],
+      [-14, -14, -32, 6.4, 2.2, 3.2],
+      [14, -14, -32, 6.4, 2.2, 3.2],
+      // Exterior drifting orbital debris / maintenance pods in open space!
+      [-52, 18, 42, 7.2, 2.6, 8.5],
+      [56, -12, 54, 6.5, 4.2, 7.0],
+      [16, 36, 74, 8.0, 1.4, 9.2],
+      [-28, -28, 86, 5.8, 4.4, 6.2],
     ];
-    for (let ci = 0; ci < crateSpecs.length; ci++) {
-      const [cx, cy, czz, cw, ch, cd] = crateSpecs[ci];
+    for (let ci = 0; ci < debrisSpecs.length; ci++) {
+      const [cx, cy, czz, cw, ch, cd] = debrisSpecs[ci];
       const crate = MeshBuilder.CreateBox(`od9_crate_${ci}`, { width: cw, height: ch, depth: cd }, this.scene);
       crate.position.set(cx, cy, czz);
-      if (ci < 4) crate.rotation.set(0.18 * ci, 0.42 * ci, -0.15 * ci);
+      if (ci !== 4 && ci !== 5) crate.rotation.set(0.22 * ci, 0.48 * ci, -0.18 * ci);
       ribParts.push(crate);
     }
 
-    // Breached circular EVA airlock collar on aft wall + warning beacon ring
+    // Breached colossal aft EVA airlock ring (Z = -50 — also open straight out the back into space!)
     const airlockRing = MeshBuilder.CreateTorus(
       'od9_airlock_ring',
-      { diameter: 4.8, thickness: 0.52, tessellation: 20 },
+      { diameter: 15.5, thickness: 1.25, tessellation: 24 },
       this.scene
     );
     airlockRing.rotation.x = Math.PI * 0.5;
-    airlockRing.position.set(0, -1.2, -21.7);
+    airlockRing.position.set(0, -3.5, -50.2);
     ribParts.push(airlockRing);
 
     const redBeacon = MeshBuilder.CreateTorus(
       'od9_airlock_beacon',
-      { diameter: 5.4, thickness: 0.14, tessellation: 20 },
+      { diameter: 16.8, thickness: 0.34, tessellation: 24 },
       this.scene
     );
     redBeacon.rotation.x = Math.PI * 0.5;
-    redBeacon.position.set(0, -1.2, -21.55);
+    redBeacon.position.set(0, -3.5, -49.8);
     redParts.push(redBeacon);
 
     const mergeGroup = (parts: Mesh[], name: string, mat: PBRMaterial | StandardMaterial): void => {
+      if (parts.length === 0) return;
       const merged = Mesh.MergeMeshes(parts, true, true, undefined, false, false);
       if (merged) {
         merged.name = name;
@@ -525,60 +627,53 @@ export class JupiterKeisEasterEgg {
 
     mergeGroup(hullParts, 'odyssey9_hull_merged', hullMat);
     mergeGroup(ribParts, 'odyssey9_ribs_merged', ribMat);
+    mergeGroup(solarParts, 'odyssey9_solar_merged', solarMat);
     mergeGroup(amberParts, 'odyssey9_amber_merged', amberStripMat);
     mergeGroup(redParts, 'odyssey9_red_merged', redStripMat);
 
-    // Subtle panoramic viewport glass pane
-    const glass = MeshBuilder.CreatePlane('odyssey9_viewport_glass', { width: W - 1, height: H - 2.2 }, this.scene);
-    glass.position.set(0, 0, 27.9);
-    glass.material = glassMat;
-    glass.parent = this.shipNode;
-    glass.isPickable = false;
-    glass.alwaysSelectAsActiveMesh = true;
-
-    // Backlit mission log sign above the aft airlock
+    // Backlit orbital station gantry sign above the aft airlock
     const signTex = new DynamicTexture('odyssey9_sign_tex', { width: 512, height: 128 }, this.scene, true);
     const sctx = getCanvas2DContext(signTex);
-    sctx.fillStyle = '#0a0d12';
+    sctx.fillStyle = '#090c12';
     sctx.fillRect(0, 0, 512, 128);
     sctx.strokeStyle = '#ff6b2b';
     sctx.lineWidth = 4;
     sctx.strokeRect(6, 6, 500, 116);
-    sctx.fillStyle = '#ff9a3c';
-    sctx.font = 'bold 34px monospace';
+    sctx.fillStyle = '#ffa242';
+    sctx.font = 'bold 32px monospace';
     sctx.textAlign = 'center';
-    sctx.fillText('ODYSSEY 9 // JUPITER ORBIT', 256, 56);
+    sctx.fillText('ODYSSEY 9 ORBITAL STATION', 256, 54);
     sctx.fillStyle = '#ff3838';
-    sctx.font = 'bold 24px monospace';
-    sctx.fillText('2011-07-23  •  ZERO-G BREACH ALERT', 256, 98);
+    sctx.font = 'bold 22px monospace';
+    sctx.fillText('HULL EXPOSED • OPEN SPACE EVA ACTIVE', 256, 98);
     signTex.update(false);
     const signMat = new StandardMaterial('odyssey9_sign_mat', this.scene);
     signMat.diffuseTexture = signTex;
     signMat.emissiveTexture = signTex;
     signMat.disableLighting = true;
     signMat.fogEnabled = false;
-    const sign = MeshBuilder.CreatePlane('odyssey9_sign', { width: 9.6, height: 2.4 }, this.scene);
-    sign.position.set(0, 4.6, 26.8);
-    sign.rotation.y = Math.PI; // Faces inward toward the cabin!
+    const sign = MeshBuilder.CreatePlane('odyssey9_sign', { width: 22.0, height: 5.5 }, this.scene);
+    sign.position.set(0, 11.2, -48.6);
     sign.material = signMat;
     sign.parent = this.shipNode;
     sign.isPickable = false;
+    sign.alwaysSelectAsActiveMesh = true;
 
-    // Dedicated interior lights (disabled whenever player is back on Earth so zero GPU lighting overhead!)
-    this.shipLightFront = new PointLight('odyssey9_light_front', new Vector3(0, 4202.5, 20), this.scene);
-    this.shipLightFront.diffuse = new Color3(1.0, 0.76, 0.50);
-    this.shipLightFront.intensity = 1.65;
-    this.shipLightFront.range = 65;
+    // High-power wide-range orbital station floodlights illuminating both the giant hangar AND exterior superstructure!
+    this.shipLightFront = new PointLight('odyssey9_light_front', new Vector3(0, 4214.0, 54), this.scene);
+    this.shipLightFront.diffuse = new Color3(1.0, 0.78, 0.54);
+    this.shipLightFront.intensity = 2.6;
+    this.shipLightFront.range = 240;
 
-    this.shipLightMid = new PointLight('odyssey9_light_mid', new Vector3(0, 4204.0, -3), this.scene);
-    this.shipLightMid.diffuse = new Color3(0.84, 0.88, 1.0);
-    this.shipLightMid.intensity = 1.25;
-    this.shipLightMid.range = 58;
+    this.shipLightMid = new PointLight('odyssey9_light_mid', new Vector3(0, 4226.0, -14), this.scene);
+    this.shipLightMid.diffuse = new Color3(0.86, 0.92, 1.0);
+    this.shipLightMid.intensity = 2.2;
+    this.shipLightMid.range = 260;
 
-    this.shipLightRed = new PointLight('odyssey9_light_red', new Vector3(0, 4199.0, -17), this.scene);
-    this.shipLightRed.diffuse = new Color3(1.0, 0.24, 0.16);
-    this.shipLightRed.intensity = 0.95;
-    this.shipLightRed.range = 34;
+    this.shipLightRed = new PointLight('odyssey9_light_red', new Vector3(0, 4198.0, -42), this.scene);
+    this.shipLightRed.diffuse = new Color3(1.0, 0.28, 0.18);
+    this.shipLightRed.intensity = 1.4;
+    this.shipLightRed.range = 120;
 
     this.setShipInteriorVisible(false);
   }
@@ -895,7 +990,7 @@ export class JupiterKeisEasterEgg {
   }
 
   private spawnKei(
-    _anchorPos: Vector3,
+    anchorPos: Vector3,
     isBoss: boolean,
     orbitIdx: number,
     totalInWave: number
@@ -903,13 +998,30 @@ export class JupiterKeisEasterEgg {
     const id = `kei_${++this.keiSeq}`;
     const maxHp = isBoss ? 1450 : 195;
     const frac = totalInWave > 1 ? orbitIdx / (totalInWave - 1) - 0.5 : 0;
-    const spawnX = isBoss ? 0 : frac * 18.0 + (Math.random() - 0.5) * 3.0;
-    const spawnY = ODYSSEY_SHIP_ORIGIN.y + (isBoss ? 1.2 : -2.6 + Math.random() * 5.2);
-    const spawnZ = isBoss ? 14.5 : 4.5 + Math.random() * 14.5;
+    const anchorOut =
+      anchorPos.x < ODYSSEY_HANGAR_EXTENTS.minX ||
+      anchorPos.x > ODYSSEY_HANGAR_EXTENTS.maxX ||
+      anchorPos.y < ODYSSEY_HANGAR_EXTENTS.minY ||
+      anchorPos.y > ODYSSEY_HANGAR_EXTENTS.maxY ||
+      anchorPos.z < ODYSSEY_HANGAR_EXTENTS.minZ ||
+      anchorPos.z > ODYSSEY_HANGAR_EXTENTS.maxZ;
+    const spawnX = anchorOut
+      ? anchorPos.x + (isBoss ? 0 : frac * 38.0 + (Math.random() - 0.5) * 10.0)
+      : isBoss
+        ? 0
+        : frac * 42.0 + (Math.random() - 0.5) * 6.0;
+    const spawnY = anchorOut
+      ? anchorPos.y + (isBoss ? 5.0 : -10.0 + Math.random() * 20.0)
+      : ODYSSEY_SHIP_ORIGIN.y + (isBoss ? 3.5 : -7.5 + Math.random() * 15.0);
+    const spawnZ = anchorOut
+      ? anchorPos.z + (isBoss ? 26.0 : 18.0 + Math.random() * 26.0)
+      : isBoss
+        ? 28.0
+        : 12.0 + Math.random() * 38.0;
     const pos = new Vector3(
-      Math.max(ODYSSEY_SHIP_BOUNDS.minX + 2.2, Math.min(ODYSSEY_SHIP_BOUNDS.maxX - 2.2, spawnX)),
-      Math.max(ODYSSEY_SHIP_BOUNDS.minY + 1.8, Math.min(ODYSSEY_SHIP_BOUNDS.maxY - 1.8, spawnY)),
-      Math.max(ODYSSEY_SHIP_BOUNDS.minZ + 6.0, Math.min(ODYSSEY_SHIP_BOUNDS.maxZ - 2.2, spawnZ))
+      Math.max(ODYSSEY_SHIP_BOUNDS.minX + 4.0, Math.min(ODYSSEY_SHIP_BOUNDS.maxX - 4.0, spawnX)),
+      Math.max(ODYSSEY_SHIP_BOUNDS.minY + 4.0, Math.min(ODYSSEY_SHIP_BOUNDS.maxY - 4.0, spawnY)),
+      Math.max(ODYSSEY_SHIP_BOUNDS.minZ + 6.0, Math.min(ODYSSEY_SHIP_BOUNDS.maxZ - 4.0, spawnZ))
     );
 
     const root = this.buildKeiMesh(id, isBoss);
@@ -962,8 +1074,8 @@ export class JupiterKeisEasterEgg {
       pitch: 0,
       roll: 0,
       orbitAngle: orbitIdx * 1.1 + Math.random() * 0.5,
-      orbitRadius: isBoss ? 6.5 : 5.5 + Math.random() * 5.2,
-      orbitHeightOffset: isBoss ? 0.5 : -2.6 + Math.random() * 5.2,
+      orbitRadius: isBoss ? 15.0 : 12.0 + Math.random() * 14.0,
+      orbitHeightOffset: isBoss ? 2.5 : -8.5 + Math.random() * 17.0,
       orbitSpeed: (isBoss ? 0.52 : 0.85 + Math.random() * 0.45) * (orbitIdx % 2 === 0 ? 1 : -1),
       fireCooldown: isBoss ? 1.4 : 1.8 + Math.random() * 2.0,
       chargeCooldown: isBoss ? 4.8 : 3.8 + Math.random() * 4.2,
@@ -1037,6 +1149,7 @@ export class JupiterKeisEasterEgg {
     this.victoryCooldown = 0;
     this.glitchIntensity = 0;
     this.inShipInterior = false;
+    this.playerInOpenSpace = false;
     this.fadeAlpha = 0;
     this.transitionMode = 'none';
     this.setPlanetVisible(false);
@@ -1145,6 +1258,13 @@ export class JupiterKeisEasterEgg {
     this.activeEnemyTeam = playerTeam === 'US' ? 'RU' : 'US';
     this.glitchIntensity = Math.max(0, this.glitchIntensity - dt * 1.45);
 
+    // CRITICAL FIX: Dying inside Odyssey 9 or during deep-space transition MUST immediately reset the
+    // encounter so respawning back on Earth never inherits stuck space-station state, sky, or Keis!
+    if (!playerAlive && (this.inShipInterior || this.phase !== 'dormant' || this.transitionMode !== 'none')) {
+      this.reset();
+      return;
+    }
+
     // Handle smooth blackout fade transitions first
     if (this.transitionMode === 'fade_to_ship') {
       this.fadeAlpha = Math.min(1, this.fadeAlpha + dt * 1.25);
@@ -1172,6 +1292,18 @@ export class JupiterKeisEasterEgg {
       this.fadeAlpha = Math.max(0, this.fadeAlpha - dt * 1.65);
       if (this.fadeAlpha <= 0) this.transitionMode = 'none';
       return;
+    }
+
+    if (this.inShipInterior) {
+      this.playerInOpenSpace =
+        playerPos.x < ODYSSEY_HANGAR_EXTENTS.minX ||
+        playerPos.x > ODYSSEY_HANGAR_EXTENTS.maxX ||
+        playerPos.y < ODYSSEY_HANGAR_EXTENTS.minY ||
+        playerPos.y > ODYSSEY_HANGAR_EXTENTS.maxY ||
+        playerPos.z < ODYSSEY_HANGAR_EXTENTS.minZ ||
+        playerPos.z > ODYSSEY_HANGAR_EXTENTS.maxZ;
+    } else {
+      this.playerInOpenSpace = false;
     }
 
     const alt = this.inShipInterior ? ODYSSEY_SHIP_ORIGIN.y : Math.max(playerPos.y, cameraPos.y);
@@ -1353,7 +1485,11 @@ export class JupiterKeisEasterEgg {
       this.shipLightRed.intensity = 0.65 + 0.55 * (0.5 + 0.5 * Math.sin(this.elapsed * 4.2));
     }
 
-    // 3. Update live Zero-G Keis inside Odyssey 9 Bay!
+    // 3. Update live Zero-G Keis inside Odyssey 9 Hangar & Open Outer Space!
+    const anchorX = this.playerInOpenSpace ? playerPos.x : 0;
+    const anchorY = this.playerInOpenSpace ? playerPos.y : ODYSSEY_SHIP_ORIGIN.y;
+    const anchorZ = this.playerInOpenSpace ? playerPos.z : 14.0;
+
     for (let i = this.keis.length - 1; i >= 0; i--) {
       const k = this.keis[i];
       if (!k.alive) {
@@ -1369,17 +1505,17 @@ export class JupiterKeisEasterEgg {
       }
 
       const desiredX = isCharging
-        ? playerPos.x + Math.sin(k.orbitAngle) * 3.5
-        : Math.sin(k.orbitAngle) * Math.min(11.5, k.orbitRadius + 3.0);
+        ? playerPos.x + Math.sin(k.orbitAngle) * 5.5
+        : anchorX + Math.sin(k.orbitAngle) * Math.min(30.0, k.orbitRadius + 6.0);
       const desiredY =
-        ODYSSEY_SHIP_ORIGIN.y +
+        anchorY +
         k.orbitHeightOffset * (isCharging ? 0.35 : 0.85) +
-        Math.sin(this.elapsed * 2.1 + i) * 1.4;
+        Math.sin(this.elapsed * 2.1 + i) * 2.4;
       const desiredZ = isCharging
-        ? playerPos.z + (playerPos.z < 0 ? 5.5 : -5.5)
-        : 5.0 + Math.cos(k.orbitAngle * 0.85) * 12.0;
+        ? playerPos.z + (playerPos.z < anchorZ ? 9.0 : -9.0)
+        : anchorZ + Math.cos(k.orbitAngle * 0.85) * Math.min(32.0, k.orbitRadius + 8.0);
 
-      const maxSpd = k.isBoss ? 8.2 : isCharging ? 13.5 : 9.4;
+      const maxSpd = k.isBoss ? 12.5 : isCharging ? 19.0 : 13.5;
       const dx = desiredX - k.position.x;
       const dy = desiredY - k.position.y;
       const dz = desiredZ - k.position.z;
@@ -1420,23 +1556,23 @@ export class JupiterKeisEasterEgg {
 
       // Authentic metallic key jingle & creepy 2011 voice chants!
       k.jingleCooldown -= dt;
-      if (k.jingleCooldown <= 0 && distToPlayer < 36) {
+      if (k.jingleCooldown <= 0 && distToPlayer < 80) {
         k.jingleCooldown = k.isBoss ? 3.2 : 4.2 + Math.random() * 4.5;
-        this.audio.playKeisJingle(Math.max(-1, Math.min(1, (k.position.x - playerPos.x) / 14)));
+        this.audio.playKeisJingle(Math.max(-1, Math.min(1, (k.position.x - playerPos.x) / 28)));
       }
       k.chantCooldown -= dt;
-      if (k.chantCooldown <= 0 && distToPlayer < 45) {
+      if (k.chantCooldown <= 0 && distToPlayer < 95) {
         k.chantCooldown = k.isBoss ? 5.2 : 7.5 + Math.random() * 5.5;
-        this.audio.playKeisChant(k.isBoss, Math.max(-1, Math.min(1, (k.position.x - playerPos.x) / 14)));
+        this.audio.playKeisChant(k.isBoss, Math.max(-1, Math.min(1, (k.position.x - playerPos.x) / 28)));
       }
 
-      if (distToPlayer < (k.isBoss ? 6.5 : 3.8) && playerAlive) {
+      if (distToPlayer < (k.isBoss ? 8.5 : 4.8) && playerAlive) {
         this.glitchIntensity = Math.max(this.glitchIntensity, 0.72);
       }
 
-      // Fire dodgeable zero-G Jovian Key-Bolt projectiles inside Odyssey 9!
+      // Fire dodgeable zero-G Jovian Key-Bolt projectiles inside hangar OR in open outer space!
       k.fireCooldown -= dt;
-      if (k.fireCooldown <= 0 && playerAlive && distToPlayer < 52 && distToPlayer > 3.5) {
+      if (k.fireCooldown <= 0 && playerAlive && distToPlayer < 120 && distToPlayer > 3.5) {
         k.fireCooldown = k.isBoss ? 1.35 : 2.1 + Math.random() * 1.25;
         const volleyCount = k.isBoss ? 3 : 1;
         for (let vi = 0; vi < volleyCount; vi++) {
@@ -1457,7 +1593,7 @@ export class JupiterKeisEasterEgg {
           this.ballistics.spawn({
             origin: this.tmpFireOrigin,
             direction: this.tmpFireDir,
-            speed: k.isBoss ? 54 : 44,
+            speed: k.isBoss ? 68 : 56,
             gravityScale: 0,
             damage: k.isBoss ? 32 : 18,
             headshotMult: 1.0,
@@ -1470,7 +1606,7 @@ export class JupiterKeisEasterEgg {
             vehicleDamageMult: 1.0,
             isPlayerOwned: false,
             tracerLengthScale: k.isBoss ? 1.8 : 1.35,
-            maxAgeOverride: 2.0,
+            maxAgeOverride: 2.8,
           });
         }
       }
@@ -1505,6 +1641,7 @@ export class JupiterKeisEasterEgg {
     bossMaxHp: 0,
     glitchIntensity: 0,
     inShipInterior: false,
+    inOpenSpace: false,
     fadeAlpha: 0,
     usingRealKeiModel: false,
   });
@@ -1522,6 +1659,7 @@ export class JupiterKeisEasterEgg {
     bossMaxHp: 0,
     glitchIntensity: 0,
     inShipInterior: false,
+    inOpenSpace: false,
     fadeAlpha: 0,
     usingRealKeiModel: false,
   };
@@ -1544,6 +1682,7 @@ export class JupiterKeisEasterEgg {
     s.bossMaxHp = boss ? boss.maxHp : 0;
     s.glitchIntensity = Math.round(this.glitchIntensity * 100) * 0.01;
     s.inShipInterior = this.inShipInterior;
+    s.inOpenSpace = this.playerInOpenSpace;
     s.fadeAlpha = Math.round(this.fadeAlpha * 1000) * 0.001;
     s.usingRealKeiModel = this.usingRealKeiModel;
     return s;

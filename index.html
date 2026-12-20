@@ -552,6 +552,13 @@
     <!-- Cinematic Blackout Transition Veil (Space -> Odyssey 9 Interior & Escape Pod Return) -->
     <div id="jupiter-fade-overlay" class="hidden"></div>
 
+    <!-- Strategic 475kt Thermonuclear ICBM Inbound Flight Telemetry Banner -->
+    <div id="nuke-inbound-banner" class="hidden">
+      <span class="nib-icon">☢</span>
+      <span id="nuke-inbound-text">475KT NUCLEAR ICBM INBOUND // TARGET LOCKED</span>
+      <span id="nuke-inbound-eta">ALT 420M • 310 M/S</span>
+    </div>
+
     <!-- Center-Bottom Score Event Stack -->
     <div id="score-feed"></div>
 
@@ -1314,6 +1321,43 @@
           <div class="ctrl-ref-row"><span><kbd>C</kbd> / <kbd>T</kbd></span><span>1P Bridge FCS or Periscope Optic / White-Hot FLIR</span></div>
           <div class="ctrl-ref-row"><span><kbd>ALT</kbd> / <kbd>SCROLL</kbd></span><span>360° Free-Look Orbit / Optical Zoom</span></div>
           <div class="ctrl-ref-row"><span><kbd>X</kbd> / <kbd>E</kbd></span><span>Naval Smoke or Acoustic Decoy / Disembark</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Strategic Tactical Nuclear Strike Targeting Console (ICBM TEL) -->
+  <div id="nuke-targeting-overlay" class="hidden">
+    <div class="nuke-console-panel">
+      <div class="nuke-console-head">
+        <div>
+          <div class="nuke-kicker">☢ STRATEGIC NUCLEAR COMMAND // TOPOL-M ICBM TEL</div>
+          <h2 class="nuke-title">SELECT ISLAND FOR PERMANENT THERMONUCLEAR ANNIHILATION</h2>
+        </div>
+        <button type="button" id="btn-nuke-close" class="nuke-close-btn">✕ ABORT [ESC]</button>
+      </div>
+      <div class="nuke-console-body">
+        <div class="nuke-map-wrap">
+          <canvas id="nuke-map-canvas" width="440" height="440"></canvas>
+          <div class="nuke-map-legend">
+            <span><i class="nml-dot intact"></i>INTACT ISLAND</span>
+            <span><i class="nml-dot selected"></i>GROUND ZERO LOCK</span>
+            <span><i class="nml-dot nuked"></i>OBLITERATED</span>
+          </div>
+        </div>
+        <div class="nuke-side-col">
+          <div class="nuke-list-label">ARCHIPELAGO TARGETS — CLICK MAP OR SECTOR:</div>
+          <div id="nuke-island-list" class="nuke-island-list"></div>
+          <div class="nuke-target-card">
+            <div class="ntc-row"><span>TARGET SECTOR</span><strong id="nuke-sel-name">—</strong></div>
+            <div class="ntc-row"><span>WARHEAD YIELD</span><strong>475 KT THERMONUCLEAR</strong></div>
+            <div class="ntc-row"><span>EFFECT</span><strong id="nuke-sel-effect">PERMANENT ISLAND DESTRUCTION</strong></div>
+            <div class="ntc-row"><span>STATUS</span><strong id="nuke-sel-status">ARMED &amp; READY</strong></div>
+          </div>
+          <div class="nuke-actions">
+            <button type="button" id="btn-nuke-launch" class="btn-nuke-launch">☢ LAUNCH NUCLEAR ICBM</button>
+            <button type="button" id="btn-nuke-abort" class="btn-secondary-bf">CANCEL</button>
+          </div>
         </div>
       </div>
     </div>

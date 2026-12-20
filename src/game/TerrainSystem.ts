@@ -15,6 +15,7 @@ import {
   VertexData,
 } from './babylon';
 import { AssetManager } from './AssetManager';
+import { islandEllipseNormSq } from './CombatInvariants';
 import {
   ACTIVE_MAP,
   ARCHIPELAGO_BRIDGES,
@@ -376,6 +377,7 @@ export class TerrainSystem {
   public skyMat!: ShaderMaterial;
   public waterMat!: ShaderMaterial;
   public sunDirection = new Vector3(0.56, 0.23, 0.79).normalize();
+  public readonly nukedIslandIds = new Set<IslandId>();
 
   public oceanTime = 0;
   private readonly gridRes = 320;
@@ -493,6 +495,7 @@ export class TerrainSystem {
 
   /** Rebuilds terrain heightfield, splat mask & ocean cutouts while reusing compiled shaders, materials & horizon skirt! */
   public rebuildForActiveMap(): void {
+    this.nukedIslandIds.clear();
     const a = ACTIVE_MAP.atmosphere;
     this.sunDirection.set(a.sunDir[0], a.sunDir[1], a.sunDir[2]).normalize();
 
@@ -507,6 +510,56 @@ export class TerrainSystem {
     this.createTerrainMesh();
     this.createHorizonSkirt();
     this.createOceanWater();
+  }
+
+  /**
+   * Permanently obliterates an island from the battlefield via strategic thermonuclear detonation:
+   * - Collapses the entire island landmass below sea level into a jagged flooded -12.5m caldera
+   * - Updates terrain GPU positions & normals in-place and floods ocean waves across ground zero
+   * - Disables all bridge decks connected to the annihilated island!
+   */
+  public obliterateIsland(isl: IslandDef): boolean {
+    if (this.nukedIslandIds.has(isl.id)) return false;
+    this.nukedIslandIds.add(isl.id);
+
+    const N = this.gridRes;
+    const stride = N + 1;
+    for (let iz = 0; iz <= N; iz++) {
+      const wz = (iz / N - 0.5) * MAP_SIZE;
+      const rowOff = iz * stride;
+      for (let ix = 0; ix <= N; ix++) {
+        const wx = (ix / N - 0.5) * MAP_SIZE;
+        const normSq = islandEllipseNormSq(wx, wz, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.18);
+        if (normSq >= 1.0) continue;
+        const idx = rowOff + ix;
+        const normR = Math.sqrt(normSq);
+        // Smooth flooded blast caldera plunging to -12.5m at ground zero and tapering to submerged reef edge (-2.4m)
+        const craterDepth = -12.5 + normR * normR * 9.8 + Math.sin(wx * 0.14) * Math.cos(wz * 0.14) * 0.9;
+        const blend = 1.0 - Math.pow(normR, 4.0);
+        const curH = this.heightGrid[idx];
+        const nextH = curH + (Math.min(curH, craterDepth) - curH) * blend;
+        this.heightGrid[idx] = Math.min(curH, nextH, -2.2 * blend + curH * (1 - blend));
+        this.terrainPositions[idx * 3 + 1] = this.heightGrid[idx];
+      }
+    }
+
+    VertexData.ComputeNormals(this.terrainPositions, this.terrainIndices, this.terrainNormals);
+    if (this.terrainMesh) {
+      this.terrainMesh.updateVerticesData(VertexBuffer.PositionKind, this.terrainPositions);
+      this.terrainMesh.updateVerticesData(VertexBuffer.NormalKind, this.terrainNormals);
+      this.terrainMesh.refreshBoundingInfo();
+    }
+    this.splatPlugin.addScorchCrater(isl.x, isl.z, Math.max(isl.rx, isl.rz) * 1.18);
+    if (this.waterMesh) {
+      this.waterMesh.dispose(false, false);
+    }
+    this.createOceanWater();
+    return true;
+  }
+
+  public resetNukedIslands(): void {
+    if (this.nukedIslandIds.size === 0) return;
+    this.rebuildForActiveMap();
   }
 
   private buildIslandLookupGrids(): void {
@@ -987,6 +1040,7 @@ export class TerrainSystem {
     const groundH = this.getGroundHeightOnly(x, z);
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
+      if (this.nukedIslandIds.size > 0 && (this.nukedIslandIds.has(b.from) || this.nukedIslandIds.has(b.to))) continue;
       const dx = x - b.cx;
       const dz = z - b.cz;
       const maxR = b.halfSpan + 10;
@@ -1055,6 +1109,7 @@ export class TerrainSystem {
     let best = -999;
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
+      if (this.nukedIslandIds.size > 0 && (this.nukedIslandIds.has(b.from) || this.nukedIslandIds.has(b.to))) continue;
       const dx = x - b.cx;
       const dz = z - b.cz;
       const maxR = b.halfSpan + 10;
@@ -1071,6 +1126,7 @@ export class TerrainSystem {
     const groundH = this.getGroundHeightOnly(x, z);
     for (let bi = 0; bi < ARCHIPELAGO_BRIDGES.length; bi++) {
       const b = ARCHIPELAGO_BRIDGES[bi];
+      if (this.nukedIslandIds.size > 0 && (this.nukedIslandIds.has(b.from) || this.nukedIslandIds.has(b.to))) continue;
       const dx = x - b.cx;
       const dz = z - b.cz;
       const maxR = b.halfSpan + 10;

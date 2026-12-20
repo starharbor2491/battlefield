@@ -10,7 +10,8 @@ import {
   Vector3,
   getCanvas2DContext,
 } from './babylon';
-import { findUnsupportedVoxelIndices } from './CombatInvariants';
+import { findUnsupportedVoxelIndices, islandEllipseNormSq } from './CombatInvariants';
+import { IslandDef } from './Config';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
 
@@ -1328,6 +1329,27 @@ export class VoxelDestructionSystem {
     this.debrisMesh.thinInstanceCount = 0;
     this.staticDirty = true;
     this.flushStaticBuffers();
+  }
+
+  /** Permanently vaporizes every voxel structure standing on a nuked island. */
+  public obliterateIsland(isl: IslandDef): number {
+    let wiped = 0;
+    for (let i = 0; i < this.structures.length; i++) {
+      const s = this.structures[i];
+      if (s.intactCount === 0) continue;
+      const cx = (s.minX + s.maxX) * 0.5;
+      const cz = (s.minZ + s.maxZ) * 0.5;
+      if (islandEllipseNormSq(cx, cz, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+        wiped += s.intactCount;
+        this.destroyedTotal += s.intactCount;
+        s.cells.fill(0);
+        s.hp.fill(0);
+        s.intactCount = 0;
+        this.staticDirty = true;
+      }
+    }
+    if (this.staticDirty) this.flushStaticBuffers();
+    return wiped;
   }
 
   public clear(): void {

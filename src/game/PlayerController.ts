@@ -16,6 +16,7 @@ import { AISystem } from './AISystem';
 import { AssetManager } from './AssetManager';
 import { AudioManager } from './AudioManager';
 import {
+  computeFpvDetonationZoom,
   computePlayerIncomingDamage,
   computePvpIncomingDamage,
   computeVehicleEntryHp,
@@ -138,8 +139,9 @@ export class PlayerController {
   public isFreeLooking = false;
   public canAcceptInput: () => boolean = () => true;
 
-  // Universal Military 8–14 µm LWIR FLIR Thermal State (ALL vehicles + FPV drones!)
+  // Universal Military 8–14 µm LWIR FLIR Thermal State (ALL vehicles, 3rd person, scopes, infantry & FPV drones!)
   public fpvThermalOn = false;
+  public infantryThermalOn = false;
   public thermalPolarity: 'whot' | 'bhot' = 'whot';
 
   // Jupiter 2011 Odyssey 9 Zero-G EVA Space Suit Mode (unrestricted 6-DOF, zero camera pitch lock!)
@@ -147,8 +149,8 @@ export class PlayerController {
   public onRequestExitZeroGShip?: () => void;
   public zeroGSuitState: ZeroGSuitState = {
     px: 0,
-    py: 4199.5,
-    pz: -15.5,
+    py: 4201.0,
+    pz: -28.0,
     vx: 0,
     vy: 0,
     vz: 0,
@@ -275,6 +277,8 @@ export class PlayerController {
   private fpvLastDetonationSeq = 0;
   private readonly fpvHoldPos = new Vector3();
   private readonly fpvHoldLookAt = new Vector3();
+  private readonly fpvDetImpactPos = new Vector3();
+  private readonly fpvDetBackDir = new Vector3(0, 0, -1);
   private readonly tmpFpvQuat = new Quaternion();
   private readonly tmpFpvInput: PlayerFpvControlInput = {
     dmx: 0,
@@ -367,6 +371,7 @@ export class PlayerController {
       this.stats.alive = false;
       this.stats.deaths++;
       this.forceLeaveVehicle();
+      this.clearZeroGState();
       this.clearInputs();
       this.viewModel.setVisible(false);
       this.releasePointerLock();
@@ -462,6 +467,7 @@ export class PlayerController {
           this.stats.alive = false;
           this.stats.deaths++;
           this.forceLeaveVehicle();
+          this.clearZeroGState();
           this.clearInputs();
           this.viewModel.setVisible(false);
           this.releasePointerLock();
@@ -495,11 +501,12 @@ export class PlayerController {
             });
           } else {
             const bot = this.ai.bots.find((b) => b.id === attackerId);
+            const isKei = attackerId.startsWith('kei_');
             const kPos = bot ? bot.position.clone() : null;
             const distM = kPos ? Math.round(Vector3.Distance(this.position, kPos)) : 0;
             const fallbackEnemy: Team = this.stats.team === 'US' ? 'RU' : 'US';
             this.onPlayerDied?.({
-              killerName: bot ? bot.stats.name : 'ENEMY FORCES',
+              killerName: bot ? bot.stats.name : isKei ? 'JOVIAN KEI ENTITY' : 'ENEMY FORCES',
               killerTeam: bot ? bot.stats.team : fallbackEnemy,
               weaponName,
               distanceMeters: distM,
@@ -508,13 +515,23 @@ export class PlayerController {
               headshot: hs,
               isVehicleKill: Boolean(bot?.vehicle),
               isSelfKill: false,
-              killerPos: kPos,
+              killerPos: isKei ? null : kPos,
             });
           }
         }
       },
     };
     this.bindInputs();
+  }
+
+  /** Cleanly exits Zero-G space station mode and restores Earth Euler camera control. */
+  public clearZeroGState(): void {
+    this.inZeroGShip = false;
+    this.zeroGBounds = null;
+    this.zeroGMouseDx = 0;
+    this.zeroGMouseDy = 0;
+    (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
+    this.camera.upVector.set(0, 1, 0);
   }
 
   /** Aborts any active player-steered FPV drone or post-impact hold-cam and restores normal vehicle camera. */
@@ -552,24 +569,30 @@ export class PlayerController {
     this.syncCameraTransformImmediate();
   }
 
-  /** Returns true whenever authentic 8–14 µm LWIR FLIR thermal optic is engaged on ANY vehicle or FPV drone. */
+  /** Returns true whenever authentic 8–14 µm LWIR FLIR thermal vision is engaged (scope, 3P, infantry, or FPV drone). */
   public isThermalActive(): boolean {
     if (this.isFpvDroneActive) return this.fpvThermalOn;
-    return Boolean(this.currentVehicle?.isThermalOptic);
+    if (this.currentVehicle) return Boolean(this.currentVehicle.isThermalOptic);
+    return this.infantryThermalOn;
   }
 
-  /** Programmatically enables/disables thermal scope + optional WHOT/BHOT polarity across ANY vehicle or FPV drone. */
-  public setThermalOptic(on: boolean, polarity?: 'whot' | 'bhot'): void {
+  /** Programmatically enables/disables thermal vision + optional WHOT/BHOT polarity across scope, 3P, infantry & FPV. */
+  public setThermalOptic(on: boolean, polarity?: 'whot' | 'bhot', forceFirstPerson = false): void {
     if (polarity) this.thermalPolarity = polarity;
     if (this.isFpvDroneActive) {
       this.fpvThermalOn = on;
       return;
     }
-    if (!this.currentVehicle) return;
+    if (!this.currentVehicle) {
+      this.infantryThermalOn = on;
+      return;
+    }
     if (on) {
-      this.currentVehicle.isFirstPersonCam = true;
+      if (forceFirstPerson) {
+        this.currentVehicle.isFirstPersonCam = true;
+        if (this.vehicleOpticZoom < 1.2) this.vehicleOpticZoom = 2.0;
+      }
       this.currentVehicle.isThermalOptic = true;
-      if (this.vehicleOpticZoom < 1.2) this.vehicleOpticZoom = 2.0;
     } else {
       this.currentVehicle.isThermalOptic = false;
     }
@@ -925,7 +948,7 @@ export class PlayerController {
         if (this.currentVehicle) {
           this.currentVehicle.isFirstPersonCam = !this.currentVehicle.isFirstPersonCam;
           if (!this.currentVehicle.isFirstPersonCam) {
-            this.currentVehicle.isThermalOptic = false;
+            // Preserve isThermalOptic when switching between 1P scope and 3rd person!
             const isAir = isAirVehicle(this.currentVehicle.type);
             if (!isAir) {
               this.vehCamPitch = Math.max(-0.68, Math.min(0.62, this.vehCamPitch));
@@ -951,15 +974,12 @@ export class PlayerController {
         if (!this.isSwimming) {
           this.isCrouching = !this.isCrouching;
         }
-      } else if (e.code === 'KeyT' && this.currentVehicle) {
-        // Universal Military 8–14 µm LWIR Thermal Scope enabled on ALL 10 vehicle classes!
-        if (!this.currentVehicle.isFirstPersonCam) {
-          this.currentVehicle.isFirstPersonCam = true;
-          this.currentVehicle.isThermalOptic = true;
-          const vt = this.currentVehicle.type;
-          this.vehicleOpticZoom = isAirVehicle(vt) ? 1.4 : vt === 'jeep' || vt === 'patrol_boat' ? 1.6 : 2.0;
-        } else {
+      } else if (e.code === 'KeyT') {
+        // Universal Military 8–14 µm LWIR Thermal Vision works seamlessly in 3rd person, 1P scopes, and infantry!
+        if (this.currentVehicle) {
           this.currentVehicle.isThermalOptic = !this.currentVehicle.isThermalOptic;
+        } else {
+          this.infantryThermalOn = !this.infantryThermalOn;
         }
         this.audio.playSpotChirp();
       } else if (e.code === 'KeyY' && this.isThermalActive()) {
@@ -1367,8 +1387,10 @@ export class PlayerController {
     }
 
     this.forceLeaveVehicle();
-    (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
-    this.camera.upVector.set(0, 1, 0);
+    this.abortFpvLink();
+    this.clearZeroGState();
+    this.infantryThermalOn = false;
+    this.fpvThermalOn = false;
     this.position.set(sx, sy, sz);
     this.velocity.set(0, 0, 0);
     this.yaw = yaw;
@@ -2230,9 +2252,10 @@ export class PlayerController {
     }
     this.deployedGadgets.length = 0;
     this.currentVehicle = null;
-    this.inZeroGShip = false;
-    this.zeroGBounds = null;
+    this.abortFpvLink();
+    this.clearZeroGState();
     this.fpvThermalOn = false;
+    this.infantryThermalOn = false;
     this.thermalPolarity = 'whot';
     this.alive = false;
     this.stats.alive = false;
@@ -2917,13 +2940,30 @@ export class PlayerController {
           this.fpvThermalOn = false;
           this.fpvHoldCamTimer = FPV_DRONE_LIMITS.POST_DETONATION_HOLD_SEC;
           this.fpvHoldCamIsCluster = lastDet.isCluster;
-          const bx = lastDet.pos.x - lastDet.dir.x * 9.5;
-          const bz = lastDet.pos.z - lastDet.dir.z * 9.5;
-          const floorY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(bx, bz)) + 2.2;
-          const by = Math.max(floorY, lastDet.pos.y + 3.6 - lastDet.dir.y * 5.0);
+          this.fpvDetImpactPos.copyFrom(lastDet.pos);
+          // Pull camera cleanly back opposite horizontal flight direction (fallback to camera offset on vertical dives)
+          let backX = -lastDet.dir.x;
+          let backZ = -lastDet.dir.z;
+          let hLen = Math.hypot(backX, backZ);
+          if (hLen < 0.18) {
+            backX = this.camera.position.x - lastDet.pos.x;
+            backZ = this.camera.position.z - lastDet.pos.z;
+            hLen = Math.hypot(backX, backZ);
+          }
+          if (hLen < 0.05) {
+            backX = 0;
+            backZ = -1;
+            hLen = 1;
+          }
+          this.fpvDetBackDir.set(backX / hLen, 0, backZ / hLen);
+          const z0 = computeFpvDetonationZoom(0, lastDet.isCluster);
+          const bx = lastDet.pos.x + this.fpvDetBackDir.x * z0.backDist;
+          const bz = lastDet.pos.z + this.fpvDetBackDir.z * z0.backDist;
+          const floorY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(bx, bz)) + 4.0;
+          const by = Math.max(floorY, lastDet.pos.y + z0.liftY);
           this.fpvHoldPos.set(bx, by, bz);
-          this.fpvHoldLookAt.copyFrom(lastDet.pos);
-          this.addScreenShake(0.45);
+          this.fpvHoldLookAt.set(lastDet.pos.x, lastDet.pos.y + z0.liftY * 0.25, lastDet.pos.z);
+          this.addScreenShake(0.52);
           this.audio.updateVehicleEngine('none', 0);
         }
       }
@@ -3204,33 +3244,41 @@ export class PlayerController {
       const wantPrimary = (this.mouseLeft || this.mouseLeftQueued) && !this.isFreeLooking;
       const wantSecondary = !isAircraft && (this.mouseRight || this.mouseRightQueued) && !this.isFreeLooking;
       if (wantPrimary || wantSecondary) {
-        const targetPt = this.computeCrosshairTargetPoint(isNavalVehicle(v.type) ? 380 : 280);
-        const aimDir = this.tmpRay.direction;
-        if (wantPrimary) {
-          const fired = this.vehicles.fireVehiclePrimary(v, 'player', this.stats.team, true, aimDir, targetPt);
-          if (fired) {
-            this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
-            this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, false);
-            if (v.type === 'tank' || v.type === 'warship') this.addScreenShake(0.52);
-            else if (v.type === 'submarine') this.addScreenShake(0.28);
-            else if (
-              (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
-              this.ballistics.hasActivePlayerFpvDrone()
-            ) {
-              this.activatePlayerFpvLink();
+        if (v.type === 'icbm_carrier') {
+          this.mouseLeft = false;
+          this.mouseRight = false;
+          this.mouseLeftQueued = false;
+          this.mouseRightQueued = false;
+          this.vehicles.fireVehiclePrimary(v, 'player', this.stats.team, true);
+        } else {
+          const targetPt = this.computeCrosshairTargetPoint(isNavalVehicle(v.type) ? 380 : 280);
+          const aimDir = this.tmpRay.direction;
+          if (wantPrimary) {
+            const fired = this.vehicles.fireVehiclePrimary(v, 'player', this.stats.team, true, aimDir, targetPt);
+            if (fired) {
+              this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
+              this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, false);
+              if (v.type === 'tank' || v.type === 'warship') this.addScreenShake(0.52);
+              else if (v.type === 'submarine') this.addScreenShake(0.28);
+              else if (
+                (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
+                this.ballistics.hasActivePlayerFpvDrone()
+              ) {
+                this.activatePlayerFpvLink();
+              }
             }
           }
-        }
-        if (wantSecondary) {
-          const firedSec = this.vehicles.fireVehicleSecondary(v, 'player', this.stats.team, true, aimDir, targetPt);
-          if (firedSec) {
-            this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
-            this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, true);
-            if (
-              (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
-              this.ballistics.hasActivePlayerFpvDrone()
-            ) {
-              this.activatePlayerFpvLink();
+          if (wantSecondary) {
+            const firedSec = this.vehicles.fireVehicleSecondary(v, 'player', this.stats.team, true, aimDir, targetPt);
+            if (firedSec) {
+              this.tmpFireOrigin.set(v.position.x, v.position.y + 2.4, v.position.z);
+              this.onLocalFire?.(this.tmpFireOrigin, aimDir, v.name, v.type, true);
+              if (
+                (v.type === 'drone_carrier' || v.type === 'drone_mothership') &&
+                this.ballistics.hasActivePlayerFpvDrone()
+              ) {
+                this.activatePlayerFpvLink();
+              }
             }
           }
         }
@@ -3716,18 +3764,36 @@ export class PlayerController {
       const v = this.currentVehicle;
       this.camera.minZ = 0.15;
 
-      // 1) UTG Post-Detonation Impact Hold-Cam: watches the FPV fireball & cascading cluster bomblets before returning to carrier!
+      // 1) UTG Post-Detonation Impact Hold-Cam: dramatically zooms far back & upward to frame the entire massive FPV blast & plume!
       if (this.fpvHoldCamTimer > 0) {
         (this.camera as { rotationQuaternion?: unknown }).rotationQuaternion = undefined;
         this.camera.upVector.set(0, 1, 0);
+        const progress01 = Math.max(
+          0,
+          Math.min(1, 1 - this.fpvHoldCamTimer / Math.max(0.1, FPV_DRONE_LIMITS.POST_DETONATION_HOLD_SEC))
+        );
+        const z = computeFpvDetonationZoom(progress01, this.fpvHoldCamIsCluster);
+        const tx = this.fpvDetImpactPos.x + this.fpvDetBackDir.x * z.backDist;
+        const tz = this.fpvDetImpactPos.z + this.fpvDetBackDir.z * z.backDist;
+        const floorY = Math.max(this.terrain.waterLevel, this.terrain.getGroundHeightOnly(tx, tz)) + 4.5;
+        const ty = Math.max(floorY, this.fpvDetImpactPos.y + z.liftY);
+        const blend = Math.min(1, dt * 8.5);
+        this.fpvHoldPos.x += (tx - this.fpvHoldPos.x) * blend;
+        this.fpvHoldPos.y += (ty - this.fpvHoldPos.y) * blend;
+        this.fpvHoldPos.z += (tz - this.fpvHoldPos.z) * blend;
+        this.fpvHoldLookAt.set(
+          this.fpvDetImpactPos.x,
+          this.fpvDetImpactPos.y + z.liftY * 0.28,
+          this.fpvDetImpactPos.z
+        );
         this.camera.position.set(
           this.fpvHoldPos.x + shakeX * 0.65,
           this.fpvHoldPos.y + shakeY * 0.65,
           this.fpvHoldPos.z
         );
         this.camera.setTarget(this.fpvHoldLookAt);
-        const holdFov = (80 * Math.PI) / 180;
-        this.camera.fov += (holdFov - this.camera.fov) * Math.min(1, dt * 12);
+        const holdFov = (z.fovDeg * Math.PI) / 180;
+        this.camera.fov += (holdFov - this.camera.fov) * Math.min(1, dt * 10);
         return;
       }
 

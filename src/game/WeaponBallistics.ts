@@ -26,7 +26,7 @@ import {
   shouldPlayerMissileSnapHit,
   stepPlayerFpvQuaternion,
 } from './CombatInvariants';
-import { HELI_CEILING_LIMIT, getAltitudeGravityScale, MAP_HALF, Team, VehicleType } from './Config';
+import { HELI_CEILING_LIMIT, IslandId, getAltitudeGravityScale, MAP_HALF, Team, VehicleType } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { TerrainSystem } from './TerrainSystem';
 import { VFXSystem } from './VFXSystem';
@@ -147,6 +147,8 @@ export interface ProjectileSpawn {
   mirvCount?: number;
   /** Target apogee altitude for ICBM ballistic arc */
   icbmApexY?: number;
+  /** When set, ICBM carries a 475 kt thermonuclear warhead that permanently obliterates this island on impact! */
+  nukeIslandId?: IslandId;
   formationOffsetX?: number;
   formationOffsetY?: number;
   formationOffsetZ?: number;
@@ -290,6 +292,7 @@ interface ActiveProjectile {
   mirvCount: number;
   icbmPhase: 'cold' | 'boost' | 'dive';
   icbmApexY: number;
+  nukeIslandId: IslandId | null;
   formationOffsetX: number;
   formationOffsetY: number;
   formationOffsetZ: number;
@@ -327,6 +330,7 @@ export class WeaponBallistics {
   private pool: ActiveProjectile[] = [];
   private activeCount = 0;
   public c4Packs: ActiveC4Pack[] = [];
+  public onNuclearIcbmImpact?: (islandId: IslandId, pos: Vector3, ownerId: string, team: Team) => void;
 
   private usTracerMat: StandardMaterial;
   private ruTracerMat: StandardMaterial;
@@ -511,6 +515,7 @@ export class WeaponBallistics {
         mirvCount: 0,
         icbmPhase: 'cold',
         icbmApexY: 175,
+        nukeIslandId: null,
         formationOffsetX: 0,
         formationOffsetY: 0,
         formationOffsetZ: 0,
@@ -1266,7 +1271,9 @@ export class WeaponBallistics {
       ? FPV_DRONE_LIMITS.MAX_FLIGHT_SEC
       : spec.maxAgeOverride ??
         (spec.kind === 'icbm'
-          ? 24.0
+          ? spec.nukeIslandId
+            ? 28.0
+            : 24.0
           : spec.kind === 'grenade'
           ? 2.4
           : spec.kind === 'cluster_bomblet'
@@ -1322,6 +1329,7 @@ export class WeaponBallistics {
     slot.mirvCount = spec.mirvCount ?? 0;
     slot.icbmPhase = spec.kind === 'icbm' ? (spec.mirvCount === -1 ? 'dive' : 'cold') : 'cold';
     slot.icbmApexY = spec.icbmApexY ?? Math.max(spec.origin.y + 155, 175);
+    slot.nukeIslandId = spec.nukeIslandId ?? null;
     slot.formationOffsetX = spec.formationOffsetX ?? 0;
     slot.formationOffsetY = spec.formationOffsetY ?? 0;
     slot.formationOffsetZ = spec.formationOffsetZ ?? 0;
@@ -1341,6 +1349,38 @@ export class WeaponBallistics {
   /** Supplies the latest frame's direct player FPV steering input (UTG-style). */
   public setPlayerFpvInput(input: PlayerFpvControlInput | null): void {
     this.fpvInput = input;
+  }
+
+  private readonly nukeTelemetryOut: {
+    islandId: IslandId;
+    distM: number;
+    etaSec: number;
+    altM: number;
+    phase: 'cold' | 'boost' | 'dive';
+  } = { islandId: 'C', distM: 0, etaSec: 0, altM: 0, phase: 'cold' };
+
+  /** Returns live telemetry for an airborne strategic nuclear ICBM targeting an island (zero-GC!). */
+  public getActiveNuclearIcbmTelemetry(): {
+    islandId: IslandId;
+    distM: number;
+    etaSec: number;
+    altM: number;
+    phase: 'cold' | 'boost' | 'dive';
+  } | null {
+    for (let i = 0; i < this.activeCount; i++) {
+      const p = this.pool[i];
+      if (p.kind === 'icbm' && p.nukeIslandId) {
+        const dist = Vector3.Distance(p.pos, p.aimPoint);
+        const spd = Math.max(80, p.vel.length());
+        this.nukeTelemetryOut.islandId = p.nukeIslandId;
+        this.nukeTelemetryOut.distM = dist;
+        this.nukeTelemetryOut.etaSec = dist / spd + (p.icbmPhase === 'boost' ? 1.2 : 0);
+        this.nukeTelemetryOut.altM = Math.max(0, p.pos.y);
+        this.nukeTelemetryOut.phase = p.icbmPhase;
+        return this.nukeTelemetryOut;
+      }
+    }
+    return null;
   }
 
   /** Returns true while a player-steered FPV drone is currently airborne and linked. */
@@ -2110,11 +2150,15 @@ export class WeaponBallistics {
           // Hypersonic terminal dive directly onto target coordinates!
           this.tmpDesiredDir.set(tx - p.pos.x, ty - p.pos.y, tz - p.pos.z);
           const dist = this.tmpDesiredDir.length();
-          if (dist > 0.2) {
+          const maxSpd = p.nukeIslandId ? 310 : 245;
+          const curSpd = Math.min(maxSpd, Math.max(150, p.vel.length() + 215 * dt));
+          if (p.nukeIslandId && dist <= Math.max(14, curSpd * dt * 1.4)) {
+            p.pos.set(tx, ty + 2.0, tz);
+            p.manualDetonate = true;
+          } else if (dist > 0.2) {
             this.tmpDesiredDir.scaleInPlace(1 / dist);
-            const curSpd = Math.min(245, Math.max(150, p.vel.length() + 185 * dt));
             const vLen = p.vel.length() || 1;
-            const steer = 1 - Math.exp(-8.5 * dt);
+            const steer = 1 - Math.exp(-9.5 * dt);
             this.tmpDir.set(p.vel.x / vLen, p.vel.y / vLen, p.vel.z / vLen);
             this.tmpDir.x += (this.tmpDesiredDir.x - this.tmpDir.x) * steer;
             this.tmpDir.y += (this.tmpDesiredDir.y - this.tmpDir.y) * steer;
@@ -2382,11 +2426,15 @@ export class WeaponBallistics {
               p.vel.set(this.tmpDir.x * curSpd, this.tmpDir.y * curSpd, this.tmpDir.z * curSpd);
             }
           } else if (p.alwaysMiss) {
-            // Enemy AI FPV drone breaks safely upward/sideways away from player
-            if (Vector3.Distance(p.pos, playerPos) < 28) {
-              p.vel.y += 28 * dt;
-              p.vel.x += p.missSide * 22 * dt;
+            // Enemy AI FPV drone breaks sharply upward & sideways well clear of player!
+            const distToPlayer = Vector3.Distance(p.pos, playerPos);
+            if (distToPlayer < 52) {
+              p.vel.y += 58 * dt;
+              p.vel.x += p.missSide * 48 * dt;
+              p.vel.z -= p.missSide * 26 * dt;
             }
+            const vLen = p.vel.length();
+            if (vLen > 0.5) p.vel.scaleInPlace(Math.min(curSpd, Math.max(85, vLen)) / vLen);
           } else {
             // Maintain brisk forward FPV cruise when fired without an explicit aim target
             const vLen = p.vel.length();
@@ -2930,6 +2978,13 @@ export class WeaponBallistics {
           }
         }
 
+        const nukeIsland = p.nukeIslandId;
+        const nukeOwnerId = p.ownerId;
+        const nukeTeam = p.team;
+        if (nukeIsland) {
+          this.tmpBlastOrigin.copyFrom(p.pos);
+        }
+
         if (hit && p.splashRadius > 0 && !suppressSplashOnRicochet) {
           this.applyExplosion(
             p.pos,
@@ -2943,15 +2998,18 @@ export class WeaponBallistics {
             vehicles,
             playerPos,
             onShake,
-            effFxScale,
+            nukeIsland ? 0.01 : effFxScale,
             false,
-            bestCat === 'water',
+            bestCat === 'water' && !nukeIsland,
             onPlayerSuppressed,
             p.alwaysMiss,
-            isMegaOrdnanceBlast
+            isMegaOrdnanceBlast && !nukeIsland
           );
         }
         this.despawnAt(i);
+        if (nukeIsland) {
+          this.onNuclearIcbmImpact?.(nukeIsland, this.tmpBlastOrigin, nukeOwnerId, nukeTeam);
+        }
         if (wasPlayerFpv && !handedOver) {
           this.releaseFormationWingmenToPoint(this.tmpFpvDetPos);
         }

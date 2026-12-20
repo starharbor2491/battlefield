@@ -110,6 +110,7 @@ uniform vec3 uCamUp;
 uniform vec3 uCamFwd;
 uniform vec3 uSunDir;
 uniform vec3 uDustTint;
+uniform float uThermal;
 uniform sampler2D uAtlasTex;
 uniform sampler2D uFlowTex;
 
@@ -127,6 +128,9 @@ vec3 blackbody(float h) {
 }
 
 void main(void) {
+  // Real 8-14um LWIR thermal sees straight through smoke, dust, tactical smoke screens & cooled soot!
+  if (uThermal > 0.5 && vKind < 2.5 && (vKind > 0.5 || vHeat < 0.32)) discard;
+
   vec2 cp = vUv * 2.0 - 1.0;
   float dist2 = dot(cp, cp);
   if (dist2 >= 0.98) discard;
@@ -234,6 +238,14 @@ void main(void) {
     float coreHeatMask = smoothstep(0.14, 0.68, shaped);
     float localHeat = vHeat * mix(0.05 + 1.25 * crack, 0.42 + 0.98 * crack, hotFill) * (0.32 + 0.68 * coreHeatMask);
     fireEmit = blackbody(localHeat) * smoothstep(0.12, 0.40, localHeat);
+  }
+
+  if (uThermal > 0.5) {
+    // In LWIR thermal, discard cool opaque soot shells around active fireballs so ONLY blazing incandescent fire radiates
+    float fireMag = max(fireEmit.r, max(fireEmit.g, fireEmit.b));
+    if (fireMag < 0.22) discard;
+    alpha *= smoothstep(0.22, 0.85, fireMag);
+    litCol = vec3(0.0);
   }
 
   vec3 col = litCol + fireEmit;
@@ -754,6 +766,7 @@ export class VolumetricExplosionSystem {
           'uCamFwd',
           'uSunDir',
           'uDustTint',
+          'uThermal',
         ],
         samplers: ['uAtlasTex', 'uFlowTex'],
         needAlphaBlending: true,
@@ -765,6 +778,7 @@ export class VolumetricExplosionSystem {
     this.quadMat.setTexture('uFlowTex', this.flowTex);
     this.quadMat.setVector3('uSunDir', this.sunDir);
     this.quadMat.setVector3('uDustTint', this.dustTint);
+    this.quadMat.setFloat('uThermal', 0);
     this.quadMat.setVector3('uCamPos', Vector3.Zero());
     this.quadMat.setVector3('uCamRight', this.tmpRight);
     this.quadMat.setVector3('uCamUp', this.tmpUp);
@@ -875,6 +889,192 @@ export class VolumetricExplosionSystem {
     this.dustTint.set(dustColor.r, dustColor.g, dustColor.b);
     this.quadMat.setVector3('uSunDir', this.sunDir);
     this.quadMat.setVector3('uDustTint', this.dustTint);
+  }
+
+  public setThermalMode(active: boolean): void {
+    this.quadMat.setFloat('uThermal', active ? 1.0 : 0.0);
+  }
+
+  /**
+   * Colossal 475 kt Thermonuclear Island-Annihilator Explosion:
+   * Blinding thermal flash, towering superheated fireball core, billowing mushroom stem & anvil crown
+   * rising 240m+ into the sky, wide ground Mach-stem surge collar, and massive 220m shockwave dome!
+   */
+  public spawnNuclearExplosion(pos: Vector3, groundY: number): void {
+    const baseY = Math.max(groundY, 0);
+    this.currentSpawnGroundY = baseY - 2.0;
+
+    // 1. Blinding Thermonuclear Double-Flash Core
+    for (let i = 0; i < 4; i++) {
+      const p = this.allocPuff();
+      p.active = true;
+      p.age = 0;
+      p.delay = i * 0.04;
+      p.maxAge = 2.8 + i * 0.6;
+      p.x = pos.x + (Math.random() - 0.5) * 14;
+      p.y = baseY + 26 + i * 10;
+      p.z = pos.z + (Math.random() - 0.5) * 14;
+      p.vx = 0;
+      p.vy = 16 + i * 4;
+      p.vz = 0;
+      p.drag = 0.45;
+      p.gravity = -1.5;
+      p.windFactor = 0.05;
+      p.baseSx = 32 + i * 10;
+      p.baseSy = 32 + i * 10;
+      p.endSx = 128 + i * 26;
+      p.endSy = 120 + i * 22;
+      p.growPow = 0.42;
+      p.rot = Math.random() * Math.PI * 2;
+      p.rotSpeed = (Math.random() - 0.5) * 0.25;
+      p.tileAndFlip = this.randTile();
+      p.initHeat = 2.4;
+      p.heatDecay = 0.55;
+      p.maxOpacity = 0.96;
+      p.kind = 3;
+      p.initBounce = 2.2;
+      p.bounceDecay = 0.65;
+      p.dissolveStart = 0.48;
+      p.hugGround = false;
+      p.groundBias = 0;
+      p.groundY = baseY;
+    }
+
+    // 2. Superheated Rising Toroidal Nuclear Mushroom Cap (26 giant incandescent -> glowing soot billows!)
+    for (let i = 0; i < 26; i++) {
+      const ang = (i / 26) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+      const ringR = 14 + (i % 3) * 18 + Math.random() * 14;
+      const p = this.allocPuff();
+      p.active = true;
+      p.age = 0;
+      p.delay = 0.05 + (i % 5) * 0.06;
+      p.maxAge = 24 + Math.random() * 10;
+      p.x = pos.x + Math.cos(ang) * ringR;
+      p.y = baseY + 24 + (i % 4) * 14;
+      p.z = pos.z + Math.sin(ang) * ringR;
+      p.vx = Math.cos(ang) * (16 + Math.random() * 16);
+      p.vy = 26 + Math.random() * 16;
+      p.vz = Math.sin(ang) * (16 + Math.random() * 16);
+      p.drag = 0.22;
+      p.gravity = -0.35;
+      p.windFactor = 0.14;
+      p.baseSx = 26 + Math.random() * 12;
+      p.baseSy = 22 + Math.random() * 10;
+      p.endSx = 84 + Math.random() * 34;
+      p.endSy = 64 + Math.random() * 24;
+      p.growPow = 0.48;
+      p.rot = Math.random() * Math.PI * 2;
+      p.rotSpeed = (Math.random() - 0.5) * 0.35;
+      p.tileAndFlip = this.randTile();
+      p.initHeat = 2.15 - (i % 3) * 0.22;
+      p.heatDecay = 0.22;
+      p.maxOpacity = 0.96;
+      p.kind = 0;
+      p.initBounce = 1.9;
+      p.bounceDecay = 0.24;
+      p.dissolveStart = 0.62;
+      p.hugGround = false;
+      p.groundBias = 0;
+      p.groundY = baseY;
+    }
+
+    // 3. Towering Vertical Suction Stem Column connecting ground zero up into the anvil crown (18 puffs)
+    for (let i = 0; i < 18; i++) {
+      const frac = i / 17;
+      const ang = Math.random() * Math.PI * 2;
+      const stemR = 5 + Math.random() * 10;
+      const p = this.allocPuff();
+      p.active = true;
+      p.age = 0;
+      p.delay = frac * 0.45;
+      p.maxAge = 22 + Math.random() * 9;
+      p.x = pos.x + Math.cos(ang) * stemR;
+      p.y = baseY + 8 + frac * 110;
+      p.z = pos.z + Math.sin(ang) * stemR;
+      p.vx = Math.cos(ang) * 2.5;
+      p.vy = 11 + frac * 9;
+      p.vz = Math.sin(ang) * 2.5;
+      p.drag = 0.24;
+      p.gravity = -0.15;
+      p.windFactor = 0.16;
+      p.baseSx = 18 + Math.random() * 8;
+      p.baseSy = 22 + Math.random() * 10;
+      p.endSx = 42 + Math.random() * 16;
+      p.endSy = 48 + Math.random() * 18;
+      p.growPow = 0.55;
+      p.rot = Math.random() * Math.PI * 2;
+      p.rotSpeed = (Math.random() - 0.5) * 0.28;
+      p.tileAndFlip = this.randTile();
+      p.initHeat = 1.45 - frac * 0.45;
+      p.heatDecay = 0.26;
+      p.maxOpacity = 0.94;
+      p.kind = 0;
+      p.initBounce = 1.5;
+      p.bounceDecay = 0.28;
+      p.dissolveStart = 0.60;
+      p.hugGround = false;
+      p.groundBias = 0;
+      p.groundY = baseY;
+    }
+
+    // 4. Radial Base-Surge Radioactive Ash & Sea-Spray Ring (20 giant expanding skirt puffs)
+    for (let i = 0; i < 20; i++) {
+      const ang = (i / 20) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
+      const p = this.allocPuff();
+      p.active = true;
+      p.age = 0;
+      p.delay = 0.08 + (i % 3) * 0.05;
+      p.maxAge = 16 + Math.random() * 7;
+      p.x = pos.x + Math.cos(ang) * 24;
+      p.y = baseY + 6;
+      p.z = pos.z + Math.sin(ang) * 24;
+      p.vx = Math.cos(ang) * (42 + Math.random() * 24);
+      p.vy = 4 + Math.random() * 5;
+      p.vz = Math.sin(ang) * (42 + Math.random() * 24);
+      p.drag = 0.48;
+      p.gravity = 0.25;
+      p.windFactor = 0.12;
+      p.baseSx = 22 + Math.random() * 10;
+      p.baseSy = 14 + Math.random() * 6;
+      p.endSx = 68 + Math.random() * 24;
+      p.endSy = 34 + Math.random() * 12;
+      p.growPow = 0.44;
+      p.rot = Math.random() * Math.PI * 2;
+      p.rotSpeed = (Math.random() - 0.5) * 0.35;
+      p.tileAndFlip = this.randTile();
+      p.initHeat = 0.95;
+      p.heatDecay = 0.42;
+      p.maxOpacity = 0.90;
+      p.kind = 1;
+      p.initBounce = 1.3;
+      p.bounceDecay = 0.36;
+      p.dissolveStart = 0.56;
+      p.hugGround = false;
+      p.groundBias = 0;
+      p.groundY = baseY;
+    }
+
+    // 5. Gigantic 225m Supersonic Wilson Condensation Shockwave Dome!
+    if (this.shocks.length > 0) {
+      const sw = this.shocks[this.shockCursor % this.shocks.length];
+      this.shockCursor++;
+      sw.active = true;
+      sw.age = 0;
+      sw.maxAge = 1.65;
+      sw.maxRadius = 225;
+      sw.isWater = false;
+      sw.isAirburst = false;
+      sw.intensity = 1.25;
+      sw.dome.position.set(pos.x, baseY + 1.0, pos.z);
+      sw.dome.scaling.set(4.0, 3.6, 4.0);
+      sw.dome.setEnabled(true);
+      const camPos = this.scene.activeCamera?.globalPosition ?? Vector3.Zero();
+      sw.mat.setVector3('uCamPos', camPos);
+      this.tmpShock.set(0.02, 0, sw.intensity, 0);
+      sw.mat.setVector4('uShockParams', this.tmpShock);
+    }
+
+    this.buffersDirty = true;
   }
 
   public getWarmupMeshes(): Mesh[] {

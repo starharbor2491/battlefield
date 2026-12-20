@@ -14,6 +14,8 @@ import {
   GamePhase,
   GameSettings,
   HQ_SPAWNS,
+  IslandDef,
+  IslandId,
   MAP_HALF,
   MAP_SIZE,
   MAPS,
@@ -364,6 +366,19 @@ export class HUDController {
     spacesuitVisor: document.getElementById('spacesuit-visor') as HTMLElement,
     evaVelReadout: document.getElementById('eva-vel-readout')!,
     jupiterFadeOverlay: document.getElementById('jupiter-fade-overlay') as HTMLElement,
+    // Strategic Tactical Nuclear Strike UI & Inbound Telemetry Banner
+    nukeInboundBanner: document.getElementById('nuke-inbound-banner') as HTMLElement,
+    nukeInboundText: document.getElementById('nuke-inbound-text')!,
+    nukeInboundEta: document.getElementById('nuke-inbound-eta')!,
+    nukeTargetingOverlay: document.getElementById('nuke-targeting-overlay') as HTMLElement,
+    nukeMapCanvas: document.getElementById('nuke-map-canvas') as HTMLCanvasElement,
+    nukeIslandList: document.getElementById('nuke-island-list') as HTMLElement,
+    nukeSelName: document.getElementById('nuke-sel-name')!,
+    nukeSelEffect: document.getElementById('nuke-sel-effect')!,
+    nukeSelStatus: document.getElementById('nuke-sel-status')!,
+    btnNukeLaunch: document.getElementById('btn-nuke-launch') as HTMLButtonElement,
+    btnNukeAbort: document.getElementById('btn-nuke-abort') as HTMLButtonElement,
+    btnNukeClose: document.getElementById('btn-nuke-close') as HTMLButtonElement,
     // Scoreboard & Pause Context
     sbFooterHint: document.getElementById('sb-footer-hint')!,
     btnSbClose: document.getElementById('btn-sb-close')!,
@@ -707,8 +722,9 @@ export class HUDController {
     ];
     const pxPerM = S / MAP_SIZE;
 
-    // Draw ALL connected high-clearance Archipelago Bridges accurately!
+    // Draw ALL connected intact high-clearance Archipelago Bridges accurately (skip collapsed spans!)
     for (const br of ARCHIPELAGO_BRIDGES) {
+      if (terrain.nukedIslandIds.has(br.from) || terrain.nukedIslandIds.has(br.to)) continue;
       const [bx, by] = toPx(br.cx, br.cz);
       const lenPx = br.halfSpan * 2 * pxPerM;
       const wPx = Math.max(5.5, br.deckWidth * pxPerM);
@@ -722,8 +738,10 @@ export class HUDController {
       ctx.restore();
     }
 
-    // Draw US & RU Naval Base harbor piers
+    // Draw US & RU Naval Base harbor piers (only if their base island still exists)
     for (const team of ['US', 'RU'] as const) {
+      const baseIsl = team === 'US' ? 'US_HQ' : 'RU_HQ';
+      if (terrain.nukedIslandIds.has(baseIsl)) continue;
       const pier = NAVAL_BERTHS[team].pier;
       const [px, py] = toPx(pier.x, pier.z);
       ctx.save();
@@ -734,14 +752,41 @@ export class HUDController {
       ctx.restore();
     }
 
-    // Draw Airfield D 112m runway strip & RU Coastal Forward Fighter Airstrip dynamically for the active map!
-    const [dx, dy] = toPx(OBJECTIVES[3].x + 12, OBJECTIVES[3].z - 4);
-    ctx.save();
-    ctx.translate(dx, dy);
-    ctx.rotate(ACTIVE_MAP.dAirfieldRot);
-    ctx.fillStyle = '#94a3b8';
-    ctx.fillRect(-9 * pxPerM, -56 * pxPerM, 18 * pxPerM, 112 * pxPerM);
-    ctx.restore();
+    // Draw Airfield D 112m runway strip if Island D has not been obliterated
+    if (!terrain.nukedIslandIds.has('D')) {
+      const [dx, dy] = toPx(OBJECTIVES[3].x + 12, OBJECTIVES[3].z - 4);
+      ctx.save();
+      ctx.translate(dx, dy);
+      ctx.rotate(ACTIVE_MAP.dAirfieldRot);
+      ctx.fillStyle = '#94a3b8';
+      ctx.fillRect(-9 * pxPerM, -56 * pxPerM, 18 * pxPerM, 112 * pxPerM);
+      ctx.restore();
+    }
+
+    // Draw dark flooded blast calderas & crimson radiation rings over permanently obliterated islands!
+    if (terrain.nukedIslandIds.size > 0) {
+      for (const isl of ACTIVE_MAP.islands) {
+        if (!terrain.nukedIslandIds.has(isl.id)) continue;
+        const [ix, iy] = toPx(isl.x, isl.z);
+        const rxPx = Math.max(12, isl.rx * pxPerM * 1.05);
+        const rzPx = Math.max(12, isl.rz * pxPerM * 1.05);
+        ctx.save();
+        ctx.translate(ix, iy);
+        ctx.rotate(isl.rot);
+        ctx.fillStyle = 'rgba(18, 6, 8, 0.52)';
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rxPx, rzPx, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.82)';
+        ctx.lineWidth = 2.2;
+        ctx.setLineDash([5, 4]);
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rxPx * 1.08, rzPx * 1.08, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.restore();
+      }
+    }
 
     const ruAf = ACTIVE_MAP.ruAirfield;
     const [rx, ry] = toPx(ruAf.x, ruAf.z);
@@ -1808,12 +1853,12 @@ export class HUDController {
       { id: myHqId, label: myHqLabel, shortTag: 'HQ', x: myHq.x, z: myHq.z, available: true, owner: playerTeam },
       ...conquest.objectives.map((o) => ({
         id: `OBJ_${o.def.id}`,
-        label: `${o.def.id} — ${o.def.name}`,
-        shortTag: o.def.id,
+        label: o.obliterated ? `${o.def.id} — OBLITERATED` : `${o.def.id} — ${o.def.name}`,
+        shortTag: o.obliterated ? '✕' : o.def.id,
         x: o.def.x,
         z: o.def.z,
-        available: !isDuel && o.owner === playerTeam,
-        owner: o.owner,
+        available: !isDuel && !o.obliterated && o.owner === playerTeam,
+        owner: o.obliterated ? null : o.owner,
       })),
     ];
 
@@ -2443,19 +2488,37 @@ export class HUDController {
     const naval1pOn = Boolean(navalHudOn && v?.isFirstPersonCam);
     const heliHudOn = Boolean(v && !fpvDroneOn && isAirVehicle(v.type));
 
-    // Universal Military 8–14 µm LWIR FLIR Thermal Overlay (ALL 10 vehicle classes + FPV drones!)
+    // Universal Military 8–14 µm LWIR FLIR Thermal Overlay (Scope, 3rd Person, Infantry & FPV Drones!)
     const flirActive = player.isThermalActive();
+    const flirIsScoped = Boolean(
+      (v && !fpvDroneOn && v.isFirstPersonCam) || (!v && !fpvDroneOn && player.isAds)
+    );
     this.setToggle(e.flirOverlay, 'hidden', !flirActive);
     this.setToggle(e.flirOverlay, 'flir-bhot', flirActive && player.thermalPolarity === 'bhot');
+    this.setToggle(e.flirOverlay, 'flir-unobstructed', flirActive && !flirIsScoped);
     if (flirActive) {
-      const flirVehName = fpvDroneOn ? 'FPV DRONE SEEKER' : v ? v.name : 'OPTIC';
+      const flirVehName = fpvDroneOn
+        ? 'FPV DRONE SEEKER'
+        : v
+        ? v.isFirstPersonCam
+          ? `${v.name} SCOPE`
+          : `${v.name} (3P)`
+        : player.isAds
+        ? 'INFANTRY OPTIC'
+        : 'INFANTRY THERMAL';
       this.setText(e.flirVehicleTag, `${flirVehName} // LWIR 8-14µm`);
       this.setText(e.flirPolarityTag, player.thermalPolarity === 'bhot' ? 'BHOT [Y]' : 'WHOT [Y]');
       this.setText(
         e.flirZoomTag,
         fpvDroneOn
-          ? '1.0X • AGC AUTO • NUC OK'
-          : `${player.vehicleOpticZoom.toFixed(1)}X • AGC AUTO • NUC OK`
+          ? '1.0X • SMOKE-PEN • NUC OK'
+          : v
+          ? v.isFirstPersonCam
+            ? `${player.vehicleOpticZoom.toFixed(1)}X • SMOKE-PEN • NUC OK`
+            : '3RD-PERSON • SMOKE-PEN • NUC OK'
+          : player.isAds
+          ? `${player.scopeZoom.toFixed(1)}X • SMOKE-PEN • NUC OK`
+          : '1.0X • SMOKE-PEN • NUC OK'
       );
     }
 
@@ -2494,7 +2557,7 @@ export class HUDController {
         : fpvDroneOn
         ? 'CLICK TO LOCK AIM  •  [MOUSE] 360° STEER  •  [W/S] SPEED  •  [C] 3P/1P  •  [T] FLIR  •  [LMB/SPACE] DETONATE  •  [RMB/E] ABORT'
         : v?.type === 'icbm_carrier'
-        ? 'CLICK TO LOCK AIM  •  [LMB] LAUNCH ICBM  •  [RMB] 5X MIRV SALVO  •  [C] 1P/3P  •  [T] FLIR'
+        ? 'CLICK TO LOCK AIM  •  [LMB] TACTICAL NUKE TARGETING UI  •  [C] 1P/3P  •  [T] FLIR'
         : v?.type === 'drone_carrier'
         ? 'CLICK TO LOCK AIM  •  [LMB] PILOT FPV  •  [RMB] PILOT 3X SWARM  •  [C] 1P/3P  •  [T] FLIR'
         : v?.type === 'tank'
@@ -4568,6 +4631,7 @@ export class HUDController {
     bossMaxHp: number;
     glitchIntensity: number;
     inShipInterior?: boolean;
+    inOpenSpace?: boolean;
     fadeAlpha?: number;
   }): void {
     // Cinematic blackout fade veil (Space -> Odyssey 9 EVA Suit & Escape Pod Return)
@@ -4592,6 +4656,10 @@ export class HUDController {
     if (!j.root) return;
     this.setToggle(j.root, 'hidden', !snap.visible);
     if (!snap.visible) return;
+    if (this.bannerTimer > 0) {
+      this.bannerTimer = 0;
+      this.setToggle(this.el.centerBanner, 'hidden', true);
+    }
 
     const isBoss = snap.phase === 'boss';
     const isVictory = snap.phase === 'victory';
@@ -4603,9 +4671,13 @@ export class HUDController {
       this.setText(
         j.kicker,
         isBoss
-          ? 'ODYSSEY 9 [2011-07-23] // ALPHA ENTITY BREACH'
+          ? snap.inOpenSpace
+            ? 'ODYSSEY 9 // OPEN OUTER SPACE EVA — ALPHA ENTITY'
+            : 'ODYSSEY 9 [2011-07-23] // ALPHA ENTITY BREACH'
           : snap.phase === 'wave1'
-          ? 'ODYSSEY 9 [2011-07-23] // ZERO-G CABIN BREACH'
+          ? snap.inOpenSpace
+            ? 'ODYSSEY 9 // OPEN OUTER SPACE EVA'
+            : 'ODYSSEY 9 [2011-07-23] // EXPOSED HANGAR BREACH'
           : isVictory
           ? 'ODYSSEY 9 // JUPITER 2011 INCIDENT RESOLVED'
           : 'DEEP SPACE ANOMALY // JUPITER SKY SHADOW'
@@ -4618,7 +4690,9 @@ export class HUDController {
         isBoss && snap.bossName
           ? `${snap.bossName}  (${snap.bossHp} / ${snap.bossMaxHp} HP)`
           : snap.phase === 'wave1'
-          ? `THE KEIS — ${snap.keisAlive} HOSTILES IN BAY`
+          ? snap.inOpenSpace
+            ? `OPEN SPACE EVA — ${snap.keisAlive} KEIS`
+            : `THE KEIS — ${snap.keisAlive} HOSTILES IN STATION`
           : isVictory
           ? 'THE KEIS ELIMINATED — [B] ESCAPE POD'
           : `APPROACHING JUPITER (${snap.approachPct}%)`
@@ -4652,6 +4726,287 @@ export class HUDController {
 
     if (j.transmission && snap.transmission) {
       this.setText(j.transmission, snap.transmission);
+    }
+  }
+
+  /** Invalidates cached tactical topo canvas so minimap & deploy map immediately reflect obliterated islands! */
+  public invalidateTopoCache(): void {
+    this.topoCanvas = null;
+  }
+
+  /** Updates the top-center live strategic 475kt nuclear ICBM inbound flight countdown pill. */
+  public updateNukeInboundBanner(
+    telemetry: { islandId: IslandId; distM: number; etaSec: number; altM: number; phase: 'cold' | 'boost' | 'dive' } | null
+  ): void {
+    const show = Boolean(telemetry);
+    this.setToggle(this.el.nukeInboundBanner, 'hidden', !show);
+    if (!telemetry) return;
+    const isl = ACTIVE_MAP.islands.find((i) => i.id === telemetry.islandId);
+    const name = isl ? `${isl.id} — ${isl.name}` : telemetry.islandId;
+    const stage = telemetry.phase === 'dive' ? 'TERMINAL DIVE' : telemetry.phase === 'boost' ? 'BOOST PHASE' : 'COLD LAUNCH';
+    this.setText(this.el.nukeInboundText, `475KT NUCLEAR ICBM INBOUND -> ${name}`);
+    this.setText(
+      this.el.nukeInboundEta,
+      `${stage} • T-${telemetry.etaSec.toFixed(1)}S • ALT ${Math.round(telemetry.altM)}M`
+    );
+  }
+
+  // ==================== TACTICAL NUCLEAR STRIKE COMMAND CONSOLE ====================
+  private nukeTargetingOpen = false;
+  private nukeSelectedIslandId: IslandId | null = null;
+  private nukeLauncherPos: { x: number; z: number } | null = null;
+  private nukeTerrainRef: TerrainSystem | null = null;
+  private nukeOnLaunchCb?: (isl: IslandDef) => void;
+  private nukeOnAbortCb?: () => void;
+  private nukeUiWired = false;
+  private nukeCanvasCssW = 440;
+  private nukeCanvasCssH = 440;
+
+  public isNukeTargetingOpen(): boolean {
+    return this.nukeTargetingOpen;
+  }
+
+  private wireNukeUiEvents(): void {
+    if (this.nukeUiWired) return;
+    this.nukeUiWired = true;
+
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          if (entry.contentRect.width > 1 && entry.contentRect.height > 1) {
+            this.nukeCanvasCssW = entry.contentRect.width;
+            this.nukeCanvasCssH = entry.contentRect.height;
+          }
+        }
+      });
+      ro.observe(this.el.nukeMapCanvas);
+    }
+
+    const handleAbort = () => {
+      const cb = this.nukeOnAbortCb;
+      this.closeNukeTargetingUI();
+      cb?.();
+    };
+    this.el.btnNukeClose.addEventListener('click', handleAbort);
+    this.el.btnNukeAbort.addEventListener('click', handleAbort);
+
+    this.el.btnNukeLaunch.addEventListener('click', () => {
+      if (!this.nukeTargetingOpen || !this.nukeSelectedIslandId || !this.nukeTerrainRef) return;
+      if (this.nukeTerrainRef.nukedIslandIds.has(this.nukeSelectedIslandId)) return;
+      const isl = ACTIVE_MAP.islands.find((i) => i.id === this.nukeSelectedIslandId);
+      if (!isl) return;
+      const cb = this.nukeOnLaunchCb;
+      this.closeNukeTargetingUI();
+      cb?.(isl);
+    });
+
+    this.el.nukeMapCanvas.addEventListener('click', (ev) => {
+      if (!this.nukeTargetingOpen || !this.nukeTerrainRef) return;
+      const w = Math.max(1, this.nukeCanvasCssW || this.el.nukeMapCanvas.width);
+      const h = Math.max(1, this.nukeCanvasCssH || this.el.nukeMapCanvas.height);
+      const nx = ev.offsetX / w;
+      const ny = ev.offsetY / h;
+      const wx = (nx - 0.5) * MAP_SIZE;
+      const wz = (0.5 - ny) * MAP_SIZE;
+      let bestIsl: IslandDef | null = null;
+      let bestDist = Infinity;
+      for (const isl of ACTIVE_MAP.islands) {
+        if (this.nukeTerrainRef.nukedIslandIds.has(isl.id)) continue;
+        const d = Math.hypot(wx - isl.x, wz - isl.z);
+        if (d < bestDist) {
+          bestDist = d;
+          bestIsl = isl;
+        }
+      }
+      if (bestIsl) {
+        this.nukeSelectedIslandId = bestIsl.id;
+        this.refreshNukeTargetingUI();
+      }
+    });
+  }
+
+  public openNukeTargetingUI(
+    terrain: TerrainSystem,
+    launcherPos: Vector3,
+    onLaunch: (isl: IslandDef) => void,
+    onAbort: () => void
+  ): void {
+    this.wireNukeUiEvents();
+    this.nukeTerrainRef = terrain;
+    this.nukeLauncherPos = { x: launcherPos.x, z: launcherPos.z };
+    this.nukeOnLaunchCb = onLaunch;
+    this.nukeOnAbortCb = onAbort;
+    this.nukeTargetingOpen = true;
+
+    // Default to first intact objective island (preferring non-HQ combat island like C / B / D / E!)
+    const intact = ACTIVE_MAP.islands.filter((isl) => !terrain.nukedIslandIds.has(isl.id));
+    if (!this.nukeSelectedIslandId || terrain.nukedIslandIds.has(this.nukeSelectedIslandId)) {
+      const preferred =
+        intact.find((isl) => isl.id === 'C') ??
+        intact.find((isl) => isl.id !== 'US_HQ' && isl.id !== 'RU_HQ') ??
+        intact[0] ??
+        null;
+      this.nukeSelectedIslandId = preferred ? preferred.id : null;
+    }
+
+    this.el.nukeTargetingOverlay.classList.remove('hidden');
+    this.refreshNukeTargetingUI();
+  }
+
+  public closeNukeTargetingUI(): void {
+    this.nukeTargetingOpen = false;
+    this.el.nukeTargetingOverlay.classList.add('hidden');
+  }
+
+  public renderNukeTargetingFrame(): void {
+    if (!this.nukeTargetingOpen || !this.nukeTerrainRef) return;
+    this.renderNukeMapCanvas(this.nukeTerrainRef);
+  }
+
+  private refreshNukeTargetingUI(): void {
+    const terrain = this.nukeTerrainRef;
+    if (!terrain) return;
+    const listEl = this.el.nukeIslandList;
+    listEl.innerHTML = '';
+
+    for (const isl of ACTIVE_MAP.islands) {
+      const isNuked = terrain.nukedIslandIds.has(isl.id);
+      const isSel = isl.id === this.nukeSelectedIslandId && !isNuked;
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `nuke-island-btn${isSel ? ' selected' : ''}${isNuked ? ' obliterated' : ''}`;
+      btn.disabled = isNuked;
+      btn.dataset.islandId = isl.id;
+      const tag = isNuked ? 'GONE' : isl.id;
+      btn.innerHTML = `<span>${isl.name}</span><span class="nuke-island-tag">${tag}</span>`;
+      if (!isNuked) {
+        btn.addEventListener('click', () => {
+          this.nukeSelectedIslandId = isl.id;
+          this.refreshNukeTargetingUI();
+        });
+      }
+      listEl.appendChild(btn);
+    }
+
+    const sel = ACTIVE_MAP.islands.find(
+      (i) => i.id === this.nukeSelectedIslandId && !terrain.nukedIslandIds.has(i.id)
+    );
+    if (sel) {
+      const bridgesHit = ARCHIPELAGO_BRIDGES.filter((b) => b.from === sel.id || b.to === sel.id).length;
+      this.el.nukeSelName.textContent = `${sel.id} — ${sel.name}`;
+      this.el.nukeSelEffect.textContent =
+        bridgesHit > 0
+          ? `SINKS ISLAND + SEVERS ${bridgesHit} BRIDGE${bridgesHit > 1 ? 'S' : ''}`
+          : 'PERMANENT FLOODED CALDERA';
+      this.el.nukeSelStatus.textContent = 'ARMED & LOCKED';
+      this.el.btnNukeLaunch.disabled = false;
+    } else {
+      this.el.nukeSelName.textContent = 'NO INTACT TARGETS';
+      this.el.nukeSelEffect.textContent = 'ALL ISLANDS OBLITERATED';
+      this.el.nukeSelStatus.textContent = 'STANDBY';
+      this.el.btnNukeLaunch.disabled = true;
+    }
+
+    this.renderNukeMapCanvas(terrain);
+  }
+
+  private renderNukeMapCanvas(terrain: TerrainSystem): void {
+    const canvas = this.el.nukeMapCanvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const W = canvas.width;
+    const H = canvas.height;
+    const toPx = (wx: number, wz: number): [number, number] => [
+      ((wx + MAP_HALF) / MAP_SIZE) * W,
+      (1 - (wz + MAP_HALF) / MAP_SIZE) * H,
+    ];
+    const pxPerM = W / MAP_SIZE;
+
+    ctx.clearRect(0, 0, W, H);
+    const topo = this.ensureTopoCanvas(terrain);
+    ctx.drawImage(topo, 0, 0, W, H);
+
+    // Subtle red tactical nuclear command grid
+    ctx.strokeStyle = 'rgba(248, 113, 113, 0.16)';
+    ctx.lineWidth = 1;
+    for (let i = 1; i < 8; i++) {
+      const p = (i / 8) * W;
+      ctx.beginPath();
+      ctx.moveTo(p, 0); ctx.lineTo(p, H);
+      ctx.moveTo(0, p); ctx.lineTo(W, p);
+      ctx.stroke();
+    }
+
+    // Draw trajectory arc from ICBM TEL launch site to selected target island
+    const sel = ACTIVE_MAP.islands.find(
+      (i) => i.id === this.nukeSelectedIslandId && !terrain.nukedIslandIds.has(i.id)
+    );
+    if (this.nukeLauncherPos && sel) {
+      const [lx, ly] = toPx(this.nukeLauncherPos.x, this.nukeLauncherPos.z);
+      const [tx, ty] = toPx(sel.x, sel.z);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(251, 146, 60, 0.85)';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.beginPath();
+      ctx.moveTo(lx, ly);
+      ctx.lineTo(tx, ty);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.fillStyle = '#4ade80';
+      ctx.beginPath();
+      ctx.arc(lx, ly, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.008);
+
+    // Draw every archipelago island marker
+    for (const isl of ACTIVE_MAP.islands) {
+      const [ix, iy] = toPx(isl.x, isl.z);
+      const isNuked = terrain.nukedIslandIds.has(isl.id);
+      const isSel = sel?.id === isl.id;
+      const rad = Math.max(14, Math.max(isl.rx, isl.rz) * pxPerM);
+
+      if (isSel) {
+        ctx.save();
+        ctx.fillStyle = `rgba(239, 68, 68, ${(0.22 + pulse * 0.14).toFixed(2)})`;
+        ctx.beginPath();
+        ctx.arc(ix, iy, rad * (1.14 + pulse * 0.1), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#fb923c';
+        ctx.lineWidth = 2.4;
+        ctx.beginPath();
+        ctx.arc(ix, iy, rad * (1.12 + pulse * 0.08), 0, Math.PI * 2);
+        ctx.stroke();
+        // Crosshair ticks
+        ctx.beginPath();
+        ctx.moveTo(ix - rad - 8, iy); ctx.lineTo(ix - rad + 4, iy);
+        ctx.moveTo(ix + rad - 4, iy); ctx.lineTo(ix + rad + 8, iy);
+        ctx.moveTo(ix, iy - rad - 8); ctx.lineTo(ix, iy - rad + 4);
+        ctx.moveTo(ix, iy + rad - 4); ctx.lineTo(ix, iy + rad + 8);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      ctx.fillStyle = isNuked
+        ? 'rgba(127, 29, 29, 0.85)'
+        : isSel
+        ? 'rgba(234, 88, 12, 0.95)'
+        : 'rgba(12, 34, 56, 0.90)';
+      ctx.strokeStyle = isNuked ? '#ef4444' : isSel ? '#fde047' : '#38bdf8';
+      ctx.lineWidth = isSel ? 2.2 : 1.5;
+      ctx.beginPath();
+      ctx.arc(ix, iy, isSel ? 12 : 9.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.font = 'bold 9.5px JetBrains Mono, monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(isNuked ? '✕' : isl.id === 'US_HQ' ? 'US' : isl.id === 'RU_HQ' ? 'RU' : isl.id, ix, iy + 0.5);
     }
   }
 }

@@ -7,9 +7,11 @@ import {
   Scene,
   StandardMaterial,
   Vector3,
+  VertexBuffer,
   getCanvas2DContext,
 } from './babylon';
-import { OBJECTIVES, ObjectiveDef, STARTING_TICKETS, Team } from './Config';
+import { islandEllipseNormSq } from './CombatInvariants';
+import { IslandDef, OBJECTIVES, ObjectiveDef, STARTING_TICKETS, Team } from './Config';
 import { DestructionSystem } from './DestructionSystem';
 import { stepObjectiveCapture, stepTicketBleed } from './GamePhaseMachine';
 import { TerrainSystem } from './TerrainSystem';
@@ -22,6 +24,7 @@ export interface ObjectiveState {
   usCount: number;
   ruCount: number;
   contested: boolean;
+  obliterated?: boolean;
   flagMesh: Mesh;
   flagMat: PBRMaterial;
   flagFactionVisual: 'US' | 'RU' | 'NEUTRAL';
@@ -350,7 +353,54 @@ export class ConquestMode {
       obj.usCount = 0;
       obj.ruCount = 0;
       obj.contested = false;
+      obj.obliterated = false;
+      obj.flagMesh.setEnabled(true);
       this.syncFlagVisual(obj, 0);
+    }
+    for (let i = 0; i < this.ownedMeshes.length; i++) {
+      this.ownedMeshes[i].setEnabled(true);
+    }
+  }
+
+  /** Permanently destroys objective flagpoles, plinths, and beacons standing on a nuked island. */
+  public obliterateIsland(isl: IslandDef): void {
+    for (let i = 0; i < this.objectives.length; i++) {
+      const obj = this.objectives[i];
+      if (islandEllipseNormSq(obj.def.x, obj.def.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+        obj.obliterated = true;
+        obj.owner = null;
+        obj.progress = 0;
+        obj.usCount = 0;
+        obj.ruCount = 0;
+        obj.contested = false;
+        obj.flagMesh.setEnabled(false);
+      }
+    }
+    // Collapse vertices of merged flagpoles/plinths/beacons inside the obliterated island so nothing floats over the caldera!
+    for (let i = 0; i < this.ownedMeshes.length; i++) {
+      const m = this.ownedMeshes[i];
+      if (!m || m.isDisposed()) continue;
+      if (m.name.startsWith('flag_beacon_')) {
+        if (islandEllipseNormSq(m.position.x, m.position.z, isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+          m.setEnabled(false);
+        }
+        continue;
+      }
+      if (m.name === 'objective_poles_merged' || m.name === 'objective_plinths_merged') {
+        const rawPos = m.getVerticesData(VertexBuffer.PositionKind);
+        if (!rawPos || rawPos.length < 9) continue;
+        const pos = new Float32Array(rawPos);
+        let changed = false;
+        for (let vi = 0; vi < pos.length; vi += 3) {
+          if (islandEllipseNormSq(pos[vi], pos[vi + 2], isl.x, isl.z, isl.rx, isl.rz, isl.rot, 1.2) < 1.0) {
+            pos[vi + 1] = -999;
+            changed = true;
+          }
+        }
+        if (changed) {
+          m.setVerticesData(VertexBuffer.PositionKind, pos, true);
+        }
+      }
     }
   }
 
@@ -373,6 +423,7 @@ export class ConquestMode {
 
     for (let oi = 0; oi < this.objectives.length; oi++) {
       const obj = this.objectives[oi];
+      if (obj.obliterated) continue;
       let us = 0;
       let ru = 0;
       let playerInside = false;

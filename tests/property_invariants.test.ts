@@ -1,18 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  computeFpvDetonationZoom,
   computePlayerIncomingDamage,
   computePvpIncomingDamage,
   computeVehicleEntryHp,
   COYOTE_TIME_SEC,
+  ENEMY_FPV_DAMAGE_SCALE,
   evaluateGroundRoadkill,
   findUnsupportedVoxelIndices,
   FPV_DRONE_LIMITS,
+  islandEllipseNormSq,
   isVerticalIntervalOverlap,
   JUMP_BUFFER_SEC,
   PLAYER_INCOMING_DAMAGE_SCALE,
   PLAYER_MISSILE_SPEED_MPS,
   quatRotateVec3ToRef,
+  scaleFpvOrdnanceDamage,
   segmentIntersectsAABBSlab,
   shouldEnemyOrdnanceMiss,
   shouldPlayerMissileSnapHit,
@@ -662,5 +666,50 @@ test('Property: Voxel structural integrity BFS detects floating roof collapse ac
     assert.ok(d >= nx * nz, 'No ground-layer voxel should ever be marked unsupported');
   }
 });
+
+test('Property: Enemy FPV ordnance scales to exact 0.1x while player/friendly FPV keeps 1.0x damage', () => {
+  assert.equal(ENEMY_FPV_DAMAGE_SCALE, 0.1);
+  for (const raw of [0, 50, 260, 420, 680]) {
+    assert.ok(Math.abs(scaleFpvOrdnanceDamage(raw, true) - raw * 0.1) < 1e-9);
+    assert.equal(scaleFpvOrdnanceDamage(raw, false), raw);
+  }
+  assert.equal(scaleFpvOrdnanceDamage(-50, true), 0);
+  assert.equal(scaleFpvOrdnanceDamage(NaN, true), 0);
+});
+
+test('Property: FPV post-detonation camera zooms out significantly & monotonically with higher pullback for cluster strikes', () => {
+  const s0 = computeFpvDetonationZoom(0, false);
+  const s1 = computeFpvDetonationZoom(1, false);
+  const c0 = computeFpvDetonationZoom(0, true);
+  const c1 = computeFpvDetonationZoom(1, true);
+
+  assert.ok(s0.backDist >= 25 && s1.backDist >= 70, `Single FPV zoom-out must pull far back, got ${s0.backDist}->${s1.backDist}`);
+  assert.ok(c1.backDist > s1.backDist && c1.liftY > s1.liftY, 'Cluster strike must pull back even farther than single FPV');
+
+  let prevDist = -1;
+  let prevLift = -1;
+  for (let i = 0; i <= 20; i++) {
+    const z = computeFpvDetonationZoom(i / 20, false);
+    assert.ok(z.backDist >= prevDist && z.liftY >= prevLift, 'Detonation zoom-out must be monotonic');
+    prevDist = z.backDist;
+    prevLift = z.liftY;
+  }
+});
+
+test('Property: islandEllipseNormSq accurately tests rotated island ellipses for nuclear obliteration', () => {
+  // Center is always 0
+  assert.equal(islandEllipseNormSq(100, -200, 100, -200, 80, 50, 0.7, 1.0), 0);
+  // Boundary along unrotated major/minor axes equals 1.0
+  assert.ok(Math.abs(islandEllipseNormSq(180, -200, 100, -200, 80, 50, 0, 1.0) - 1.0) < 1e-9);
+  assert.ok(Math.abs(islandEllipseNormSq(100, -150, 100, -200, 80, 50, 0, 1.0) - 1.0) < 1e-9);
+  // Margin scale > 1 expands containment smoothly
+  assert.ok(islandEllipseNormSq(190, -200, 100, -200, 80, 50, 0, 1.2) < 1.0);
+  assert.ok(islandEllipseNormSq(300, -200, 100, -200, 80, 50, 0, 1.2) > 1.0);
+  // 90-degree rotated ellipse swaps rx & rz
+  const rot90 = Math.PI * 0.5;
+  assert.ok(islandEllipseNormSq(0, 75, 0, 0, 80, 40, rot90, 1.0) < 1.0);
+  assert.ok(islandEllipseNormSq(75, 0, 0, 0, 80, 40, rot90, 1.0) > 1.0);
+});
+
 
 

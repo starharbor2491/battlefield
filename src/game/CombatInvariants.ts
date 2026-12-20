@@ -445,7 +445,7 @@ export const FPV_DRONE_LIMITS = Object.freeze({
   LAUNCH_PHASE_SEC: 0.28,
   LAUNCH_CLIMB_MPS: 16.0,
   MAX_FLIGHT_SEC: 65,
-  POST_DETONATION_HOLD_SEC: 1.75,
+  POST_DETONATION_HOLD_SEC: 2.8,
 });
 
 export interface Quat4 {
@@ -736,7 +736,7 @@ export function stepZeroGSuitKinematics(
   let az = tmpZGFwd.z * f + tmpZGRight.z * r + tmpZGUp.z * u;
   const aLen = Math.hypot(ax, ay, az);
   if (aLen > 1e-5) {
-    const thrust = input.boost ? 22.0 : 13.5;
+    const thrust = input.boost ? 42.0 : 24.0;
     ax = (ax / aLen) * thrust;
     ay = (ay / aLen) * thrust;
     az = (az / aLen) * thrust;
@@ -745,13 +745,13 @@ export function stepZeroGSuitKinematics(
     state.vz += az * safeDt;
   }
 
-  // Subtle inertial RCS stabilization drag (feels floaty & weightless while staying controllable in combat!)
-  const damp = Math.exp(-(aLen > 1e-5 ? 1.15 : 0.72) * safeDt);
+  // Subtle inertial RCS stabilization drag (feels floaty & weightless while staying controllable in open space!)
+  const damp = Math.exp(-(aLen > 1e-5 ? 1.05 : 0.62) * safeDt);
   state.vx *= damp;
   state.vy *= damp;
   state.vz *= damp;
 
-  const maxSpd = input.boost ? 14.5 : 9.2;
+  const maxSpd = input.boost ? 34.0 : 18.5;
   const spd = Math.hypot(state.vx, state.vy, state.vz);
   if (spd > maxSpd) {
     const s = maxSpd / spd;
@@ -772,6 +772,59 @@ export function stepZeroGSuitKinematics(
     if (state.pz < bounds.minZ) { state.pz = bounds.minZ; if (state.vz < 0) state.vz = -state.vz * 0.25; }
     else if (state.pz > bounds.maxZ) { state.pz = bounds.maxZ; if (state.vz > 0) state.vz = -state.vz * 0.25; }
   }
+}
+
+/** Enemy FPV drones and enemy FPV cluster bomblets always miss the player and deal strictly 0.1x damage. */
+export const ENEMY_FPV_DAMAGE_SCALE = 0.1;
+
+export function scaleFpvOrdnanceDamage(rawDamage: number, isEnemyFpv: boolean): number {
+  const safe = Number.isFinite(rawDamage) ? Math.max(0, rawDamage) : 0;
+  return isEnemyFpv ? safe * ENEMY_FPV_DAMAGE_SCALE : safe;
+}
+
+/**
+ * Computes significant cinematic camera pull-back distance & elevation during post-detonation FPV hold-cam
+ * so the player sees the entire massive FPV blast, shockwave, and plume instead of sitting inside smoke!
+ */
+export function computeFpvDetonationZoom(
+  progress01: number,
+  isCluster: boolean
+): { backDist: number; liftY: number; fovDeg: number } {
+  const t = Math.max(0, Math.min(1, Number.isFinite(progress01) ? progress01 : 0));
+  const ease = 1 - Math.pow(1 - t, 2.4);
+  const startBack = isCluster ? 34.0 : 28.0;
+  const endBack = isCluster ? 94.0 : 74.0;
+  const startLift = isCluster ? 18.0 : 14.5;
+  const endLift = isCluster ? 48.0 : 38.0;
+  return {
+    backDist: startBack + (endBack - startBack) * ease,
+    liftY: startLift + (endLift - startLift) * ease,
+    fovDeg: 84 + 10 * ease,
+  };
+}
+
+/** Returns normalized squared radial distance (< 1 means strictly inside the island's rotated ellipse). */
+export function islandEllipseNormSq(
+  x: number,
+  z: number,
+  islX: number,
+  islZ: number,
+  rx: number,
+  rz: number,
+  rot: number,
+  marginScale = 1.0
+): number {
+  const dx = x - islX;
+  const dz = z - islZ;
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const lx = dx * c + dz * s;
+  const lz = -dx * s + dz * c;
+  const erx = Math.max(1, rx * marginScale);
+  const erz = Math.max(1, rz * marginScale);
+  const nx = lx / erx;
+  const nz = lz / erz;
+  return nx * nx + nz * nz;
 }
 
 /**
